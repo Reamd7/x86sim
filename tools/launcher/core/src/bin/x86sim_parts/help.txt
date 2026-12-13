@@ -21,7 +21,7 @@ Devices
                        devices that are gone; never one of a device that exists or runs. Also stops phones that run
                        with no device (their folder gone or half made)
   runtime list [ios|tvos|watchos|all] | url B | fetch B
-                       27.x simulator runtimes from Apple (no Mac / Apple ID): fetch downloads build B into runtimes/
+                       26.x / 27.x simulator runtimes from Apple (no Mac / Apple ID): fetch downloads build B into runtimes/
   runtime delete B [--all] [--stop] [--yes] [--dry-run] [--json]
                        delete an installed version: its runtime files only, or --all also its pre-translated code
                        (jc-<build>, its files in shared caches, download log; shared data stays). Sizes and the devices
