@@ -39,6 +39,13 @@ pub(crate) fn cgroup_dir(unit: &str) -> std::path::PathBuf {
     format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/x86sim.slice/{unit}").into()
 }
 
+/// The kernel's current member list, never proof of device identity. A
+/// caller verifies the expected guest before trusting a scope left on disk.
+pub(crate) fn scope_pids(st: &Path) -> Option<Vec<u32>> {
+    let pids = std::fs::read_to_string(cgroup_dir(&unit(st)?).join("cgroup.procs")).ok()?;
+    Some(pids.split_whitespace().filter_map(|p| p.parse().ok()).collect())
+}
+
 /// The scope's OOM kills so far (`memory.events` oom_kill), while it exists
 fn kills(unit: &str) -> Option<u64> {
     std::fs::read_to_string(cgroup_dir(unit).join("memory.events")).ok()?.lines().find_map(|l| l.strip_prefix("oom_kill ")?.trim().parse().ok())

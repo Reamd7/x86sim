@@ -109,9 +109,12 @@ pub(crate) struct Row {
 }
 
 pub(crate) fn scan() -> HashMap<u32, Row> {
+    scan_pids(crate::boot::proc::Proc::all().map(|p| p.0))
+}
+
+pub(crate) fn scan_pids(pids: impl IntoIterator<Item = u32>) -> HashMap<u32, Row> {
     let mut m = HashMap::new();
-    for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else { continue };
+    for pid in pids {
         let stat = read(&format!("/proc/{pid}/stat"));
         let Some((head, rest)) = stat.rsplit_once(')') else { continue };
         let f: Vec<&str> = rest.split_whitespace().collect();
@@ -133,11 +136,15 @@ pub(crate) fn scan() -> HashMap<u32, Row> {
 /// The phone's processes: its launchd_sim and everything below it (Linux pids)
 pub(crate) fn phone_pids(inst: &Instance, procs: &HashMap<u32, Row>) -> Vec<u32> {
     let markers: Vec<String> = inst.dir_forms().iter().map(|d| format!("/Volumes/SystemRoot{d}/data/var/run/launchd_bootstrap.plist")).collect();
+    phone_tree(procs, &markers, |p| read(&format!("/proc/{p}/cmdline")))
+}
+
+fn phone_tree(procs: &HashMap<u32, Row>, markers: &[String], cmdline: impl Fn(u32) -> String) -> Vec<u32> {
     let Some(l) = procs
         .iter()
         .find(|(p, r)| {
             r.comm == "launchd_sim" && {
-                let c = read(&format!("/proc/{p}/cmdline"));
+                let c = cmdline(**p);
                 markers.iter().any(|m| c.contains(m))
             }
         })
@@ -152,13 +159,31 @@ pub(crate) fn phone_pids(inst: &Instance, procs: &HashMap<u32, Row>) -> Vec<u32>
     let (mut out, mut work) = (vec![], vec![l]);
     while let Some(p) = work.pop() {
         out.push(p);
-        work.extend(kids.get(&p).into_iter().flatten().copied());
+        work.extend(kids.remove(&p).into_iter().flatten());
     }
     out
 }
 
 pub(crate) fn ns_pid(p: u32) -> u32 {
     crate::simctl::nspid(p).unwrap_or(p)
+}
+
+#[cfg(test)]
+mod tree_tests {
+    use super::*;
+
+    #[test]
+    fn boot_sampling_excludes_other_phones_and_unrelated_helpers() {
+        let row = |comm: &str, ppid| Row { ppid, comm: comm.into(), ticks: 0, start: 1, state: 'S' };
+        let rows = HashMap::from([
+            (10, row("launchd_sim", 1)), (11, row("SpringBoard", 10)), (12, row("App", 11)),
+            (20, row("launchd_sim", 1)), (21, row("App", 20)), (30, row("host", 1)),
+        ]);
+        let marker = |name| format!("/Volumes/SystemRoot/var/{name}/data/var/run/launchd_bootstrap.plist");
+        let cmd = |p| marker(if p == 10 { "qa" } else { "qa-other" });
+        assert_eq!(phone_tree(&rows, &[marker("qa")], cmd), [10, 11, 12]);
+        assert!(phone_tree(&rows, &[marker("missing")], cmd).is_empty());
+    }
 }
 
 /// The Linux pids of an app's process(es) on the phone: its executable (or arm64host loading it) by path

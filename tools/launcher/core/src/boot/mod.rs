@@ -518,7 +518,7 @@ impl Boot {
             watches.push(t);
         }
         if prefetch {
-            watches.push(self.prefetch_record(&root, &st, &jc));
+            watches.push(self.prefetch_record(&root, &st, &dev, &jc));
         }
         // a boot that stalls before home (no frame in 3 min with no new process for 1 min, or no CPU for 30 s): diagnostics + one restart
         if let Some(why) = crate::bootwatch::last_restart(&dev).filter(|(t, _)| crate::services::now() - t < 120.0).map(|(_, w)| w) {
@@ -1032,7 +1032,7 @@ impl Boot {
     /// up to A64_PREFETCH_EARLY_SECS (default 24, ~home), snapshotted every 3 s and saved by first-touch time (also every
     /// other mapped file of the runtime, the jitcache dir and the darling prefix: what the boot otherwise faults in at
     /// the scope's 40 MB/s); prefetch.hot = everything mapped 60 s in (read after, capped)
-    fn prefetch_record(&self, root: &Path, st: &Path, jc: &Path) -> std::thread::JoinHandle<()> {
+    fn prefetch_record(&self, root: &Path, st: &Path, dev: &Path, jc: &Path) -> std::thread::JoinHandle<()> {
         let cache = self.runtime.join("System/Library/Caches/com.apple.dyld");
         let mut files: Vec<String> = std::fs::read_dir(&cache)
             .into_iter()
@@ -1055,13 +1055,15 @@ impl Boot {
         early.extend([format!("{}/", self.runtime.display()), format!("{}/", jc.display()), format!("{}/", root.join("darling-prefix").display())]);
         let secs: f64 = self.cfg.or("A64_PREFETCH_EARLY_SECS", "24").parse().unwrap_or(24.0);
         let st = st.to_path_buf();
+        let mut inst = crate::instance::load(dev);
+        inst.state_dir = st.clone();
         std::thread::spawn(move || {
             let _c = crate::log::component("prefetch");
             // SAFETY: plain libc calls on this thread
             unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as u32, 19) };
-            let e = crate::services::prefetch::record_seq(&st.join("prefetch.early").to_string_lossy(), secs, 3.0, &early);
+            let e = crate::services::prefetch::record_seq_for(&st.join("prefetch.early").to_string_lossy(), secs, 3.0, &early, Some(&inst));
             std::thread::sleep(Duration::from_secs_f64((60.0 - secs).max(0.0)));
-            let h = crate::services::prefetch::record(&st.join("prefetch.hot").to_string_lossy(), &files);
+            let h = crate::services::prefetch::record_for(&st.join("prefetch.hot").to_string_lossy(), &files, Some(&inst));
             if let Some(err) = e.err().or(h.err()) {
                 warn!("{err}");
             }
