@@ -93,6 +93,7 @@ pub fn placed_path(p: &Placement, runtime_root: &Path, device: Option<&Path>) ->
 pub struct PlacedFile {
     pub source: Source,
     pub path: PathBuf,
+    pub dylibs: Vec<String>,
 }
 
 /// A placed file as a chunk source (None if missing, changed since placement, or not arm64 Mach-O).
@@ -102,19 +103,27 @@ pub fn placed_source(p: &Placement, path: &Path) -> Result<Option<PlacedFile>> {
     if md.len() != p.fsize || md.mtime() as u64 != p.mtime {
         return Ok(None); // libarm64jit would not place it either
     }
-    let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let Some(img) = FileImage::parse(&data) else { return Ok(None) };
+    // App identity needs the full file. For runtime placements all the information
+    // we use, including the dependency names for loaded scope, is in the header.
+    let app = p.key.starts_with("Containers/");
+    let context = || format!("reading {}", path.display());
+    let data = app.then(|| std::fs::read(path)).transpose().with_context(context)?;
+    let header = match data.as_deref() {
+        Some(bytes) => FileImage::parse(bytes).map(|img| img.header),
+        None => std::fs::File::open(path).and_then(crate::macho::read_header).with_context(context)?,
+    };
+    let Some(header) = header else { return Ok(None) };
     // 2026-11-29: a test bundle's .dSYM DWARF file (MH_DSYM) is placed when something maps it (symbolication), and
     // its __TEXT sections keep the code flags with no bytes: every update's builder failed on it, twice. By file type,
     // not by path: no code to translate in anything dyld does not load and run
-    if !img.header.is_loadable() {
+    if !header.is_loadable() {
         return Ok(None);
     }
-    let base = img.header.base();
-    let ranges: Vec<(u64, u64)> = img.header.code_ranges().iter().map(|&(lo, hi)| (p.addr + lo - base, p.addr + hi - base)).collect();
+    let base = header.base();
+    let ranges: Vec<(u64, u64)> = header.code_ranges().iter().map(|&(lo, hi)| (p.addr + lo - base, p.addr + hi - base)).collect();
     let code_bytes = ranges.iter().map(|r| r.1 - r.0).sum();
-    let mut ident = img.header.uuid.map(|u| hex(&u)).unwrap_or_else(|| format!("{}:{}", p.fsize, p.mtime));
-    if p.key.starts_with("Containers/") {
+    let mut ident = header.uuid.map(|u| hex(&u)).unwrap_or_else(|| format!("{}:{}", p.fsize, p.mtime));
+    if let Some(data) = data {
         // Speed 31: app files are rebuilt by developers without a UUID change (debug builds): key by content too
         let mut h = crate::key::Fnv64::new();
         h.bytes(&data);
@@ -123,13 +132,14 @@ pub fn placed_source(p: &Placement, path: &Path) -> Result<Option<PlacedFile>> {
     Ok(Some(PlacedFile {
         source: Source {
             name: p.key.clone(),
-            kind: if p.key.starts_with("Containers/") { Kind::App } else { Kind::Placed },
+            kind: if app { Kind::App } else { Kind::Placed },
             ident,
             addr: p.addr,
             ranges,
             code_bytes,
         },
         path: path.to_path_buf(),
+        dylibs: header.dylibs,
     }))
 }
 
@@ -170,6 +180,33 @@ mod tests {
         w64(&mut b, s + 40, 0x100); // size
         w32(&mut b, s + 64, 0x8000_0400); // S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS
         b
+    }
+
+    #[test]
+    fn placement_keeps_dependencies_and_hashes_the_app_payload() {
+        use std::os::unix::fs::MetadataExt;
+        let file = std::env::temp_dir().join(format!("discover-deps-{}", std::process::id()));
+        let mut bytes = macho(crate::macho::MH_EXECUTE);
+        let off = 32 + 72 + 80;
+        bytes[16..20].copy_from_slice(&2u32.to_le_bytes());
+        bytes[20..24].copy_from_slice(&(72u32 + 80 + 32).to_le_bytes());
+        bytes[off..off + 4].copy_from_slice(&0xcu32.to_le_bytes());
+        bytes[off + 4..off + 8].copy_from_slice(&32u32.to_le_bytes());
+        bytes[off + 8..off + 12].copy_from_slice(&24u32.to_le_bytes());
+        bytes[off + 24..off + 28].copy_from_slice(b"/lib");
+        std::fs::write(&file, &bytes).unwrap();
+        let md = std::fs::metadata(&file).unwrap();
+        let mut pl = Placement { addr: 0x2_0000_0000, slot: 0x10000, fsize: md.len(), mtime: md.mtime() as u64, key: "Applications/T.app/T".into() };
+        let runtime = placed_source(&pl, &file).unwrap().unwrap();
+        assert_eq!(runtime.dylibs, ["/lib"]);
+        pl.key = "Containers/Bundle/Application/X/T.app/T".into();
+        let app = placed_source(&pl, &file).unwrap().unwrap();
+        assert_eq!(app.dylibs, runtime.dylibs);
+        assert_eq!(app.source.ranges, runtime.source.ranges);
+        let mut h = crate::key::Fnv64::new();
+        h.bytes(&bytes);
+        assert_eq!(app.source.ident, format!("{}.{:016x}", runtime.source.ident, h.finish()));
+        std::fs::remove_file(file).unwrap();
     }
 
     // 2026-11-29: XCTestDemo's .dSYM DWARF files (MH_DSYM) were placed and became chunks that failed every update

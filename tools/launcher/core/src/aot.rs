@@ -514,22 +514,20 @@ pub fn plan(p: &Paths, cfg: &Config) -> Result<Plan> {
                     if i > 0 || cfg.device.is_none() {
                         foreign.insert(pl.key.clone());
                     }
-                    hit = Some((path, pf));
+                    hit = Some(pf);
                     break;
                 }
             }
             hit
         } else {
             let Some(path) = discover::placed_path(pl, &cfg.runtime_root, cfg.device.as_deref()) else { continue };
-            discover::placed_source(pl, &path)?.map(|pf| (path, pf))
+            discover::placed_source(pl, &path)?
         };
-        if let Some((path, pf)) = resolved {
-            if let Ok(data) = std::fs::read(&path) {
-                if let Some(img) = crate::macho::FileImage::parse(&data) {
-                    placed_deps.extend(img.header.dylibs.iter().cloned());
-                }
+        if let Some(pf) = resolved {
+            if cfg.scope == "loaded" {
+                placed_deps.extend(pf.dylibs);
             }
-            placed_paths.insert(pf.source.name.clone(), path);
+            placed_paths.insert(pf.source.name.clone(), pf.path);
             sources.push(pf.source);
         }
     }
