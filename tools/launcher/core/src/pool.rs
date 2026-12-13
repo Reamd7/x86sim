@@ -339,9 +339,10 @@ fn bring_up(id: &str, watch: Option<&str>) -> Result<()> {
     bring_up_as(id, watch, &Who::me("pool"), 0)
 }
 
-/// Live state of the pool's phones (state, home) by folder
+/// Measuring the cost of a new member needs the GPU helper's share across
+/// every running device. No SpringBoard or input probe is needed for this.
 fn live() -> BTreeMap<String, instance::Summary> {
-    instance::summaries(0).into_iter().map(|s| (s.id.clone(), s)).collect()
+    instance::summaries_unprobed(0).into_iter().map(|s| (s.id.clone(), s)).collect()
 }
 
 /// booted, at its home screen, and its SpringBoard answers (a hung phone is no use to a taker)
@@ -791,10 +792,8 @@ pub fn wait_home(id: &str, secs: u64) -> Result<()> {
     let mut restarted = false;
     let mut mon = instance::Monitor::default();
     loop {
-        let insts: Vec<Instance> = instance::list().into_iter().filter(|i| i.id == id).collect();
-        let inst = insts.first().context("device vanished")?.clone();
-        let sts = mon.poll(&insts);
-        if let Some(s) = sts.first() {
+        let inst = instance::by_id(id).context("device vanished")?;
+        if let Some(s) = mon.poll_boot(&inst).as_ref() {
             if s.phase == instance::Phase::Running && s.home && answers(&inst, s) {
                 return Ok(());
             }
@@ -820,7 +819,8 @@ pub fn wait_home(id: &str, secs: u64) -> Result<()> {
 }
 
 fn running(id: &str) -> bool {
-    live().get(id).is_some_and(|s| s.state != "off")
+    let Some(i) = instance::by_id(id) else { return false };
+    instance::readiness(vec![i], false).first().is_some_and(|s| s.state != "off")
 }
 
 /// Waits up to `secs` for a device to be off; whether it is
@@ -1145,6 +1145,7 @@ pub struct Taken {
 /// one (reset, then handed over) or, when it waits, has a member that is off booted for it (through the host's own
 /// queue for a device slot, as the taker), unless `booted_only`.
 pub fn take(pool: &str, o: &TakeOpts) -> Result<Taken> {
+    check_name(pool)?;
     let reset = if o.reset.is_empty() { "apps".to_string() } else { o.reset.clone() };
     anyhow::ensure!(RESETS.contains(&reset.as_str()), "reset: one of {}", RESETS.join(", "));
     let ttl = if o.ttl_s == 0 { DEFAULT_TTL_S } else { o.ttl_s };
@@ -1154,7 +1155,7 @@ pub fn take(pool: &str, o: &TakeOpts) -> Result<Taken> {
     let t0 = Instant::now();
     let mut until = o.wait_s as f64;
     loop {
-        let lv = live();
+        let lv = live_of_pool(pool, None);
         // a phone made ready here while it is held: its watch (re)made, or booted because it was off
         let mut setup: Option<String> = None;
         let mut cancelled = false;
@@ -1493,9 +1494,9 @@ fn tidy(d: &Instance, tpl: Option<&Instance>, say: &dyn Fn(&str)) {
     if d.platform != "ios" {
         return;
     }
-    if running(&d.id) && d.orientation().is_some_and(|o| o != "portrait") {
+    if let Some(was) = d.orientation().filter(|o| o != "portrait" && running(&d.id)) {
         crate::hid::Hid::new(&d.sock).orientation("portrait");
-        say(&format!("{}: orientation portrait (was {})", d.name, d.orientation().unwrap_or_default()));
+        say(&format!("{}: orientation portrait (was {was})", d.name));
     }
     let ui = |dir: &Path, args: &[&str]| crate::devctl::run_captured(dir, "ui", &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(), &|| false);
     let want = tpl.and_then(|t| ui(&t.dir, &["appearance"]).ok()).filter(|v| v == "light" || v == "dark").unwrap_or_else(|| "light".into());
@@ -1516,14 +1517,18 @@ fn reset_member(pool: &str, id: &str, mode: &str, apps_at_take: &[String], watch
     let _s = tracing::info_span!("reset", component = "pool", device = %inst.name, mode).entered();
     let say = |s: &str| tracing::info!("{s}");
     // a phone whose SpringBoard stopped answering is restarted whatever the mode: uninstalling and Home need it
-    let hung = instance::summaries(0).into_iter().any(|s| s.id == id && s.hung);
+    // One observation for the reset. Only an apps reset needs a liveness
+    // probe: restart and erase already replace the boot, clean waits for off.
+    let phone = if mode == "clean" { None } else { instance::readiness(vec![inst.clone()], mode == "apps").pop() };
+    let mut up = phone.as_ref().is_some_and(|s| s.state != "off");
+    let hung = phone.is_some_and(|s| s.hung);
     if hung {
         say("SpringBoard does not answer: restarting");
     }
     let mode = if hung && mode == "apps" { "restart" } else { mode };
     // a reset of a running phone keeps its device slot while it is off (erase); one that is off already (its room went
     // to a waiter) has none and waits for one as any boot does
-    if running(id) && mode != "clean" {
+    if up {
         let me = std::process::id() as i64;
         queue::hold(&inst.dir, Hold { pool: pool.into(), ttl: 0.0, expires: 0.0, ..Hold::new(Who::pool(pool, Some(me)), 0) })?;
     }
@@ -1571,15 +1576,18 @@ fn reset_member(pool: &str, id: &str, mode: &str, apps_at_take: &[String], watch
             tidy(&inst, template.as_ref(), &say);
         }
         "apps" => {
-            let off = !running(id) || watch.as_ref().is_some_and(|w| !running(&w.id));
+            let mut watch_up = watch.as_ref().is_some_and(|w| running(&w.id));
+            let off = !up || (watch.is_some() && !watch_up);
             if off && (new_on(&inst, apps_at_take) || watch.as_ref().is_some_and(|w| new_on(w, watch_apps_at_take))) {
                 say("off: apps left; booting instead");
                 bring_up(id, watch.as_ref().map(|w| w.id.as_str()))?;
+                up = true;
+                watch_up = watch.is_some();
             }
-            if running(id) {
+            if up {
                 uninstall_new(&inst, apps_at_take);
             }
-            if let Some(w) = watch.as_ref().filter(|w| running(&w.id)) {
+            if let Some(w) = watch.as_ref().filter(|_| watch_up) {
                 uninstall_new(w, watch_apps_at_take);
             }
             tidy(&inst, template.as_ref(), &say);
@@ -1682,16 +1690,18 @@ pub struct PoolStatus {
     pub reflink: bool,
 }
 
-/// The live state of this pool's phones and their watches only (#294): `live()` reads every phone on the host (each
-/// process's memory, each SpringBoard probed), ~7 s of kernel time per call with 27 phones up, even for a pool with
-/// none. The members are read from the state file without its lock; one added meanwhile shows at the next call.
-fn live_of_pool(pool: &str) -> BTreeMap<String, instance::Summary> {
+/// Only this pool's members and paired watches. A take makes this check on
+/// every pass through the queue, without reading memory or waking other pools.
+/// The lock still decides the lease. Members added meanwhile appear next time.
+fn live_of_pool(pool: &str, report: Option<&instance::Snapshot>) -> BTreeMap<String, instance::Summary> {
     let st: Option<State> = std::fs::read(dir().join(format!("{pool}.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok());
-    let ids: std::collections::HashSet<String> = st.iter().flat_map(|st| st.members.values()).flat_map(|m| std::iter::once(m.id.clone()).chain(m.watch.clone())).collect();
-    if ids.is_empty() {
-        return BTreeMap::new();
-    }
-    instance::summaries_where(0, &|i| ids.contains(&i.id)).into_iter().map(|s| (s.id.clone(), s)).collect()
+    let ids: std::collections::BTreeSet<&str> = st.iter().flat_map(|st| st.members.values()).flat_map(|m| std::iter::once(m.id.as_str()).chain(m.watch.as_deref())).collect();
+    let members = ids.into_iter().filter_map(instance::by_id).collect();
+    let live = match report {
+        Some(snapshot) => instance::report(members, snapshot),
+        None => instance::readiness(members, true),
+    };
+    live.into_iter().map(|s| (s.id.clone(), s)).collect()
 }
 
 /// How long `status` may take: it answers an error after this rather than hang (#294: CI pollers waited 15-37 min)
@@ -1716,7 +1726,8 @@ pub fn status(pool: &str) -> Result<PoolStatus> {
 }
 
 fn status_now(pool: &str) -> Result<PoolStatus> {
-    let lv = live_of_pool(pool);
+    let report = instance::report_snapshot();
+    let lv = live_of_pool(pool, Some(&report));
     let st = with_state(pool, |st| {
         reap(st);
         recycle_hung(st, &lv);
@@ -1726,7 +1737,7 @@ fn status_now(pool: &str) -> Result<PoolStatus> {
     let t = now() as i64;
     let holds = queue::with(|q| q.holds.clone()).unwrap_or_default();
     let hold = |m: &Member| holds.get(&hold_key(&m.id)).filter(|_| m.lease.as_ref().is_some_and(|l| l.held));
-    let boots = crate::boot::boots_seen();
+    let boots = if lv.values().any(|s| s.state != "off") { crate::boot::boots_in(&report.1) } else { Vec::new() };
     // a running member started by another x86Sim version, or from files an update removed (#296)
     let stale = |m: &Member| lv.get(&m.id).filter(|s| s.state != "off").and_then(|s| crate::update::stale_phone(&boots, &s.path));
     let members: Vec<MemberStatus> = st
@@ -1767,7 +1778,7 @@ fn status_now(pool: &str) -> Result<PoolStatus> {
         .collect();
     let cost = if st.cost_mb > 0.0 { st.cost_mb } else { DEFAULT_COST_MB };
     let avail = mem_available_mb();
-    let lim = crate::limits::status_now().ok();
+    let lim = crate::limits::status_with(Some(&report.1)).ok();
     let (floor, slots) = lim.as_ref().and_then(|l| serde_json::to_value(l).ok()).as_ref().map(crate::limits::headroom).unwrap_or((0.0, None));
     let by_mem = ((avail - floor.max(DEFAULT_RESERVE_MB)) / cost).floor().max(0.0) as usize;
     Ok(PoolStatus {

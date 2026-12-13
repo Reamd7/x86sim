@@ -2577,7 +2577,7 @@ pub fn scroll_to(inst: &Instance, target: &str, direction: &str, max_steps: u32,
 /// output when a boot was tried, so a boot that died is told at once instead of as "no app answers" after a timeout.
 /// A paused device (crate::pause) answers nothing either: said the same way.
 pub fn device_off(inst: &Instance) -> Option<String> {
-    let st = crate::instance::Monitor::default().poll(std::slice::from_ref(inst)).into_iter().next()?;
+    let st = crate::instance::Monitor::lifecycle(std::slice::from_ref(inst)).into_iter().next()?;
     if st.phase != crate::instance::Phase::Off {
         return crate::pause::paused(&st.state_dir).then(|| format!("{}{PAUSED_MARK}", inst.name));
     }

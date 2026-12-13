@@ -147,34 +147,52 @@ pub fn is_watch(device: &str) -> bool {
 /// names a device (X86SIM_DEVICE) and hosts its launchd_sim. X86SIM_LIMITS_SCAN=0: none; X86SIM_LIMITS_PROC: another
 /// /proc (tests).
 pub fn running_devices() -> BTreeMap<String, u32> {
-    running_devices_with(false)
-}
-
-/// [`running_devices`]; `shared`: from instance::proc_table (the hub's shared snapshot inside a page's poll), for
-/// `status`; the gate never
-fn running_devices_with(shared: bool) -> BTreeMap<String, u32> {
     if std::env::var("X86SIM_LIMITS_SCAN").as_deref() == Ok("0") {
         return BTreeMap::new();
     }
-    match env_set("X86SIM_LIMITS_PROC") {
-        None if shared => {
-            let t = crate::instance::proc_table();
-            running_devices_of(t.iter().map(|(p, r)| (*p, r.ppid, r.comm.clone())), Path::new("/proc"))
-        }
-        p => running_devices_in(Path::new(&p.unwrap_or_else(|| "/proc".into()))),
+    running_devices_in(Path::new(&env_set("X86SIM_LIMITS_PROC").unwrap_or_else(|| "/proc".into())))
+}
+
+/// One process walk for a gate decision or a status report. In particular, the
+/// reason for a refusal and the GPU counts we show come from the same reading.
+/// Only reports may supply a process table. A gate always scans afresh.
+fn host_usage(table: Option<&HashMap<u32, crate::instance::ProcRow>>) -> (BTreeMap<String, u32>, Vec<GpuHelperUse>) {
+    if std::env::var("X86SIM_LIMITS_SCAN").as_deref() == Ok("0") || env_set("X86SIM_LIMITS_PROC").is_some() {
+        // A fixture can provide comm and stat independently.
+        return (running_devices(), gpu_helpers());
+    }
+    let proc = Path::new("/proc");
+    if let Some(t) = table {
+        host_usage_of(t.iter().map(|(p, r)| (*p, r.ppid, r.comm.clone())), proc)
+    } else {
+        host_usage_of(process_rows(proc), proc)
     }
 }
 
+fn host_usage_of(rows: impl Iterator<Item = (u32, u32, String)>, proc: &Path) -> (BTreeMap<String, u32>, Vec<GpuHelperUse>) {
+    let mut helpers = Vec::new();
+    let rows = rows.inspect(|(pid, _, name)| {
+        if name == "mtlvk" {
+            helpers.push(*pid);
+        }
+    });
+    let run = running_devices_of(rows, proc);
+    (run, gpu_helpers_in(proc, helpers))
+}
+
 pub fn running_devices_in(proc: &Path) -> BTreeMap<String, u32> {
-    let rows = std::fs::read_dir(proc).into_iter().flatten().flatten().filter_map(|e| {
+    running_devices_of(process_rows(proc), proc)
+}
+
+fn process_rows(proc: &Path) -> impl Iterator<Item = (u32, u32, String)> {
+    std::fs::read_dir(proc).into_iter().flatten().flatten().filter_map(|e| {
         let pid = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok())?;
         // stat has the name too ("pid (comm) state ppid ..."): one file a process (#308: the hub's page asks every 2 s)
         let st = std::fs::read_to_string(e.path().join("stat")).ok()?;
         let ((head, rest), open) = (st.rsplit_once(')')?, st.find('(')?);
         let ppid = rest.split_whitespace().nth(1).and_then(|v| v.parse().ok())?;
         Some((pid, ppid, head[open + 1..].to_string()))
-    });
-    running_devices_of(rows, proc)
+    })
 }
 
 /// From (pid, ppid, comm) of every process
@@ -255,14 +273,13 @@ impl Lock {
 
 /// What counts now: the running devices, the live claims, and the counted devices (each once, sorted): those two and
 /// the devices a holder keeps a slot for while they are off (crate::queue)
-fn usage(lim: &Limits, claims: Claims, q: &Queue, shared: bool) -> (BTreeMap<String, u32>, Claims, Vec<String>) {
-    let run = running_devices_with(shared);
+fn usage(lim: &Limits, claims: Claims, q: &Queue, run: &BTreeMap<String, u32>) -> (Claims, Vec<String>) {
     let t = now();
     let live: Claims = claims.into_iter().filter(|(_, c)| c.valid(t)).collect();
     let kept = q.holds.iter().filter(|(d, h)| h.slot(t) && Path::new(d).exists()).map(|(d, _)| d);
     let devs: BTreeSet<&String> = run.keys().chain(live.keys()).chain(kept).collect();
     let counted = devs.into_iter().filter(|x| lim.count_watches || !is_watch(x)).cloned().collect();
-    (run, live, counted)
+    (live, counted)
 }
 
 pub fn mem_available_mb() -> f64 {
@@ -294,7 +311,7 @@ fn short(x: &str) -> String {
 
 /// Why `need` more counted devices may not boot now beside `others` (empty: they may), and whether stopping a device
 /// would help (the device count or memory is short, not only the load)
-fn reasons_for(lim: &Limits, need: u64, others: &[String], shared: bool) -> (Vec<String>, bool) {
+fn reasons_for(lim: &Limits, need: u64, others: &[String], helpers: &[GpuHelperUse]) -> (Vec<String>, bool) {
     let mut why = vec![];
     if lim.max_devices > 0 && need > 0 && others.len() as u64 + need > lim.max_devices {
         let names: Vec<String> = others.iter().map(|x| short(x)).collect();
@@ -306,7 +323,7 @@ fn reasons_for(lim: &Limits, need: u64, others: &[String], shared: bool) -> (Vec
     }
     // issue #295: a phone on a helper out of indices launches apps that abort at their first texture or sampler
     if need > 0 {
-        for h in gpu_helpers_with(shared) {
+        for h in helpers {
             if let Some(w) = h.indices.short() {
                 why.push(format!("GPU helper mtlvk (pid {}): {w}", h.pid));
             }
@@ -362,7 +379,8 @@ pub fn try_gate(a: &Ask) -> Result<Gate> {
     let _l = Lock::take(&d)?;
     let mut q = Queue::read(&d);
     let was = serde_json::to_string(&q)?;
-    let (run, mut live, counted) = usage(&lim, read_claims(&d), &q, false);
+    let (run, helpers) = host_usage(None);
+    let (mut live, counted) = usage(&lim, read_claims(&d), &q, &run);
     let t = now();
     // a device that runs or was let through already (the launcher's gate before its boot) holds its slot
     let new: Vec<&String> = a.devices.iter().filter(|x| !run.contains_key(*x) && !live.contains_key(*x) && !q.holds.get(*x).is_some_and(|h| h.slot(t))).collect();
@@ -376,7 +394,7 @@ pub fn try_gate(a: &Ask) -> Result<Gate> {
         let counts = |x: &String| lim.count_watches || !is_watch(x);
         let need = if a.devices.is_empty() { 1 } else { new.iter().filter(|x| counts(x)).count() as u64 };
         let others: Vec<String> = counted.iter().filter(|x| !a.devices.contains(x)).cloned().collect();
-        let (why, room) = reasons_for(&lim, need, &others, false);
+        let (why, room) = reasons_for(&lim, need, &others, &helpers);
         g.why = why;
         // those ahead in the queue: the room is theirs first
         let slots = |w: &Waiter| w.devices.iter().filter(|x| counts(x) && !counted.contains(x)).count() as u64;
@@ -570,27 +588,21 @@ pub struct GpuHelperUse {
 /// Every mtlvk on this host (any checkout) that writes its indices (`<socket>.state`): its socket is its first
 /// argument (default var/run/mtlvk.sock, from its working directory)
 pub fn gpu_helpers() -> Vec<GpuHelperUse> {
-    gpu_helpers_with(false)
-}
-
-/// [`gpu_helpers`]; `shared`: the mtlvk processes from the hub's shared /proc snapshot (instance::proc_table)
-fn gpu_helpers_with(shared: bool) -> Vec<GpuHelperUse> {
     if std::env::var("X86SIM_LIMITS_SCAN").as_deref() == Ok("0") {
         return vec![];
     }
-    let set = env_set("X86SIM_LIMITS_PROC");
-    let proc = PathBuf::from(set.clone().unwrap_or_else(|| "/proc".into()));
-    let pids: Vec<u32> = if shared && set.is_none() {
-        crate::instance::proc_table().iter().filter(|(_, r)| r.comm == "mtlvk").map(|(p, _)| *p).collect()
-    } else {
-        std::fs::read_dir(&proc)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
-            .filter(|pid| std::fs::read_to_string(proc.join(pid.to_string()).join("comm")).is_ok_and(|c| c.trim() == "mtlvk"))
-            .collect()
-    };
+    let proc = PathBuf::from(env_set("X86SIM_LIMITS_PROC").unwrap_or_else(|| "/proc".into()));
+    let pids = std::fs::read_dir(&proc)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| std::fs::read_to_string(proc.join(pid.to_string()).join("comm")).is_ok_and(|c| c.trim() == "mtlvk"))
+        .collect();
+    gpu_helpers_in(&proc, pids)
+}
+
+fn gpu_helpers_in(proc: &Path, pids: Vec<u32>) -> Vec<GpuHelperUse> {
     let mut v: Vec<GpuHelperUse> = pids
         .into_iter()
         .filter_map(|pid| {
@@ -650,18 +662,24 @@ fn names<'a>(it: impl Iterator<Item = &'a String>) -> Vec<String> {
 
 /// The limits and what is in use (`x86sim limits status`)
 pub fn status_now() -> Result<Status> {
+    let table = crate::instance::is_showing().then(crate::instance::proc_table);
+    status_with(table.as_deref())
+}
+
+pub(crate) fn status_with(table: Option<&HashMap<u32, crate::instance::ProcRow>>) -> Result<Status> {
     let lim = limits();
     let d = state_dir();
-    let (q, (run, live, counted)) = {
+    let (q, run, helpers, (live, counted)) = {
         let _l = Lock::take(&d)?;
         let q = Queue::read(&d);
-        let u = usage(&lim, read_claims(&d), &q, true);
-        (q, u)
+        let (run, helpers) = host_usage(table);
+        let u = usage(&lim, read_claims(&d), &q, &run);
+        (q, run, helpers, u)
     };
     let (held, waiting) = crate::queue::view(&q, &run, &counted);
     let all: BTreeSet<&String> = run.keys().chain(live.keys()).collect();
     let (swap, swap_why) = device_swap(lim.raw("X86SIM_DEVICE_SWAP"));
-    let mut reasons = reasons_for(&lim, 1, &counted, true).0;
+    let mut reasons = reasons_for(&lim, 1, &counted, &helpers).0;
     let ahead = waiting.iter().filter(|w| w.pool.is_empty()).count();
     if reasons.is_empty() && lim.max_devices > 0 && ahead > 0 && (counted.len() + ahead) as u64 >= lim.max_devices {
         reasons.push(format!("{ahead} waiting ahead for a device slot"));
@@ -687,7 +705,7 @@ pub fn status_now() -> Result<Status> {
             load1: round(load1(), 2),
             nproc: lim.nproc,
             slice: slice_status(),
-            gpu_helpers: gpu_helpers_with(true),
+            gpu_helpers: helpers,
         },
         can_boot: reasons.is_empty(),
         reasons,
@@ -942,7 +960,19 @@ mod tests {
         p(22, 21, "shellspawn", "");
         p(30, 1, "darlingserver", "");
         p(31, 30, "launchd_sim", "");
+        p(40, 1, "mtlvk", "");
+        let sock = base.join("gpu.sock");
+        std::fs::write(base.join("40/cmdline"), format!("mtlvk\0{}\0", sock.display())).unwrap();
+        let state = r#"{"udmabuf":"unused","direct":0,"udmabuf_buffers":0,"mirrored":0,"indices":{"sampler_used":95,"sampler_max":100,"sampler_objects":100,"sampler_states":95,"texture_used":0,"texture_max":100}}"#;
+        std::fs::write(base.join("gpu.sock.state"), state).unwrap();
+        p(41, 1, "mtlvk", "");
+        std::fs::write(base.join("41/cmdline"), "mtlvk\0list-gpus\0").unwrap();
         let r = running_devices_in(&base);
+        let (phones, helpers) = host_usage_of(process_rows(&base), &base);
+        assert_eq!(phones, r);
+        assert_eq!(helpers.len(), 1);
+        assert_eq!(helpers[0].pid, 40);
+        assert!(helpers[0].indices.short().is_some());
         assert_eq!(r.into_iter().collect::<Vec<_>>(), vec![("/v/device-a64-phone".to_string(), 10)]);
         std::fs::remove_dir_all(&base).unwrap();
     }
