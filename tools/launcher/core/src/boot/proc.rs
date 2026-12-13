@@ -78,12 +78,29 @@ pub fn kill(pid: u32, sig: i32) {
     unsafe { libc::kill(pid as i32, sig) };
 }
 
-/// Ends the process of `pidfile` if it still runs `comm`; the pidfile goes either way
-pub fn end_pidfile(pidfile: &Path, comm: &str) {
-    if let Some(p) = self::pidfile(pidfile).filter(|p| is(*p, comm)) {
-        kill(p, libc::SIGTERM);
+/// Pin the process before checking its identity. A stale pidfile or a pid
+/// reused between reading /proc and sending the signal must not select a
+/// different helper. Older kernels can still check the process start time.
+pub(super) fn end_if(p: &Proc, matches: impl FnOnce(&Proc) -> bool) {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    if p.0 <= 1 || p.0 == std::process::id() || p.0 > i32::MAX as u32 {
+        return;
     }
-    let _ = std::fs::remove_file(pidfile);
+    // SAFETY: pidfd_open takes a positive PID and no flags. A successful
+    // call returns a new descriptor, owned here until after the signal.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, p.0, 0) } as i32;
+    if fd >= 0 {
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        if matches(p) {
+            // SAFETY: the pidfd still refers to the original task. No siginfo or flags.
+            unsafe { libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), libc::SIGTERM, std::ptr::null::<libc::siginfo_t>(), 0) };
+        }
+    } else if std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOSYS) {
+        let Some(start) = crate::pool::proc_start(p.0) else { return };
+        if matches(p) && crate::pool::proc_start(p.0) == Some(start) {
+            kill(p.0, libc::SIGTERM);
+        }
+    }
 }
 
 /// Same file: text, else both resolved (a socket already gone compares by its directory)
