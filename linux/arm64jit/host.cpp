@@ -1837,12 +1837,13 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
     // X86SIM_A64_SLIM_PARK=substr[,substr]: park matching executables before dyld/JIT so SpringBoard's
     // RunningBoard assertions stay satisfied (process alive) without translating Spotlight/WidgetRenderer
     // (~0.5–1.5 GB PSS each). Replaces the kill-every-5s slim-reaper thrash.
-    // Park list: env X86SIM_A64_SLIM_PARK, or file (launchd does not pass env to jobs).
-    // File default: <scratch_dir()>/a64-slim-park (written by the boot).
+    // Bootstrap.Child carries the phone's own list. Only older launchers without
+    // a value use the shared file. An explicit empty list means park nothing.
     {
         std::string park;
-        if (const char *e = getenv("X86SIM_A64_SLIM_PARK")) park = e;
-        if (park.empty()) {
+        if (const char *e = getenv("X86SIM_A64_SLIM_PARK")) {
+            park = e;
+        } else {
             if (FILE *f = fopen((scratch_dir() + "/a64-slim-park").c_str(), "r")) {
                 char buf[512];
                 if (fgets(buf, sizeof buf, f)) {
