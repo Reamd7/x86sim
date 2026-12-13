@@ -30,7 +30,7 @@ impl Gpu {
     pub fn id(&self) -> String {
         format!("{},{}", self.uuid, self.pci())
     }
-    fn json(&self, auto: bool) -> String {
+    pub(crate) fn json(&self, auto: bool) -> String {
         format!(
             "{{\"index\":{},\"id\":{},\"uuid\":{},\"pci\":{},\"name\":{},\"type\":{},\"driver\":{},\"usable\":{},\"auto\":{}}}",
             self.index,
@@ -82,6 +82,7 @@ pub fn want() -> String {
 /// The lavapipe that comes with x86Sim (build/lavapipe.sh: Mesa's CPU Vulkan driver with LLVM linked in, and a copy of
 /// the Vulkan loader): `<mtlvk's dir>/../lavapipe`, which is linux/mtlvk/target/lavapipe in a checkout and in an
 /// AppImage's payload
+#[cfg(unix)]
 fn bundled_dir() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let d = exe.parent()?.parent()?.join("lavapipe");
@@ -89,11 +90,13 @@ fn bundled_dir() -> Option<std::path::PathBuf> {
 }
 
 /// $XDG_DATA_HOME, else ~/.local/share
+#[cfg(unix)]
 fn data_home() -> Option<std::path::PathBuf> {
     std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".local/share")))
 }
 
 /// Whether a lavapipe is installed where the Vulkan loader looks by itself (the distribution's package)
+#[cfg(unix)]
 fn system_lavapipe() -> bool {
     let mut dirs: Vec<std::path::PathBuf> = ["/usr/share/vulkan/icd.d", "/usr/local/share/vulkan/icd.d", "/etc/vulkan/icd.d"].iter().map(Into::into).collect();
     if let Some(d) = data_home() {
@@ -105,6 +108,7 @@ fn system_lavapipe() -> bool {
 /// A software Vulkan driver's manifest to add to the loader's search: MTLVK_LAVAPIPE_ICD, else
 /// $XDG_DATA_HOME/x86sim/lavapipe/lvp_icd.json (a user's own unpacked lavapipe), else, when the distribution has none
 /// installed (the loader finds that one itself, and two would list the CPU twice), the one that comes with x86Sim.
+#[cfg(unix)]
 fn lavapipe_icd() -> Option<String> {
     if let Some(p) = std::env::var_os("MTLVK_LAVAPIPE_ICD").filter(|p| !p.is_empty()) {
         return Some(p.to_string_lossy().into_owned());
@@ -120,6 +124,7 @@ fn lavapipe_icd() -> Option<String> {
 
 /// A host with no Vulkan loader at all (a server, a container): load the copy beside the bundled lavapipe, so the
 /// runtime's own dlopen of "libvulkan.so.1" finds it loaded (glibc matches a loaded library by its soname)
+#[cfg(unix)]
 fn ensure_loader() {
     // SAFETY: dlopen of a library by name; the handle is kept for the life of the process (never closed)
     unsafe {
@@ -136,6 +141,7 @@ fn ensure_loader() {
 
 /// Before the Vulkan instance: let the loader also find a lavapipe that is not installed system-wide, when the list
 /// or a CPU device is wanted (a GPU choice does not load it)
+#[cfg(unix)]
 pub fn prepare_loader(listing: bool) {
     if !(listing || want() == "cpu") {
         return;
@@ -152,6 +158,9 @@ pub fn prepare_loader(listing: bool) {
         std::env::set_var("VK_ADD_DRIVER_FILES", v);
     }
 }
+
+#[cfg(not(unix))]
+pub fn prepare_loader(_listing: bool) {}
 
 /// Every Vulkan device, in the loader's order
 pub fn describe(instance: &ash::Instance, physical: &[PhysicalDevice]) -> Vec<Gpu> {
@@ -229,23 +238,50 @@ pub fn pick(g: &[Gpu], want: &str) -> Option<(usize, Option<String>)> {
     }
 }
 
-/// `mtlvk --list-gpus`: every Vulkan device as a JSON array on stdout (no device is opened)
-pub fn list() -> Result<(), String> {
+/// Formats a slice of Vulkan devices as the JSON array emitted by `mtlvk --list-gpus`.
+pub fn format_list(g: &[Gpu]) -> String {
+    let a = auto(g);
+    let rows: Vec<String> = g.iter().map(|x| x.json(Some(x.index) == a)).collect();
+    format!("[{}]", rows.join(",\n "))
+}
+
+/// JSON array of every Vulkan device (no device is opened).
+pub fn list_json() -> Result<String, String> {
     prepare_loader(true);
     let instance = metal2vulkan_runtime::Instance::new(&[]).map_err(|e| format!("Vulkan instance: {e}"))?;
     let physical = instance.physical_devices().map_err(|e| format!("physical devices: {e}"))?;
     let g = describe(instance.raw().1, &physical);
-    let a = auto(&g);
-    let rows: Vec<String> = g.iter().map(|x| x.json(Some(x.index) == a)).collect();
-    println!("[{}]", rows.join(",\n "));
+    Ok(format_list(&g))
+}
+
+/// `mtlvk --list-gpus`: every Vulkan device as a JSON array on stdout (no device is opened)
+pub fn list() -> Result<(), String> {
+    println!("{}", list_json()?);
     Ok(())
 }
 
-/// `<socket>.gpu` (mtlvk.sock -> mtlvk.gpu): the device this mtlvk serves on and what it was asked for, so a boot or
-/// the launcher shares it only with phones that want the same GPU
-pub fn record(sock: &str, g: &Gpu) {
-    let path = std::path::Path::new(sock).with_extension("gpu");
-    let body = format!(
+/// Usable local CPU Vulkan device rows (lavapipe) formatted as JSON objects with `auto: false`
+/// starting at `start_index`, so a Unix stdio bridge's `--list-gpus` still offers `cpu` alongside
+/// remote GPUs. Best-effort: returns empty if no local Vulkan loader or CPU driver is present.
+#[cfg(unix)]
+pub fn local_cpu_json_rows(start_index: usize) -> Vec<String> {
+    prepare_loader(true);
+    let Ok(instance) = metal2vulkan_runtime::Instance::new(&[]) else { return Vec::new() };
+    let Ok(physical) = instance.physical_devices() else { return Vec::new() };
+    describe(instance.raw().1, &physical)
+        .into_iter()
+        .filter(|g| g.usable && g.kind == "cpu")
+        .enumerate()
+        .map(|(i, mut g)| {
+            g.index = start_index + i;
+            g.json(false)
+        })
+        .collect()
+}
+
+/// JSON body written to `<socket>.gpu` (also returned to stdio bridges via `LIST_GPUS`).
+pub fn record_json(g: &Gpu) -> String {
+    format!(
         "{{\"want\":{},\"id\":{},\"uuid\":{},\"pci\":{},\"name\":{},\"type\":{},\"driver\":{},\"pid\":{}}}\n",
         json_str(&want()),
         json_str(&g.id()),
@@ -255,7 +291,15 @@ pub fn record(sock: &str, g: &Gpu) {
         json_str(g.kind),
         json_str(&g.driver),
         std::process::id()
-    );
+    )
+}
+
+/// `<socket>.gpu` (mtlvk.sock -> mtlvk.gpu): the device this mtlvk serves on and what it was asked for, so a boot or
+/// the launcher shares it only with phones that want the same GPU
+#[cfg(unix)]
+pub fn record(sock: &str, g: &Gpu) {
+    let path = std::path::Path::new(sock).with_extension("gpu");
+    let body = record_json(g);
     let tmp = path.with_extension("gpu.tmp");
     if std::fs::write(&tmp, body).is_ok() {
         let _ = std::fs::rename(&tmp, &path);

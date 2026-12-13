@@ -33,6 +33,7 @@ fn info() -> &'static Mutex<Info> {
 }
 
 /// At start: where the state goes (next to the socket) and which GPU this mtlvk renders on
+#[cfg(unix)]
 pub fn init(socket: &str, gpu: &str) {
     let mut i = info().lock().unwrap();
     i.path = Some(PathBuf::from(format!("{socket}.state")));
@@ -41,12 +42,14 @@ pub fn init(socket: &str, gpu: &str) {
 }
 
 /// The udmabuf path's state: "on", "off: …", "unavailable: …"
+#[cfg(unix)]
 pub fn set_udmabuf(state: String) {
     let mut i = info().lock().unwrap();
     i.udmabuf = state;
     write(&mut i, true);
 }
 
+#[cfg(unix)]
 pub fn imported(as_udmabuf: bool) {
     if as_udmabuf { &UDMABUF } else { &DIRECT }.fetch_add(1, Relaxed);
     let mut i = info().lock().unwrap();

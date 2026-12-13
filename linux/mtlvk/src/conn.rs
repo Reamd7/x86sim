@@ -20,13 +20,22 @@ use metal2vulkan_runtime::{
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
+#[cfg(unix)]
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex};
 
-type Res<T> = Result<T, String>;
+#[cfg(unix)]
+pub type PassedFd = OwnedFd;
+#[cfg(not(unix))]
+pub type PassedFd = ();
+
+pub(crate) type Res<T> = Result<T, String>;
 
 /// x86Sim: VKMTL_CPS_NEW's trailing stage input descriptor (MTLComputePipelineDescriptor.stageInputDescriptor):
 /// {u32 has, u32 indexType, u32 indexBufferIndex, u32 nlayouts, u32 nattrs, u32 pad, nlayouts x vkmtl_vlayout,
@@ -347,18 +356,21 @@ fn function_type(stage: FunctionStage) -> u32 {
 }
 
 /// A shared buffer of `len` bytes the runtime places in a block of its own (the block goes back with the buffer).
-fn own_buffer(device: &Device, len: u64) -> Res<Buffer> {
+pub(crate) fn own_buffer(device: &Device, len: u64) -> Res<Buffer> {
     let block = device.take_block(MemoryClass::Shared, len.max(1)).map_err(err("take_block"))?;
     device.new_buffer(block.id, 0, len.max(1), Some(0)).map_err(err("new_buffer"))
 }
 
 /// A MAP_SHARED mapping of a memfd from metalhostd.
+#[cfg(unix)]
 struct Mapping {
     base: *mut u8,
     len: usize,
 }
 // SAFETY: plain shared memory; the GPU and both processes access it under Metal's rules.
+#[cfg(unix)]
 unsafe impl Send for Mapping {}
+#[cfg(unix)]
 unsafe impl Sync for Mapping {}
 thread_local! {
     // x86Sim debug: the color attachment ids of the render pass last decoded (MTLVK_DUMP_IDS)
@@ -429,6 +441,7 @@ impl Knobs {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Mapping {
     fn drop(&mut self) {
         // SAFETY: our own mapping, unmapped once.
@@ -438,6 +451,7 @@ impl Drop for Mapping {
 
 /// A buffer whose pages could not be imported: the runtime owns the GPU copy, and the shared mapping
 /// is synchronised with it around each command buffer (copy before commit, back after completion).
+#[cfg(unix)]
 #[derive(Clone)]
 struct Mirror {
     buffer: Buffer,
@@ -447,6 +461,7 @@ struct Mirror {
     len: usize,
 }
 
+#[cfg(unix)]
 impl Mirror {
     fn to_gpu(&self) {
         if let Some(c) = self.buffer.contents() {
@@ -462,7 +477,7 @@ impl Mirror {
     }
 }
 
-enum Obj {
+pub(crate) enum Obj {
     Buf(Buffer),
     Tex(Texture),
     Queue(CommandQueue),
@@ -552,16 +567,18 @@ fn bytes_hash(bytes: &[u8]) -> u64 {
 }
 
 /// A VRAM render target's surface: memfd (dev, inode, offset of the plane), bytes per row, width, height, pixel format.
-type VramKey = (u64, u64, u64, u64, u64, u64, u32);
+pub(crate) type VramKey = (u64, u64, u64, u64, u64, u64, u32);
 
 pub type Sink = Arc<dyn Fn(u32, u64, Vec<u8>) + Send + Sync>;
 
 pub struct State {
-    device: Device,
-    objs: HashMap<u64, Obj>,
+    pub(crate) device: Device,
+    pub(crate) objs: HashMap<u64, Obj>,
     /// The current encoder's pipeline is an Obj::RpsFailed / PsoFailed: its draws / dispatches are skipped
     skip_draws: Cell<bool>,
+    #[cfg(unix)]
     mirrors: HashMap<u64, Mirror>,
+    pub(crate) remote: crate::remote::RemoteState,
     /// The buffers the commands of the command buffer being committed looked up, and the buffers behind the
     /// textures they looked up: the mirrors copied to the GPU before it and back after it (`cb_commit`). The GPU
     /// reads and writes no other; copying every mirror at every commit was most of a phone's time on a device
@@ -581,6 +598,7 @@ pub struct State {
     reach_reported: bool,
     /// MTLVK_NO_IMPORT=1: no guest buffer is imported, every one is mirrored (what a device that imports nothing,
     /// Dozen, does; for tests of the mirror path on any GPU).
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub no_import: bool,
     helper: CommandQueue,
     out: Sink,
@@ -595,7 +613,7 @@ pub struct State {
     /// into host pages makes every blended layer cross PCIe twice (8-12 ms of GPU time for a home-screen frame).
     /// Textures over the same surface pages (`buf_keys`: buffer -> memfd dev/inode/offset) share one VRAM texture;
     /// views of a proxied texture count as it (`proxy_views`).
-    vram_targets: bool,
+    pub(crate) vram_targets: bool,
     proxies: HashMap<u64, Proxy>,
     /// the set-1 index each texture object holds (given back at OBJ_DEL and when the connection ends)
     idx: HashMap<u64, (IndexClass, u32)>,
@@ -609,7 +627,7 @@ pub struct State {
     /// x86Sim: the surfaces drawn through a VRAM texture (a render-target proxy was made over them): a host-written
     /// proxy over one shares that texture, which holds what the GPU drew, so its bytes are not checked for a change
     drawn: std::collections::HashSet<VramKey>,
-    buf_keys: HashMap<u64, (u64, u64, u64)>,
+    pub(crate) buf_keys: HashMap<u64, (u64, u64, u64)>,
     written: RefCell<std::collections::BTreeSet<u64>>,
     stats_seen: u32,
     /// x86Sim RAM 2: what each buffer/texture id is and roughly how many bytes of its own memory it holds
@@ -631,8 +649,9 @@ enum Kind {
     /// a buffer the runtime allocated (no fd): host-visible system memory
     BufOwn,
     /// a guest memfd imported without a copy (VK_EXT_external_memory_host): the guest's pages
+    #[cfg(unix)]
     BufImported,
-    /// a guest memfd the runtime mirrors in its own memory (import refused)
+    /// a guest memfd the runtime mirrors in its own memory (import refused or stdio bridge)
     BufMirror,
     /// a snapshot copy metalhostd syncs with BUF_WRITE/BUF_READ
     BufCopy,
@@ -695,7 +714,11 @@ impl State {
             n[k] += 1;
         }
         let lib: usize = self.lib_bytes.values().map(|v| v.len()).sum();
-        let mirror: usize = self.mirrors.values().map(|m| m.len).sum();
+        let (rm_cnt, rm_bytes) = self.remote.mirror_stats();
+        #[cfg(unix)]
+        let (mirror_cnt, mirror) = (self.mirrors.len() + rm_cnt, self.mirrors.values().map(|m| m.len).sum::<usize>() + rm_bytes);
+        #[cfg(not(unix))]
+        let (mirror_cnt, mirror) = (rm_cnt, rm_bytes);
         let mut by: std::collections::BTreeMap<String, (u64, u64)> = Default::default();
         for (k, b) in self.kinds.values() {
             let e = by.entry(format!("{k:?}")).or_default();
@@ -721,7 +744,7 @@ impl State {
             self.lib_bytes.len(),
             lib >> 20,
             self.func_src.len(),
-            self.mirrors.len(),
+            mirror_cnt,
             mirror >> 20,
             self.proxies.len(),
             self.shared_vram.len()
@@ -733,6 +756,7 @@ impl State {
     }
 }
 
+#[cfg(unix)]
 const PAGE: u64 = 4096;
 static DUMPED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// x86Sim: smallest render target (in pixels) drawn in VRAM (MTLVK_VRAM_MIN_PIXELS, default 1,000,000: the screen
@@ -750,11 +774,17 @@ static TIMING: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env:
 /// MTLVK_TIMING=2: a line per command buffer too, its stages on the GPU's clock (CLOCK_MONOTONIC, as the runtime's
 /// GPU timestamps): encode, commit to GPU start, GPU run, GPU end to its completed handler, and its mirror copies.
 static TIMING_CB: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("MTLVK_TIMING").is_ok_and(|v| v == "2"));
+#[cfg(unix)]
 fn mono_ns() -> u64 {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: a plain clock read into our own timespec.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+#[cfg(not(unix))]
+fn mono_ns() -> u64 {
+    static EPOCH: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+    EPOCH.elapsed().as_nanos() as u64
 }
 static TIMES: Mutex<Vec<(f64, f64, f64)>> = Mutex::new(Vec::new());
 fn timing_add(enc: f64, done: f64, gpu: f64) {
@@ -809,7 +839,9 @@ impl State {
             device,
             objs: HashMap::new(),
             skip_draws: Cell::new(false),
+            #[cfg(unix)]
             mirrors: HashMap::new(),
+            remote: crate::remote::RemoteState::new(),
             touched: Default::default(),
             read_proxies: Default::default(),
             over: HashMap::new(),
@@ -841,12 +873,30 @@ impl State {
     }
 
     /// x86Sim: note that a command writes texture `id` (a proxied one is copied back at the end of the command
-    /// buffer).
+    /// buffer, and its backing buffer is synced back to a remote bridge if mirrored).
     fn mark(&self, id: u64) {
-        let id = *self.proxy_views.get(&id).unwrap_or(&id);
-        if self.proxies.contains_key(&id) {
-            self.written.borrow_mut().insert(id);
+        if id == 0 {
+            return;
         }
+        let root = *self.proxy_views.get(&id).unwrap_or(&id);
+        if self.proxies.contains_key(&root) {
+            self.written.borrow_mut().insert(root);
+        } else {
+            self.remote.mark_tex_written(id);
+        }
+    }
+
+    fn mark_buf_written(&self, id: u64) {
+        self.remote.mark_buf_written(id);
+    }
+
+    pub(crate) fn record_mirror_kind(&mut self, id: u64, bytes: u64) {
+        self.kinds.insert(id, (Kind::BufMirror, bytes));
+    }
+
+    #[cfg(not(unix))]
+    pub(crate) fn buf_gpu_address(&self, id: u64) -> Res<u64> {
+        Ok(self.buf(id)?.gpu_address())
     }
 
     fn buf(&self, id: u64) -> Res<&Buffer> {
@@ -961,7 +1011,7 @@ impl State {
 
     /// Handles one request. Returns the reply payload for requests that have one. `fd` (the SCM_RIGHTS fd that
     /// came with the message) is closed when the request is done with it.
-    pub fn handle(&mut self, op: u32, p: &[u8], fd: Option<OwnedFd>) -> Option<Vec<u8>> {
+    pub fn handle(&mut self, op: u32, p: &[u8], fd: Option<PassedFd>) -> Option<Vec<u8>> {
         let stats_req = STATS_REQ.load(std::sync::atomic::Ordering::Relaxed);
         if stats_req != self.stats_seen {
             self.stats_seen = stats_req;
@@ -986,7 +1036,14 @@ impl State {
             }
             BUF_NEW => {
                 let (id, length, options, off, has_fd, shared) = (r.u64(), r.u64(), r.u64(), r.u64(), r.u32(), r.u32());
-                let (status, copied) = match self.buf_new(id, length, options, off, if has_fd != 0 { fd } else { None }, shared != 0) {
+                // stdio bridge sends has_fd=0, shared=1 plus an optional (u64 dev, u64 ino) trailer so
+                // VRAM_TARGETS can share device-local textures over the same guest IOSurface memfd.
+                let remote_key = if has_fd == 0 && shared != 0 && r.b.len().saturating_sub(r.at) >= 16 {
+                    Some((r.u64(), r.u64()))
+                } else {
+                    None
+                };
+                let (status, copied) = match self.buf_new(id, length, options, off, has_fd != 0, if has_fd != 0 { fd } else { None }, shared != 0, remote_key) {
                     Ok(c) => (0, c as u32),
                     Err(e) => {
                         eprintln!("mtlvk: BUF_NEW {id:#x} len {length}: {e}");
@@ -1000,9 +1057,11 @@ impl State {
             OBJ_DEL => {
                 let id = r.u64();
                 self.objs.remove(&id);
+                #[cfg(unix)]
                 if let Some(m) = self.mirrors.remove(&id) {
                     self.mirror_spans.remove(&m.buffer.gpu_address());
                 }
+                self.remote.on_obj_del(id);
                 self.proxies.remove(&id);
                 self.over.remove(&id);
                 self.proxy_views.remove(&id);
@@ -1022,6 +1081,7 @@ impl State {
                         }
                         None => {
                             self.shared_vram.remove(&k);
+                            self.remote.on_vram_key_gone(&k);
                             self.drawn.remove(&k);
                         }
                     }
@@ -1116,12 +1176,29 @@ impl State {
                         let n = (len as usize).min(data.len()).min((b.length() - off) as usize);
                         // SAFETY: n bytes inside the buffer's contents.
                         unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), c.as_ptr().add(off as usize), n) };
+                        self.remote.on_buf_write(id, off as usize, &data[..n]);
                     }
                 }
                 None
             }
             BUF_READ => {
                 let (id, off, len) = (r.u64(), r.u64(), r.u64());
+                // If an offscreen GPU-consumed VRAM proxy skipped copy-back for this buffer, flush it on demand.
+                if self.remote.skip_offscreen() {
+                    let flush_ids: Vec<u64> = self
+                        .proxies
+                        .iter()
+                        .filter(|(tid, p)| p.buf_id == id && self.proxy_keys.get(tid).is_some_and(|k| self.remote.is_gpu_consumed(k)))
+                        .map(|(&tid, _)| tid)
+                        .collect();
+                    for tid in flush_ids {
+                        if let (Some(p), Ok(v)) = (self.proxies.get(&tid), self.tex(tid)) {
+                            let (w, h) = (v.descriptor().width, v.descriptor().height);
+                            let layout = BufferLayout { offset: p.offset, bytes_per_row: p.bpr, bytes_per_image: p.bpr * h as u64 };
+                            let _ = self.helper_blit(|e| e.copy_from_texture_to_buffer(v, place(0, 0, [0; 3]), [w, h, 1], &p.buf, layout));
+                        }
+                    }
+                }
                 match self.buf(id).ok().and_then(|b| b.contents().map(|c| (c, b.length()))) {
                     Some((c, blen)) if off.checked_add(len).is_some_and(|end| end <= blen) => {
                         w.i32(0).u32(0);
@@ -1262,107 +1339,123 @@ impl State {
     }
 
     /// Returns whether the buffer is a copy (metalhostd must BUF_WRITE/BUF_READ it).
-    fn buf_new(&mut self, id: u64, length: u64, options: u64, off: u64, fd: Option<OwnedFd>, shared: bool) -> Res<bool> {
+    #[allow(clippy::too_many_arguments)]
+    fn buf_new(&mut self, id: u64, length: u64, options: u64, off: u64, has_fd: bool, fd: Option<PassedFd>, shared: bool, remote_key: Option<(u64, u64)>) -> Res<bool> {
         // Pages from metalhostd are host memory whatever storage mode the app asked for (Private buffers too, for
         // now): every buffer is Shared.
         let _ = options;
         let Some(fd) = fd else {
+            if !has_fd && shared {
+                return self.buf_new_remote(id, length, off, remote_key);
+            }
             let b = own_buffer(&self.device, length)?;
             self.objs.insert(id, Obj::Buf(b));
+            if has_fd {
+                self.kinds.insert(id, (Kind::BufCopy, length));
+                return Ok(true);
+            }
             self.kinds.insert(id, (Kind::BufOwn, length));
             return Ok(false);
         };
-        if self.vram_targets {
-            // SAFETY: fstat of the fd we were given.
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } == 0 {
-                self.buf_keys.insert(id, (st.st_dev as u64, st.st_ino as u64, off));
-            }
+        #[cfg(not(unix))]
+        {
+            let _ = (fd, off, shared);
+            unreachable!()
         }
-        let map_off = off & !(PAGE - 1);
-        let delta = off - map_off;
-        let map_len = ((delta + length.max(1) + PAGE - 1) & !(PAGE - 1)) as usize;
-        // SAFETY: mapping a memfd we were given.
-        let base = unsafe { libc::mmap(std::ptr::null_mut(), map_len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd.as_raw_fd(), map_off as libc::off_t) };
-        if base == libc::MAP_FAILED {
-            return Err(format!("mmap {map_len} at {map_off}: {}", std::io::Error::last_os_error()));
-        }
-        let map = Arc::new(Mapping { base: base.cast(), len: map_len });
-        // SAFETY: inside the mapping.
-        let ptr = unsafe { map.base.add(delta as usize) };
-        if shared && self.no_import {
-            if crate::bufstate::mirrored("import off (MTLVK_NO_IMPORT)") {
-                eprintln!("mtlvk: buffer {id:#x}: import off (MTLVK_NO_IMPORT); mirroring it and every buffer after it");
+        #[cfg(unix)]
+        {
+            if self.vram_targets {
+                // SAFETY: fstat of the fd we were given.
+                let mut st: libc::stat = unsafe { std::mem::zeroed() };
+                if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } == 0 {
+                    self.buf_keys.insert(id, (st.st_dev as u64, st.st_ino as u64, off));
+                }
             }
-        } else if shared {
-            // The whole mapping (page-aligned, whole pages: NVIDIA's and RADV's minImportedHostPointerAlignment is the
-            // page) is imported as one block, the buffer placed at the plane's offset in it. By its address first
-            // (VK_EXT_external_memory_host); where that is refused (amdgpu: libdrm asks USERPTR_ANONONLY, and these
-            // pages are shmem), as a udmabuf of the same memfd range (issue #39). Once udmabuf took a buffer whose
-            // address import was refused, udmabuf goes first.
-            let host = |this: &Self| {
-                let keep = map.clone();
-                // SAFETY: the pages stay mapped (and writable) until the release drops `keep`, which the runtime runs
-                // once the block and every command buffer that used it are gone.
-                unsafe { this.device.import_host_memory(NonNull::new(map.base).unwrap(), map_len as u64, Some(Box::new(move || drop(keep)))) }
-                    .and_then(|(block, _)| this.device.new_buffer(block.id, delta, length.max(1), None))
-                    .map_err(|e| e.to_string())
-            };
-            let dmabuf = |this: &Self| {
-                let dfd = crate::udmabuf::create(fd.as_raw_fd(), map_off, map_len as u64)?;
-                // The guest reaches the bytes through its own mapping of the memfd; ours is kept for the life of the
-                // block as for an address import. Such a block has no `contents` (only debug logs read it here).
-                let keep = map.clone();
-                this.device
-                    .import_dma_buf(dfd, map_len as u64, Some(Box::new(move || drop(keep))))
-                    .and_then(|(block, _)| this.device.new_buffer(block.id, delta, length.max(1), None))
-                    .map_err(|e| format!("import_dma_buf: {e}"))
-            };
-            use std::sync::atomic::Ordering::Relaxed;
-            let r = if crate::udmabuf::FIRST.load(Relaxed) {
-                dmabuf(self).map(|b| (b, "a udmabuf")).or_else(|e1| host(self).map(|b| (b, "its address")).map_err(|e2| format!("{e1}; {e2}")))
+            let map_off = off & !(PAGE - 1);
+            let delta = off - map_off;
+            let map_len = ((delta + length.max(1) + PAGE - 1) & !(PAGE - 1)) as usize;
+            // SAFETY: mapping a memfd we were given.
+            let base = unsafe { libc::mmap(std::ptr::null_mut(), map_len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd.as_raw_fd(), map_off as libc::off_t) };
+            if base == libc::MAP_FAILED {
+                return Err(format!("mmap {map_len} at {map_off}: {}", std::io::Error::last_os_error()));
+            }
+            let map = Arc::new(Mapping { base: base.cast(), len: map_len });
+            // SAFETY: inside the mapping.
+            let ptr = unsafe { map.base.add(delta as usize) };
+            if shared && self.no_import {
+                if crate::bufstate::mirrored("import off (MTLVK_NO_IMPORT)") {
+                    eprintln!("mtlvk: buffer {id:#x}: import off (MTLVK_NO_IMPORT); mirroring it and every buffer after it");
+                }
+            } else if shared {
+                // The whole mapping (page-aligned, whole pages: NVIDIA's and RADV's minImportedHostPointerAlignment is the
+                // page) is imported as one block, the buffer placed at the plane's offset in it. By its address first
+                // (VK_EXT_external_memory_host); where that is refused (amdgpu: libdrm asks USERPTR_ANONONLY, and these
+                // pages are shmem), as a udmabuf of the same memfd range (issue #39). Once udmabuf took a buffer whose
+                // address import was refused, udmabuf goes first.
+                let host = |this: &Self| {
+                    let keep = map.clone();
+                    // SAFETY: the pages stay mapped (and writable) until the release drops `keep`, which the runtime runs
+                    // once the block and every command buffer that used it are gone.
+                    unsafe { this.device.import_host_memory(NonNull::new(map.base).unwrap(), map_len as u64, Some(Box::new(move || drop(keep)))) }
+                        .and_then(|(block, _)| this.device.new_buffer(block.id, delta, length.max(1), None))
+                        .map_err(|e| e.to_string())
+                };
+                let dmabuf = |this: &Self| {
+                    let dfd = crate::udmabuf::create(fd.as_raw_fd(), map_off, map_len as u64)?;
+                    // The guest reaches the bytes through its own mapping of the memfd; ours is kept for the life of the
+                    // block as for an address import. Such a block has no `contents` (only debug logs read it here).
+                    let keep = map.clone();
+                    this.device
+                        .import_dma_buf(dfd, map_len as u64, Some(Box::new(move || drop(keep))))
+                        .and_then(|(block, _)| this.device.new_buffer(block.id, delta, length.max(1), None))
+                        .map_err(|e| format!("import_dma_buf: {e}"))
+                };
+                use std::sync::atomic::Ordering::Relaxed;
+                let r = if crate::udmabuf::FIRST.load(Relaxed) {
+                    dmabuf(self).map(|b| (b, "a udmabuf")).or_else(|e1| host(self).map(|b| (b, "its address")).map_err(|e2| format!("{e1}; {e2}")))
+                } else {
+                    host(self).map(|b| (b, "its address")).or_else(|e1| {
+                        let r = dmabuf(self).map(|b| (b, "a udmabuf"));
+                        if r.is_ok() {
+                            eprintln!("mtlvk: buffer {id:#x}: address import refused ({e1}); imported as a udmabuf, as are the buffers after it");
+                            crate::udmabuf::FIRST.store(true, Relaxed);
+                        }
+                        r.map_err(|e2| format!("{e1}; udmabuf: {e2}"))
+                    })
+                };
+                drop(fd);
+                match r {
+                    Ok((b, how)) => {
+                        crate::bufstate::imported(how == "a udmabuf");
+                        if self.log {
+                            eprintln!("mtlvk: buffer {id:#x}: {length} bytes imported without a copy, as {how}");
+                        }
+                        self.objs.insert(id, Obj::Buf(b));
+                        self.kinds.insert(id, (Kind::BufImported, length));
+                        return Ok(false);
+                    }
+                    // the reason in full the first time it comes up; later ones only count (mtlvk stats, <socket>.state)
+                    Err(e) => {
+                        if crate::bufstate::mirrored(&e) {
+                            eprintln!("mtlvk: buffer {id:#x}: import refused ({e}); mirroring it (further buffers refused for the same reason are mirrored without a line)");
+                        }
+                    }
+                }
+            }
+            let b = own_buffer(&self.device, length)?;
+            let m = Mirror { buffer: b.clone(), _map: map, ptr: ptr as usize, len: length as usize };
+            m.to_gpu();
+            self.objs.insert(id, Obj::Buf(b));
+            self.kinds.insert(id, (if shared { Kind::BufMirror } else { Kind::BufCopy }, length));
+            if shared {
+                let a = m.buffer.gpu_address();
+                self.mirror_spans.insert(a, (a + length.max(1), id));
+                self.mirrors.insert(id, m);
+                Ok(false)
             } else {
-                host(self).map(|b| (b, "its address")).or_else(|e1| {
-                    let r = dmabuf(self).map(|b| (b, "a udmabuf"));
-                    if r.is_ok() {
-                        eprintln!("mtlvk: buffer {id:#x}: address import refused ({e1}); imported as a udmabuf, as are the buffers after it");
-                        crate::udmabuf::FIRST.store(true, Relaxed);
-                    }
-                    r.map_err(|e2| format!("{e1}; udmabuf: {e2}"))
-                })
-            };
-            drop(fd);
-            match r {
-                Ok((b, how)) => {
-                    crate::bufstate::imported(how == "a udmabuf");
-                    if self.log {
-                        eprintln!("mtlvk: buffer {id:#x}: {length} bytes imported without a copy, as {how}");
-                    }
-                    self.objs.insert(id, Obj::Buf(b));
-                    self.kinds.insert(id, (Kind::BufImported, length));
-                    return Ok(false);
-                }
-                // the reason in full the first time it comes up; later ones only count (mtlvk stats, <socket>.state)
-                Err(e) => {
-                    if crate::bufstate::mirrored(&e) {
-                        eprintln!("mtlvk: buffer {id:#x}: import refused ({e}); mirroring it (further buffers refused for the same reason are mirrored without a line)");
-                    }
-                }
+                // a snapshot: metalhostd's pages are not these; it copies with BUF_WRITE/BUF_READ
+                Ok(true)
             }
-        }
-        let b = own_buffer(&self.device, length)?;
-        let m = Mirror { buffer: b.clone(), _map: map, ptr: ptr as usize, len: length as usize };
-        m.to_gpu();
-        self.objs.insert(id, Obj::Buf(b));
-        self.kinds.insert(id, (if shared { Kind::BufMirror } else { Kind::BufCopy }, length));
-        if shared {
-            let a = m.buffer.gpu_address();
-            self.mirror_spans.insert(a, (a + length.max(1), id));
-            self.mirrors.insert(id, m);
-            Ok(false)
-        } else {
-            // a snapshot: metalhostd's pages are not these; it copies with BUF_WRITE/BUF_READ
-            Ok(true)
         }
     }
 
@@ -1520,19 +1613,45 @@ impl State {
         // A sampled-only one (host-written) only where mtlvk can read the surface's bytes to see them change: a
         // mirror, or an import by address (a udmabuf import has no `contents`, and its texture would never be
         // refreshed); and only with ShaderRead usage (an Unknown-usage texture may be drawn into or written).
+        // If another process (e.g. SpringBoard compositing WebKit.GPU's WebGL canvas) opens a ShaderRead-only texture
+        // over an already GPU-drawn IOSurface key on a remote bridge, reuse the existing VRAM texture directly so
+        // compositor sampling stays 100% in VRAM without host/bridge bounce.
+        #[cfg(unix)]
         let host_readable = self.mirrors.contains_key(&buf) || b.contents().is_some();
-        if self.vram_targets
+        #[cfg(not(unix))]
+        let host_readable = b.contents().is_some();
+        let vram_candidate = self.vram_targets
             && iosurface != 0
             && planar == 0
-            && (desc.usage.contains(TextureUsage::RENDER_TARGET)
-                || (!desc.usage.contains(TextureUsage::SHADER_WRITE) && desc.usage.contains(TextureUsage::SHADER_READ) && host_readable))
             && desc.texture_type == TextureType::Type2D
             && desc.mipmap_level_count == 1
             && desc.sample_count == 1
-            && desc.array_length == 1
+            && desc.array_length == 1;
+        let vram_key = if vram_candidate {
+            self.buf_keys.get(&buf).map(|k| (k.0, k.1, k.2 + offset, bpr, desc.width as u64, desc.height as u64, desc.pixel_format.as_raw()))
+        } else {
+            None
+        };
+        if self.remote.skip_offscreen() {
+            if let Some(k) = vram_key {
+                if !desc.usage.contains(TextureUsage::RENDER_TARGET) && self.drawn.contains(&k) {
+                    if let Some(v) = self.shared_vram.get(&k).cloned() {
+                        self.proxy_keys.insert(id, k);
+                        self.remote.register_vram_consumer(id, k, buf);
+                        let rid = v.gpu_resource_id().to_bits();
+                        self.objs.insert(id, Obj::Tex(v));
+                        self.kinds.insert(id, (Kind::TexProxy, 0));
+                        return Ok(rid);
+                    }
+                }
+            }
+        }
+        if vram_candidate
+            && (desc.usage.contains(TextureUsage::RENDER_TARGET)
+                || (!desc.usage.contains(TextureUsage::SHADER_WRITE) && desc.usage.contains(TextureUsage::SHADER_READ) && host_readable))
             && desc.width as u64 * desc.height as u64 >= *VRAM_MIN_PIXELS
         {
-            let key = self.buf_keys.get(&buf).map(|k| (k.0, k.1, k.2 + offset, bpr, desc.width as u64, desc.height as u64, desc.pixel_format.as_raw()));
+            let key = vram_key;
             let shared = key.and_then(|k| self.shared_vram.get(&k).cloned());
             let vram = match shared {
                 // a sampled surface's VRAM texture has no RenderTarget usage, and the runtime refuses a pass that
@@ -1580,6 +1699,7 @@ impl State {
                         );
                     }
                     self.proxies.insert(id, Proxy { buf: b, buf_id: buf, offset, bpr, host_written, hash: Cell::new(None), changes: Cell::new(0), volatile: Cell::new(0) });
+                    self.remote.tex_buf.insert(id, buf);
                     let rid = v.gpu_resource_id().to_bits();
                     self.objs.insert(id, Obj::Tex(v));
                     self.kinds.insert(id, (Kind::TexProxy, 0));
@@ -1601,6 +1721,7 @@ impl State {
             );
         }
         let t = self.indexed(id, desc.pixel_format, desc.usage, |_, i| b.new_texture(&desc, i, offset, bpr).map_err(err("buffer new_texture")))?;
+        self.remote.tex_buf.insert(id, buf);
         let rid = t.gpu_resource_id().to_bits();
         self.objs.insert(id, Obj::Tex(t));
         self.kinds.insert(id, (Kind::TexOverBuf, 0));
@@ -1621,6 +1742,7 @@ impl State {
         if self.proxies.contains_key(&root) {
             self.proxy_views.insert(id, root);
         }
+        self.remote.on_tex_view(id, parent);
         if let Some(&buf) = self.over.get(&parent) {
             self.over.insert(id, buf);
         }
@@ -1863,6 +1985,7 @@ impl State {
         // the surface since: getBytes reads what the surface holds now
         let root = *self.proxy_views.get(&id).unwrap_or(&id);
         if let Some(p) = self.proxies.get(&root).filter(|p| p.host_written && !self.proxy_keys.get(&root).is_some_and(|k| self.drawn.contains(k))) {
+            #[cfg(unix)]
             if let Some(m) = self.mirrors.get(&p.buf_id) {
                 m.to_gpu();
             }
@@ -1910,6 +2033,7 @@ impl State {
         let mut dumps: Vec<(String, Buffer)> = Vec::new();
         let mut npass = 0u32;
         let mut sum = crate::hang::Summary::default();
+        self.remote.clear_cb_written();
         for _ in 0..count {
             let (kind, size) = (r.u32(), r.u32());
             let body = r.bytes(size as usize);
@@ -2036,21 +2160,34 @@ impl State {
         }
         enc.end()?;
         let written = std::mem::take(&mut *self.written.borrow_mut());
+        let mut skipped_offscreen = 0u32;
         let mut copied_back: Vec<u64> = Vec::new();
         if !written.is_empty() {
-            sum.proxy_copies = written.len();
-            let mut be = cb.blit_command_encoder().map_err(err("blit encoder"))?;
-            let mut r = Ok(());
+            let skip_offscreen = self.remote.skip_offscreen();
+            let mut to_copy: Vec<u64> = Vec::with_capacity(written.len());
             for id in written {
-                if let (Some(p), Ok(v)) = (self.proxies.get(&id), self.tex(id)) {
-                    copied_back.push(p.buf_id);
-                    let (w, h) = (v.descriptor().width, v.descriptor().height);
-                    let layout = BufferLayout { offset: p.offset, bytes_per_row: p.bpr, bytes_per_image: p.bpr * h as u64 };
-                    r = r.and(be.copy_from_texture_to_buffer(v, place(0, 0, [0; 3]), [w, h, 1], &p.buf, layout).map_err(err("copy back")));
+                if skip_offscreen && self.proxy_keys.get(&id).is_some_and(|k| self.remote.is_gpu_consumed(k)) {
+                    skipped_offscreen += 1;
+                    continue;
                 }
+                to_copy.push(id);
             }
-            be.end_encoding();
-            r?;
+            if !to_copy.is_empty() {
+                sum.proxy_copies = to_copy.len();
+                let mut be = cb.blit_command_encoder().map_err(err("blit encoder"))?;
+                let mut r = Ok(());
+                for id in to_copy {
+                    if let (Some(p), Ok(v)) = (self.proxies.get(&id), self.tex(id)) {
+                        copied_back.push(p.buf_id);
+                        let (w, h) = (v.descriptor().width, v.descriptor().height);
+                        let layout = BufferLayout { offset: p.offset, bytes_per_row: p.bpr, bytes_per_image: p.bpr * h as u64 };
+                        r = r.and(be.copy_from_texture_to_buffer(v, place(0, 0, [0; 3]), [w, h, 1], &p.buf, layout).map_err(err("copy back")));
+                        self.mark_buf_written(p.buf_id);
+                    }
+                }
+                be.end_encoding();
+                r?;
+            }
         }
         // x86Sim: a host-written surface the commands read is refreshed into its VRAM texture when its bytes changed
         // since the last refresh (the runtime's copy form copied every such texture in before every submission)
@@ -2063,8 +2200,12 @@ impl State {
             if self.proxy_keys.get(&id).is_some_and(|k| self.drawn.contains(k)) {
                 continue;
             }
-            let (base, len) = match self.mirrors.get(&p.buf_id) {
-                Some(m) => (m.ptr as *const u8, m.len),
+            #[cfg(unix)]
+            let mapped = self.mirrors.get(&p.buf_id).map(|m| (m.ptr as *const u8, m.len));
+            #[cfg(not(unix))]
+            let mapped: Option<(*const u8, usize)> = None;
+            let (base, len) = match mapped {
+                Some(pair) => pair,
                 None => match p.buf.contents() {
                     Some(c) => (c.as_ptr() as *const u8, p.buf.length() as usize),
                     None => continue,
@@ -2100,14 +2241,26 @@ impl State {
         }
         let touched = std::mem::take(&mut *self.touched.borrow_mut());
         // every mirror for an older client or MTLVK_MIRROR_ALL=1 (both ways), else those the command buffer reaches
-        let mirrors: Vec<Mirror> = if self.mirror_all() {
-            self.mirrors.values().cloned().collect()
-        } else {
-            touched.iter().filter_map(|id| self.mirrors.get(id).cloned()).collect()
+        #[cfg(unix)]
+        let (mirrors, mirrors_down, up_mb, down_mb) = {
+            let mirrors: Vec<Mirror> = if self.mirror_all() {
+                self.mirrors.values().cloned().collect()
+            } else {
+                touched.iter().filter_map(|id| self.mirrors.get(id).cloned()).collect()
+            };
+            for m in &mirrors {
+                m.to_gpu();
+            }
+            let up_mb = mirrors.iter().map(|m| m.len).sum::<usize>() as f64 / 1048576.0;
+            let down: std::collections::HashSet<u64> = touched.iter().chain(copied_back.iter()).copied().collect();
+            let mirrors_down: Vec<Mirror> = if self.mirror_all() { mirrors.clone() } else { down.iter().filter_map(|id| self.mirrors.get(id).cloned()).collect() };
+            let down_mb = mirrors_down.iter().map(|m| m.len).sum::<usize>() as f64 / 1048576.0;
+            (mirrors, mirrors_down, up_mb, down_mb)
         };
-        for m in &mirrors {
-            m.to_gpu();
-        }
+        #[cfg(not(unix))]
+        let (up_mb, down_mb) = (0.0f64, 0.0f64);
+        #[cfg(unix)]
+        let _ = mirrors;
         for id in &refresh {
             if let (Some(p), Ok(v)) = (self.proxies.get(id), self.tex(*id)) {
                 let (w, h) = (v.descriptor().width, v.descriptor().height);
@@ -2117,11 +2270,8 @@ impl State {
                 }
             }
         }
-        let up_mb = mirrors.iter().map(|m| m.len).sum::<usize>() as f64 / 1048576.0;
         let up_ms = t_up.elapsed().as_secs_f64() * 1000.0;
-        let down: std::collections::HashSet<u64> = touched.iter().chain(copied_back.iter()).copied().collect();
-        let mirrors_down: Vec<Mirror> = if self.mirror_all() { mirrors.clone() } else { down.iter().filter_map(|id| self.mirrors.get(id).cloned()).collect() };
-        let down_mb = mirrors_down.iter().map(|m| m.len).sum::<usize>() as f64 / 1048576.0;
+        let (remote_mirrors, raw_out) = self.remote.take_cb_sync();
         if !dumps.is_empty() {
             DUMPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
@@ -2129,7 +2279,13 @@ impl State {
             let largest = sum.targets.iter().max_by_key(|t| t.0 as u64 * t.1 as u64).map(|t| format!("{}x{}", t.0, t.1)).unwrap_or_default();
             let mut big: Vec<String> = touched
                 .iter()
-                .filter_map(|id| self.mirrors.get(id).map(|m| (id, m.len)))
+                .filter_map(|id| {
+                    #[cfg(unix)]
+                    let len = self.mirrors.get(id).map(|m| m.len).or_else(|| self.remote.mirror_len(*id));
+                    #[cfg(not(unix))]
+                    let len = self.remote.mirror_len(*id);
+                    len.map(|len| (id, len))
+                })
                 .filter(|&(_, len)| len >= 1 << 20)
                 .map(|(id, len)| {
                     let textures = self.over.iter().filter(|(_, b)| *b == id).count();
@@ -2152,6 +2308,7 @@ impl State {
         let tc_mono = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let tc_mono2 = tc_mono.clone();
         let out = self.out.clone();
+        let conn_id = self.conn;
         let t_commit = std::sync::Arc::new(std::sync::OnceLock::<std::time::Instant>::new());
         let t_commit2 = t_commit.clone();
         let token = std::sync::Arc::new(std::sync::OnceLock::<u64>::new());
@@ -2173,9 +2330,11 @@ impl State {
                 }
             }
             let t_down = std::time::Instant::now();
+            #[cfg(unix)]
             for m in &mirrors_down {
                 m.to_host();
             }
+            crate::remote::RemoteState::flush_cb_sync(&remote_mirrors, raw_out.as_ref(), &out, conn_id, skipped_offscreen);
             let down_ms = t_down.elapsed().as_secs_f64() * 1000.0;
             if *TIMING {
                 mirror_timing_add(up_mb, up_ms, down_mb, down_ms);
@@ -2347,6 +2506,7 @@ impl State {
         match kind {
             C_COPY_BB => {
                 let (s, so, d, dof, n) = (c.u64(), c.u64(), c.u64(), c.u64(), c.u64());
+                self.mark_buf_written(d);
                 enc.copy_from_buffer_to_buffer(self.buf(s)?, so, self.buf(d)?, dof, n).map_err(err("copy buffer"))?;
             }
             C_COPY_BT => {
@@ -2368,6 +2528,7 @@ impl State {
                 let origin = origin3(c.u64(), c.u64(), c.u64());
                 let size = origin3(c.u64(), c.u64(), c.u64());
                 let (d, dof, bpr, bpi) = (c.u64(), c.u64(), c.u64(), c.u64());
+                self.mark_buf_written(d);
                 let layout = BufferLayout { offset: dof, bytes_per_row: bpr, bytes_per_image: bpi };
                 enc.copy_from_texture_to_buffer(self.tex(s)?, place(slice, level, origin), size, self.buf(d)?, layout).map_err(err("copy texture to buffer"))?;
             }
@@ -2387,10 +2548,12 @@ impl State {
             }
             C_FILL => {
                 let (b, start, len, v) = (c.u64(), c.u64(), c.u64(), c.u32());
+                self.mark_buf_written(b);
                 enc.fill_buffer(self.buf(b)?, start..start + len, v as u8).map_err(err("fill"))?;
             }
             _ => {
                 let t = c.u64();
+                self.mark(t);
                 if KNOBS.log_passes {
                     eprintln!("mtlvk: blit kind {kind} texture {t:#x}");
                 }
@@ -2413,6 +2576,7 @@ impl State {
             }
             C_CS_BUFFER => {
                 let (b, off, index) = (c.u64(), c.u64(), c.u32());
+                self.mark_buf_written(b);
                 let b = if b == 0 { None } else { Some(self.buf(b)?) };
                 enc.set_buffer(b, off, index).map_err(e)?;
             }
@@ -2479,8 +2643,15 @@ impl State {
                 enc.memory_barrier();
             }
             C_CS_USE => {
-                let (res, usage, is_tex) = (c.u64(), c.u32(), c.u32());
-                let usage = resource_usage(usage);
+                let (res, usage_bits, is_tex) = (c.u64(), c.u32(), c.u32());
+                if usage_bits & 2 != 0 {
+                    if is_tex != 0 {
+                        self.mark(res);
+                    } else {
+                        self.mark_buf_written(res);
+                    }
+                }
+                let usage = resource_usage(usage_bits);
                 let r = if is_tex != 0 { Resource::Texture(self.tex(res)?) } else { Resource::Buffer(self.buf(res)?) };
                 enc.use_resource(r, usage).map_err(e)?;
             }
@@ -2553,6 +2724,7 @@ impl State {
             }
             C_RE_BUFFER => {
                 let (b, off, stage, index) = (c.u64(), c.u64(), c.u32(), c.u32());
+                self.mark_buf_written(b);
                 BOUND.with(|m| {
                     m.borrow_mut().insert((stage, index), (b, off));
                 });
@@ -2593,17 +2765,22 @@ impl State {
                 if stage == 0 { enc.set_vertex_bytes(bytes, index) } else { enc.set_fragment_bytes(bytes, index) }.map_err(e)?;
             }
             C_RE_TEXTURE => {
-                let (t, stage, index) = (c.u64(), c.u32(), c.u32());
+                let (t_id, stage, index) = (c.u64(), c.u32(), c.u32());
                 if KNOBS.log_passes {
-                    let dims = if t == 0 {
+                    let dims = if t_id == 0 {
                         String::new()
                     } else {
-                        self.tex(t).map(|x| format!(" {}x{} f{}", x.descriptor().width, x.descriptor().height, x.descriptor().pixel_format.as_raw())).unwrap_or_default()
+                        self.tex(t_id).map(|x| format!(" {}x{} f{}", x.descriptor().width, x.descriptor().height, x.descriptor().pixel_format.as_raw())).unwrap_or_default()
                     };
-                    eprintln!("mtlvk:   texture {t:#x} stage {stage} index {index}{dims}");
+                    eprintln!("mtlvk:   texture {t_id:#x} stage {stage} index {index}{dims}");
                 }
-                let t = if t == 0 { None } else { Some(self.tex(t)?) };
+                let t = if t_id == 0 { None } else { Some(self.tex(t_id)?) };
                 if let Some(t) = t {
+                    self.remote.mark_tex_consumed(t_id);
+                    let u = t.descriptor().usage;
+                    if u.is_empty() || u.contains(TextureUsage::SHADER_WRITE) {
+                        self.mark(t_id);
+                    }
                     if SAMPLED_MATCH.with(|c| c.get()) {
                         SAMPLED.with(|v| v.borrow_mut().push((t.clone(), 0)));
                     }
@@ -2714,8 +2891,15 @@ impl State {
                 }
             }
             C_RE_USE => {
-                let (res, usage, is_tex) = (c.u64(), c.u32(), c.u32());
-                let usage = resource_usage(usage);
+                let (res, usage_bits, is_tex) = (c.u64(), c.u32(), c.u32());
+                if usage_bits & 2 != 0 {
+                    if is_tex != 0 {
+                        self.mark(res);
+                    } else {
+                        self.mark_buf_written(res);
+                    }
+                }
+                let usage = resource_usage(usage_bits);
                 let r = if is_tex != 0 { Resource::Texture(self.tex(res)?) } else { Resource::Buffer(self.buf(res)?) };
                 enc.use_resource(r, usage).map_err(e)?;
             }
@@ -2803,7 +2987,8 @@ struct Att {
 }
 
 /// Reads one message header, picking up SCM_RIGHTS fds that came with it.
-fn recv_header(fd: RawFd) -> std::io::Result<([u8; 16], Option<RawFd>)> {
+#[cfg(unix)]
+pub(crate) fn recv_header(fd: RawFd) -> std::io::Result<([u8; 16], Option<RawFd>)> {
     let mut hdr = [0u8; 16];
     let mut got = 0usize;
     let mut passed = None;
@@ -2860,24 +3045,29 @@ fn recv_header(fd: RawFd) -> std::io::Result<([u8; 16], Option<RawFd>)> {
 /// A message goes straight to the socket where nothing is queued ahead of it and the socket takes it whole at once;
 /// otherwise it is queued for the connection's writer thread. A client that leaves more than OUTBOX_MAX queued
 /// unread is cut off (its socket shut down), as it would be by a dead peer.
+#[cfg(unix)]
 struct Outbox {
     fd: RawFd,
     q: Mutex<OutboxQ>,
     more: std::sync::Condvar,
 }
 
+#[cfg(unix)]
 #[derive(Default)]
 struct OutboxQ {
     queued: VecDeque<Vec<u8>>,
     bytes: usize,
     /// the writer thread is writing what it took from `queued`
+    #[cfg(unix)]
     busy: bool,
     /// the connection ended or the socket failed: nothing more is sent
     closed: bool,
 }
 
+#[cfg(unix)]
 const OUTBOX_MAX: usize = 256 << 20;
 
+#[cfg(unix)]
 impl Outbox {
     /// One message; the caller's thread never waits on the client.
     fn send(&self, conn: usize, m: Vec<u8>) {
@@ -2963,6 +3153,7 @@ impl Outbox {
 
 /// x86Sim (issue #295): wall-clock local time for mtlvk.log's connect, close and hang lines ("2026-12-11
 /// 00:26:34.950"), to line them up with the journal and the phones' logs.
+#[cfg(unix)]
 pub fn log_time() -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let t = now.as_secs() as libc::time_t;
@@ -2981,14 +3172,19 @@ pub fn log_time() -> String {
     )
 }
 
+#[cfg(not(unix))]
+pub use crate::remote::log_time;
+
 /// x86Sim (issue #295): the phone a client process belongs to: its systemd scope (a boot's "x86sim-<pid>.scope", the
 /// unit the journal names at the phone's end), where it runs in one.
+#[cfg(unix)]
 fn scope_of(pid: i32) -> Option<String> {
     let cg = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
     let unit = cg.lines().find_map(|l| l.strip_prefix("0::"))?.rsplit('/').find(|c| c.ends_with(".scope") || c.ends_with(".service"))?;
     Some(unit.to_string())
 }
 
+#[cfg(unix)]
 fn peer_of(fd: std::os::fd::RawFd) -> String {
     let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
@@ -3007,6 +3203,7 @@ fn peer_of(fd: std::os::fd::RawFd) -> String {
     }
 }
 
+#[cfg(unix)]
 pub fn serve(n: usize, device: Device, stream: UnixStream) {
     let fd = stream.as_raw_fd();
     let peer = peer_of(fd);
@@ -3083,7 +3280,9 @@ pub fn serve(n: usize, device: Device, stream: UnixStream) {
     }
 }
 
+
 /// Exercises the handlers on this GPU the way metalhostd drives them, with a memfd as the app's memory.
+#[cfg(unix)]
 pub fn selftest(device: &Device) -> Res<()> {
     let (tx, rx) = std::sync::mpsc::channel::<(u32, Vec<u8>)>();
     let tx = Mutex::new(tx);
@@ -3409,7 +3608,7 @@ pub fn selftest(device: &Device) -> Res<()> {
 /// x86Sim (issue #295): sampler objects of one descriptor share one state and index, on one connection and across
 /// two; a descriptor that differs in anything the GPU reads (here the LOD clamp) has its own; the state goes with its
 /// last object, and a connection's end gives back what its objects held.
-fn selftest_shared_samplers(device: &Device, s: &mut State) -> Res<()> {
+pub(crate) fn selftest_shared_samplers(device: &Device, s: &mut State) -> Res<()> {
     let sampler = |s: &mut State, id: u64, lod_max: f32| -> Res<u64> {
         let mut w = Wr::default();
         w.u64(id).u32(1).u32(1).u32(0).u32(0).u32(0).u32(0).u32(0).u32(1).bytes(&0f32.to_le_bytes()).bytes(&lod_max.to_le_bytes()).u32(0).u32(1).u32(0).u32(0);
@@ -3455,6 +3654,7 @@ fn selftest_shared_samplers(device: &Device, s: &mut State) -> Res<()> {
 
 /// Stage 4 on this GPU through the handlers: library, functions (with constants), pipelines, compute
 /// dispatches over memfd-imported buffers, setBytes, threadgroup memory, a buffer of GPU addresses.
+#[cfg(unix)]
 pub fn selftest_compute(device: &Device, metallib: &[u8]) -> Res<()> {
     let (tx, rx) = std::sync::mpsc::channel::<(u32, Vec<u8>)>();
     let tx = Mutex::new(tx);
@@ -3715,6 +3915,7 @@ pub fn selftest_compute(device: &Device, metallib: &[u8]) -> Res<()> {
 /// the addresses in its buffer(0). The CPU rewrites `src` after BUF_NEW (the GPU must see the new values) and the
 /// GPU's writes to `dst` must reach the CPU. One command buffer per way of reaching them; a control case where
 /// nothing reports them must see the stale copy (else the mirror path is not what is being tested).
+#[cfg(unix)]
 fn selftest_reach(device: &Device, metallib: &[u8]) -> Res<()> {
     #[derive(Clone, Copy, PartialEq)]
     enum How {
@@ -3912,6 +4113,7 @@ mod tests {
 
     /// x86Sim (issue #295): a client that reads nothing never holds the sender (the runtime's completion thread, which
     /// every connection's completed handlers share), and what it reads later comes in the order sent.
+    #[cfg(unix)]
     #[test]
     fn outbox_never_blocks_and_keeps_order() {
         let (a, mut b) = UnixStream::pair().unwrap();
@@ -3948,6 +4150,19 @@ mod tests {
         let mut w = Wr::default();
         w.u32(1).u32(0).u32(0).u32(0).u32(1).u32(0).u32(0).u32(999).u32(0).u32(0);
         assert!(stage_input_desc(&mut Rd::new(&w.0)).is_err());
+    }
+
+
+    #[test]
+    fn log_time_has_timestamp_shape() {
+        let t = log_time();
+        assert!(t.len() >= 23, "unexpected log_time: {t}");
+        assert_eq!(&t[4..5], "-");
+        assert_eq!(&t[7..8], "-");
+        assert_eq!(&t[10..11], " ");
+        assert_eq!(&t[13..14], ":");
+        assert_eq!(&t[16..17], ":");
+        assert_eq!(&t[19..20], ".");
     }
 
     /// A surface is refreshed when its bytes' hash changes: the hash must move on any change, in either path (one

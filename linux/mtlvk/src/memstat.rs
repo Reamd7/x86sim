@@ -13,8 +13,10 @@
 //!   heap         the brk heap (main arena)
 //!   memfd        memfd mappings (guest buffers and IOSurfaces imported or mirrored)
 //!   lib          file mappings (the binary, NVIDIA's libraries)
+#[cfg(unix)]
 use std::collections::BTreeMap;
 
+#[cfg(unix)]
 pub fn smaps_summary() -> String {
     let Ok(s) = std::fs::read_to_string("/proc/self/smaps") else { return String::new() };
     let mut cat: BTreeMap<&'static str, u64> = BTreeMap::new();
@@ -64,10 +66,21 @@ pub fn smaps_summary() -> String {
     out
 }
 
+#[cfg(not(unix))]
+pub fn smaps_summary() -> String {
+    "pss: n/a".into()
+}
+
+#[cfg(unix)]
 pub fn malloc_summary() -> String {
     // SAFETY: plain libc query.
     let m = unsafe { libc::mallinfo2() };
     format!("malloc: arena {} MB mmap {} MB in use {} MB free {} MB", m.arena >> 20, m.hblkhd >> 20, m.uordblks >> 20, m.fordblks >> 20)
+}
+
+#[cfg(not(unix))]
+pub fn malloc_summary() -> String {
+    "malloc: n/a".into()
 }
 
 /// VK_EXT_memory_budget: this process's usage and the budget of each memory heap (MB), with the heap's kind.
@@ -114,6 +127,7 @@ pub fn start(device: metal2vulkan_runtime::Device) {
 
 /// x86Sim RAM 10: with jemalloc preloaded with prof:true, a heap profile now (jemalloc's `prof.dump`) when the file
 /// MTLVK_PROF_TRIGGER names exists (removed); checked at each memstats line.
+#[cfg(unix)]
 fn prof_dump_on_request() {
     let Some(trigger) = std::env::var_os("MTLVK_PROF_TRIGGER") else { return };
     if std::fs::remove_file(&trigger).is_err() {
@@ -133,6 +147,9 @@ fn prof_dump_on_request() {
     }
 }
 
+#[cfg(not(unix))]
+fn prof_dump_on_request() {}
+
 /// x86Sim RAM 14: clean file pages of read-only private mappings (NVIDIA's shader compiler libnvidia-gpucomp ~45 MB,
 /// glvkspirv, rtcore, glcore, mtlvk's own text, the other ICDs the loader opened) stay mapped after the burst that
 /// touched them, and how much a boot touched varied with what it compiled (fresh home 230-300 MB PSS). After a quiet
@@ -144,6 +161,7 @@ fn prof_dump_on_request() {
 /// 5 s): visionOS's compositor keeps mtlvk at ~9% CPU rendering every frame, so the CPU test alone never let it trim
 /// (NVIDIA's compiler stayed at ~34 MB, mapped once at the boot's pipeline compiles); a steady render loop maps no new
 /// file pages, and after a trim it maps its frame path's few MB again.
+#[cfg(unix)]
 pub struct FileTrim {
     last_cpu: u64,
     base_kb: u64,
@@ -151,7 +169,9 @@ pub struct FileTrim {
     last_kb: u64,
     steady: u32,
 }
+#[cfg(unix)]
 const STEADY_TICKS: u32 = 6;
+#[cfg(unix)]
 fn cpu_ticks() -> u64 {
     let s = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
     let rest = s.rsplit_once(')').map(|(_, r)| r).unwrap_or("");
@@ -159,9 +179,11 @@ fn cpu_ticks() -> u64 {
     // fields after ")": state is index 0, utime 11, stime 12
     f.get(11).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0) + f.get(12).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0)
 }
+#[cfg(unix)]
 fn rss_file_kb() -> u64 {
     std::fs::read_to_string("/proc/self/status").unwrap_or_default().lines().find_map(|l| l.strip_prefix("RssFile:")).and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok()).unwrap_or(0)
 }
+#[cfg(unix)]
 impl FileTrim {
     pub fn new(grow_kb: u64) -> Self {
         FileTrim { last_cpu: cpu_ticks(), base_kb: 0, grow_kb, last_kb: 0, steady: 0 }
@@ -188,6 +210,7 @@ impl FileTrim {
         Some((now, after))
     }
 }
+#[cfg(unix)]
 fn trim_file_pages() {
     let Ok(s) = std::fs::read_to_string("/proc/self/smaps") else { return };
     let mut cur: Option<(usize, usize)> = None;
@@ -218,5 +241,18 @@ fn trim_file_pages() {
             let anon: u64 = v.trim().trim_end_matches("kB").trim().parse().unwrap_or(1);
             flush(cur.take(), rss, anon == 0);
         }
+    }
+}
+
+#[cfg(not(unix))]
+pub struct FileTrim;
+
+#[cfg(not(unix))]
+impl FileTrim {
+    pub fn new(_grow_kb: u64) -> Self {
+        FileTrim
+    }
+    pub fn tick(&mut self, _secs: f64) -> Option<(u64, u64)> {
+        None
     }
 }

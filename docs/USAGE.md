@@ -344,8 +344,18 @@ x86Sim runs on Windows inside WSL 2, as on any other Linux. Two things differ:
 
 - **Open the hub in a Windows browser.** The hub is a web page: start its server with `x86sim serve --bg` and open
   `http://127.0.0.1:7380` in Windows (WSL 2 passes localhost through).
-- **Devices render on the CPU**, with the lavapipe that comes with x86Sim. The default GPU setting, `auto`, picks it
-  by itself.
+- **Devices render on the CPU by default**, with the lavapipe that comes with x86Sim. The default GPU setting, `auto`,
+  picks it by itself.
+- **Optional hardware GPU acceleration via Windows Vulkan (`--stdio` bridge, built on Linux).** WSL 2 does not expose
+  host PCIe Vulkan drivers directly, so `mtlvk.exe` can be cross-compiled on Linux with MinGW (`build/mtlvk-win.sh`,
+  targeting `x86_64-pc-windows-gnu`, no Windows toolchain or MSVC required) and used explicitly from WSL 2:
+  - Set `MTLVK_WIN_EXE=/abs/path/to/mtlvk.exe` (or pass `mtlvk --bridge /abs/path/to/mtlvk.exe <socket>`). `mtlvk`
+    never searches `PATH`, never auto-launches `mtlvk.exe` without explicit opt-in, and never opens a TCP port: it
+    spawns the configured helper directly with `--stdio` over WSL 2's built-in `hvsocket` interop pipe (~1.2–1.6 GB/s,
+    no Windows daemon, no admin privileges), syncing 4 KiB dirty pages and skipping readback for offscreen
+    GPU-consumed IOSurfaces.
+  - Devices explicitly set to `cpu` (`MTLVK_DEVICE_ID=cpu`) still render on local lavapipe, and `MTLVK_WIN_EXE=0`
+    disables bridging.
 
 ## NixOS and containers
 

@@ -27,6 +27,13 @@ pub const TEX_VIEW: u32 = 22;
 
 pub const EV_CB_DONE: u32 = 100;
 
+/// Bridge-only (Unix bridge <-> `--stdio` helper; never forwarded to metalhostd; disjoint from
+/// vkmtl_proto.h's 1..99 requests and 100..199 async events):
+/// - LIST_GPUS: {} -> {text list_json, text active_gpu_json}
+/// - EV_BUF_SYNC: {u64 id, u64 offset, u64 len, bytes[len]}, sent before EV_CB_DONE
+pub const LIST_GPUS: u32 = 200;
+pub const EV_BUF_SYNC: u32 = 201;
+
 pub const C_COPY_BB: u32 = 1;
 pub const C_COPY_BT: u32 = 2;
 pub const C_COPY_TB: u32 = 3;
