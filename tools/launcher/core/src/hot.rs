@@ -4,7 +4,7 @@
 //! process on the image translated itself, libarm64jit X86SIM_A64_AOT_LIVE=1).
 use anyhow::Result;
 use std::collections::HashMap;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 pub struct Hot {
@@ -72,12 +72,20 @@ pub fn read_descs(p: &Path) -> Option<Vec<u64>> {
         return None;
     }
     f.seek(SeekFrom::Start(start)).ok()?;
-    let mut raw = vec![0u8; n * 24];
-    f.read_exact(&mut raw).ok()?;
-    Some((0..n).map(|i| u64::from_le_bytes(raw[i * 24..i * 24 + 8].try_into().unwrap())).collect())
+    if f.metadata().ok()?.len() < start + n as u64 * 24 {
+        return None;
+    }
+    let mut descs = Vec::with_capacity(n);
+    let mut buf = vec![0; n.min(4096) * 24];
+    while descs.len() < n {
+        let size = buf.len().min((n - descs.len()) * 24);
+        f.read_exact(&mut buf[..size]).ok()?;
+        descs.extend(buf[..size].chunks_exact(24).map(|r| u64::from_le_bytes(r[..8].try_into().unwrap())));
+    }
+    Some(descs)
 }
 
-fn signature(files: &[PathBuf]) -> u64 {
+fn signature(files: &[PathBuf], resident: &std::collections::HashSet<String>) -> u64 {
     use std::os::unix::fs::MetadataExt;
     let mut h = crate::key::Fnv64::new();
     for f in files {
@@ -85,28 +93,19 @@ fn signature(files: &[PathBuf]) -> u64 {
         if let Ok(m) = std::fs::metadata(f) {
             h.u64(m.len());
             h.u64(m.mtime() as u64);
+            h.u64(m.mtime_nsec() as u64);
+            h.u64(m.ino());
         }
+    }
+    // Boot maintenance can rewrite resident.txt without changing a single
+    // program. Only the set that contributes to the rank matters.
+    let mut names: Vec<_> = resident.iter().collect();
+    names.sort_unstable();
+    h.u64(RESIDENT_WEIGHT.into());
+    for name in names {
+        h.str(name);
     }
     h.finish()
-}
-
-fn live_descs(dirs: &[PathBuf], uuid: &str) -> Vec<u64> {
-    let mut v = Vec::new();
-    let mut kept = 0usize;
-    for e in files(dirs, uuid, ".live") {
-        v.extend(read_descs(&e.path()).unwrap_or_default());
-        // RAM 14: every placement key leaves its own .live per program (716 files, 1.1 GB on an iPhone
-        // runtime): fold duplicates as they come instead of holding every file's descriptors at once
-        if v.len() > (1 << 22) && v.len() > 2 * kept {
-            v.sort_unstable();
-            v.dedup();
-            kept = v.len();
-        }
-    }
-    v.sort_unstable();
-    v.dedup();
-    v.shrink_to_fit();
-    v
 }
 
 /// Speed 33: sampled execution counts (libarm64jit X86SIM_A64_COUNT=1: `<uuid>-<build>.<exe>.cnt`, "A64CNT1\0",
@@ -147,9 +146,15 @@ pub fn resident(aot: &Path) -> std::collections::HashSet<String> {
     std::fs::read_to_string(aot.join("resident.txt")).unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect()
 }
 
+#[derive(Default)]
+struct Count {
+    programs: u32,
+    live: bool,
+}
+
 /// Descriptor -> number of executables that ran it, over .bin / .live files (each executable counted once; a resident
 /// one RESIDENT_WEIGHT times).
-fn merge_counts(files: &[PathBuf], resident: &std::collections::HashSet<String>) -> HashMap<u64, u32> {
+fn merge_counts(files: &[PathBuf], resident: &std::collections::HashSet<String>) -> HashMap<u64, Count> {
     // one program's profiles at a time (its files read, its blocks deduplicated and counted, then dropped): holding
     // every program's descriptors at once before counting took ~1 GB more at the boot-time `status` check
     let mut per_exe: HashMap<String, Vec<&PathBuf>> = HashMap::new();
@@ -157,19 +162,40 @@ fn merge_counts(files: &[PathBuf], resident: &std::collections::HashSet<String>)
         let n = f.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         per_exe.entry(exe_of(&n).unwrap_or("?").to_string()).or_default().push(f);
     }
-    let mut m: HashMap<u64, u32> = HashMap::new();
+    let mut m: HashMap<u64, Count> = HashMap::new();
     for (exe, fs) in per_exe {
         let w = if resident.contains(&exe) { RESIDENT_WEIGHT } else { 1 };
-        let mut v: Vec<u64> = vec![];
+        let (mut live, mut bins) = (Vec::new(), Vec::new());
         for f in fs {
-            if let Some(d) = read_descs(f) {
+            let Some(d) = read_descs(f) else { continue };
+            let v = if f.extension().is_some_and(|e| e == "live") { &mut live } else { &mut bins };
+            if v.is_empty() {
+                *v = d;
+            } else {
                 v.extend(d);
             }
         }
-        v.sort_unstable();
-        v.dedup();
-        for d in v {
-            *m.entry(d).or_default() += w;
+        for v in [&mut live, &mut bins] {
+            if !v.is_sorted() {
+                v.sort_unstable();
+            }
+            v.dedup();
+        }
+        // Keep .live membership during this pass. A block in both files of
+        // one executable gets its vote only once, with the live flag set.
+        for &d in &live {
+            let entry = m.entry(d).or_default();
+            entry.programs += w;
+            entry.live = true;
+        }
+        let mut it = live.into_iter().peekable();
+        for d in bins {
+            while it.peek().is_some_and(|&x| x < d) {
+                it.next();
+            }
+            if it.peek() != Some(&d) {
+                m.entry(d).or_default().programs += w;
+            }
         }
     }
     m
@@ -239,10 +265,10 @@ pub fn write_shipped(dirs: &[PathBuf], uuid: &str, out: &Path, merge: &[PathBuf]
         anyhow::ensure!(!old.is_empty(), "{}: no training for dyld cache {uuid}", f.display());
         for (d, c) in old {
             let e = m.entry(d).or_default();
-            *e = (*e).max(c);
+            e.programs = e.programs.max(c);
         }
     }
-    let mut v: Vec<(u64, u32)> = m.into_iter().collect();
+    let mut v: Vec<(u64, u32)> = m.into_iter().map(|(d, c)| (d, c.programs)).collect();
     v.sort_unstable();
     let mut b = Vec::with_capacity(48 + v.len() * 3);
     b.extend_from_slice(TRN_MAGIC);
@@ -260,14 +286,23 @@ pub fn write_shipped(dirs: &[PathBuf], uuid: &str, out: &Path, merge: &[PathBuf]
 
 /// The shipped training file's blocks (empty when missing or for another dyld cache).
 pub fn read_shipped(p: &Path, uuid: &str) -> Vec<(u64, u32)> {
-    let Ok(b) = std::fs::read(p) else { return vec![] };
+    let Some((n, records)) = shipped_records(p, uuid) else { return vec![] };
+    let mut blocks = Vec::with_capacity(n);
+    blocks.extend(records);
+    blocks
+}
+
+/// Shipped descriptors are delta encoded in increasing order. Decode them
+/// on demand so the planner needs neither another full vector nor a hash
+/// entry for every block in the release.
+fn shipped_records(p: &Path, uuid: &str) -> Option<(usize, impl Iterator<Item = (u64, u32)>)> {
+    let b = std::fs::read(p).ok()?;
     if b.len() < 48 || &b[..8] != TRN_MAGIC || &b[8..40] != uuid.as_bytes() {
-        return vec![];
+        return None;
     }
-    let n = u64::from_le_bytes(b[40..48].try_into().unwrap()) as usize;
-    let mut v = Vec::with_capacity(n);
+    let n = (u64::from_le_bytes(b[40..48].try_into().unwrap()) as usize).min((b.len() - 48) / 2);
     let (mut i, mut prev) = (48usize, 0u64);
-    let rd = |i: &mut usize| -> Option<u64> {
+    let rd = move |i: &mut usize| -> Option<u64> {
         let mut x = 0u64;
         for sh in (0..64).step_by(7) {
             let c = *b.get(*i)?;
@@ -279,12 +314,59 @@ pub fn read_shipped(p: &Path, uuid: &str) -> Vec<(u64, u32)> {
         }
         None
     };
-    while v.len() < n {
-        let (Some(dd), Some(c)) = (rd(&mut i), rd(&mut i)) else { break };
-        prev += dd;
-        v.push((prev, c as u32));
+    let records = (0..n).map_while(move |_| {
+        let dd = rd(&mut i)?;
+        let c = rd(&mut i)?;
+        prev = prev.checked_add(dd)?;
+        Some((prev, c as u32))
+    });
+    Some((n, records))
+}
+
+fn ranked_blocks(local: HashMap<u64, Count>, shipped: Option<&Path>, uuid: &str) -> Vec<(u64, u32)> {
+    let mut blocks: Vec<_> = local.into_iter().map(|(d, c)| (d, rank(c.programs, c.live, 0))).collect();
+    blocks.sort_unstable_by_key(|b| b.0);
+    let Some((n, records)) = shipped.and_then(|p| shipped_records(p, uuid)) else { return blocks };
+    let mut result = Vec::with_capacity(n + blocks.len());
+    let mut local = blocks.into_iter().peekable();
+    let mut shipped = records.peekable();
+    while let Some((d, mut count)) = shipped.next() {
+        while let Some((_, c)) = shipped.next_if(|&(key, _)| key == d) {
+            count = count.saturating_add(c);
+        }
+        while let Some(b) = local.next_if(|&(key, _)| key < d) {
+            result.push(b);
+        }
+        let r = local.next_if(|&(key, _)| key == d).map_or(0, |(_, r)| r);
+        result.push((d, rank(exes(r).saturating_add(count), is_live(r), 0)));
     }
-    v
+    result.extend(local);
+    result
+}
+
+/// Another boot can read this cache at any point. Publish a complete file
+/// and keep only a bounded output buffer in memory while building it.
+fn cache_ranks(file: &Path, sig: u64, blocks: &[(u64, u32)]) -> Result<()> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = file.with_extension(format!("tmp.{}.{}", std::process::id(), crate::simctl::rand_hex(8)));
+    let f = std::fs::File::create_new(&tmp)?;
+    let result = (|| -> std::io::Result<()> {
+        let mut out = std::io::BufWriter::with_capacity(1 << 20, f);
+        out.write_all(&sig.to_le_bytes())?;
+        out.write_all(&(blocks.len() as u64).to_le_bytes())?;
+        for (d, r) in blocks {
+            out.write_all(&d.to_le_bytes())?;
+            out.write_all(&r.to_le_bytes())?;
+        }
+        out.flush()?;
+        std::fs::rename(&tmp, file)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(result?)
 }
 
 /// `shipped`: the release's training file (see read_shipped), counted like the local profiles.
@@ -294,13 +376,12 @@ pub fn load(dirs: &[PathBuf], uuid: &str, cache_file: &Path, until: Option<u64>,
     lives.sort();
     let mut all = bins.clone();
     all.extend(lives);
-    // "R2J1": the rank format (a hot.bin of the old per-file counts is never reused)
     let mut sig_files = all.clone();
     sig_files.extend(shipped.map(Path::to_path_buf));
-    let res_file = cache_file.with_file_name("resident.txt");
-    sig_files.push(res_file.clone());
     let res = cache_file.parent().map(resident).unwrap_or_default();
-    let sig = signature(&sig_files) ^ 0x5232_4a31_0000_0001;
+    // R2J2 caches the rank before sampled hits, including the live bit.
+    // An older hot.bin has plain counts here and must be rebuilt once.
+    let sig = signature(&sig_files, &res) ^ 0x5232_4a32_0000_0001;
     // RAM 14: streamed (the whole 160 MB file and the vector built from it were both resident at once)
     let cached = (|| -> Option<Vec<(u64, u32)>> {
         let mut f = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(cache_file).ok()?);
@@ -310,7 +391,7 @@ pub fn load(dirs: &[PathBuf], uuid: &str, cache_file: &Path, until: Option<u64>,
             return None;
         }
         let n = u64::from_le_bytes(h[8..16].try_into().unwrap()) as usize;
-        if std::fs::metadata(cache_file).ok()?.len() != 16 + n as u64 * 12 {
+        if f.get_ref().metadata().ok()?.len() != (n as u64).checked_mul(12)?.checked_add(16)? {
             return None;
         }
         let mut v = Vec::with_capacity(n);
@@ -321,41 +402,25 @@ pub fn load(dirs: &[PathBuf], uuid: &str, cache_file: &Path, until: Option<u64>,
         }
         Some(v)
     })();
-    let live = live_descs(dirs, uuid);
-    let cnt = sample_counts(dirs, uuid);
-    let blocks = match cached {
+    let mut blocks = match cached {
         Some(b) => b,
         None => {
             // descriptors per executable (its .bin files and its .live), then one count per executable
-            let mut m = merge_counts(&all, &res);
-            if let Some(sp) = shipped {
-                for (d, c) in read_shipped(sp, uuid) {
-                    *m.entry(d).or_default() += c;
-                }
-            }
-            let mut blocks: Vec<(u64, u32)> = m.into_iter().collect();
-            blocks.sort_unstable();
-            let mut out = Vec::with_capacity(16 + blocks.len() * 12);
-            out.extend_from_slice(&sig.to_le_bytes());
-            out.extend_from_slice(&(blocks.len() as u64).to_le_bytes());
-            for (d, c) in &blocks {
-                out.extend_from_slice(&d.to_le_bytes());
-                out.extend_from_slice(&c.to_le_bytes());
-            }
-            if let Some(p) = cache_file.parent() {
-                std::fs::create_dir_all(p)?;
-            }
-            std::fs::write(cache_file, out)?;
+            let blocks = ranked_blocks(merge_counts(&all, &res), shipped, uuid);
+            cache_ranks(cache_file, sig, &blocks)?;
             blocks
         }
     };
-    let blocks: Vec<(u64, u32)> = blocks
-        .into_iter()
-        .map(|(d, n)| {
-            let s = cnt.get(&(d & PC_MASK)).map(|&h| h.min((SAMPLE_MAX / SAMPLE_W) as u64) as u32 * SAMPLE_W).unwrap_or(0);
-            (d, rank(n, live.binary_search(&d).is_ok(), s))
-        })
-        .collect();
+    // Samples can change independently of the descriptor profiles.
+    let cnt = sample_counts(dirs, uuid);
+    if !cnt.is_empty() {
+        for (d, r) in &mut blocks {
+            if let Some(&h) = cnt.get(&(*d & PC_MASK)) {
+                *r |= h.min((SAMPLE_MAX / SAMPLE_W) as u64) as u32 * SAMPLE_W;
+            }
+        }
+    }
+    let live = blocks.iter().filter_map(|&(d, r)| is_live(r).then_some(d)).collect();
     Ok(Hot { total: blocks.len(), blocks, files: bins.len(), sampled: cnt.len(), live })
 }
 
@@ -385,5 +450,101 @@ impl Hot {
         }
         v.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    fn profile(path: &Path, values: &[u64]) {
+        let mut data = vec![0; 160 + 24 * values.len()];
+        data[..8].copy_from_slice(b"A64JC06\0");
+        data[40..48].copy_from_slice(&(values.len() as u64).to_le_bytes());
+        for (slot, d) in data[160..].chunks_exact_mut(24).zip(values) {
+            slot[..8].copy_from_slice(&d.to_le_bytes());
+        }
+        std::fs::write(path, data).unwrap();
+    }
+
+    #[test]
+    fn ranks_survive_cache_hits_and_shared_bin_and_live_profiles() {
+        let dir = std::env::temp_dir().join(format!("x86sim-ranks-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("hot.bin");
+        let load = || load(std::slice::from_ref(&dir), "abc", &file, None, None).unwrap();
+        profile(&dir.join("abc-a.Host.bin"), &[10, 9, 10, 7]);
+        profile(&dir.join("abc-b.Host.live"), &[10, 7, 7]);
+        profile(&dir.join("abc-c.Host.live"), &[11, 10]);
+        profile(&dir.join("abc-a.Other.live"), &[11, 10, 10]);
+        std::fs::write(dir.join("resident.txt"), "Host\n").unwrap();
+        let first = load();
+        let w = RESIDENT_WEIGHT;
+        assert_eq!(first.blocks, [
+            (7, rank(w, true, 0)), (9, rank(w, false, 0)), (10, rank(w + 1, true, 0)), (11, rank(w + 1, true, 0)),
+        ]);
+        assert_eq!(first.live, [7, 10, 11]);
+        let ino = || std::fs::metadata(&file).unwrap().ino();
+        let old = ino();
+        std::fs::write(dir.join("resident.txt"), "\nHost\nHost\n").unwrap();
+        let cached = load();
+        assert_eq!(cached.blocks, first.blocks);
+        assert_eq!(cached.live, first.live);
+        let mut hits = [0; 32];
+        hits[..8].copy_from_slice(b"A64CNT1\0");
+        hits[8] = 1;
+        hits[16] = 9;
+        hits[24] = 7;
+        std::fs::write(dir.join("abc-b.Host.cnt"), hits).unwrap();
+        assert_eq!(load().blocks[1], (9, rank(w, false, 7 * SAMPLE_W)));
+        assert_eq!(ino(), old);
+        profile(&dir.join("new"), &[12, 11, 10]);
+        std::fs::rename(dir.join("new"), dir.join("abc-a.Other.live")).unwrap();
+        assert_eq!(load().live, [7, 10, 11, 12]);
+        assert_ne!(ino(), old);
+        std::fs::write(&file, [0; 12]).unwrap();
+        assert_eq!(load().blocks.len(), 5);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn shipped_votes_merge_in_order_with_local_ranks() {
+        let path = std::env::temp_dir().join(format!("x86sim-shipped-{}", std::process::id()));
+        let uuid = "a".repeat(32);
+        let votes = [(1, 2), (4, 2), (4, 1), (8, 255), (9, 1)];
+        let mut b = TRN_MAGIC.to_vec();
+        b.extend_from_slice(uuid.as_bytes());
+        b.extend_from_slice(&(votes.len() as u64).to_le_bytes());
+        let mut last = 0;
+        for (d, n) in votes {
+            varint(&mut b, d - last);
+            varint(&mut b, n as u64);
+            last = d;
+        }
+        std::fs::write(&path, &b).unwrap();
+        assert_eq!(read_shipped(&path, &uuid), votes);
+        let local = || [0, 4, 5, 8, 10].map(|d| (d, Count { programs: 3, live: d == 4 || d == 8 })).into_iter().collect();
+        let blocks = ranked_blocks(local(), Some(&path), &uuid);
+        assert_eq!(blocks, [
+            (0, rank(3, false, 0)), (1, rank(2, false, 0)), (4, rank(6, true, 0)), (5, rank(3, false, 0)),
+            (8, rank(255, true, 0)), (9, rank(1, false, 0)), (10, rank(3, false, 0)),
+        ]);
+        assert_eq!(ranked_blocks(local(), Some(&path), "other"), ranked_blocks(local(), None, &uuid));
+        b[40..48].copy_from_slice(&u64::MAX.to_le_bytes());
+        std::fs::write(&path, b).unwrap();
+        assert_eq!(read_shipped(&path, &uuid), votes);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn profile_read_crosses_buffer_boundaries_and_rejects_short_tables() {
+        let file = std::env::temp_dir().join(format!("x86sim-profile-{}", std::process::id()));
+        let ds: Vec<_> = (0..8201).collect();
+        profile(&file, &ds);
+        assert_eq!(read_descs(&file).unwrap(), ds);
+        std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_len(160 + ds.len() as u64 * 24 - 1).unwrap();
+        assert!(read_descs(&file).is_none());
+        std::fs::remove_file(file).unwrap();
     }
 }
