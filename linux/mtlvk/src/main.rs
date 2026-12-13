@@ -9,7 +9,9 @@
 //! Usage: mtlvk [socket path]      (default: var/run/mtlvk.sock, relative to the repo root)
 //!        mtlvk selftest           (memfd import, clear, blits on this GPU; no Darling needed)
 //!        mtlvk selftest-compute [metallib]  (stage 4: kernels of tests/metal/shaders/probe.metallib)
-//!        mtlvk --list-gpus   (every Vulkan device as JSON: name, type, driver, the id MTLVK_DEVICE_ID takes; gpus.rs)
+//!        mtlvk --list-gpus   (every Vulkan device as JSON: name, type, driver, the id MTLVK_DEVICE_ID takes, and each
+//!                             item of the runtime's floor it lacks; gpus.rs)
+//!        mtlvk --floor       (the same devices in words: each item of the floor one lacks, a line each)
 
 mod bufstate;
 mod conn;
@@ -48,10 +50,8 @@ pub fn open_device() -> Result<(Device, gpus::Gpu), String> {
     let instance = Instance::new(&[]).map_err(|e| format!("Vulkan instance: {e}"))?;
     let mut physical = instance.physical_devices().map_err(|e| format!("physical devices: {e}"))?;
     let mut all = gpus::describe(instance.raw().1, &physical);
-    for (p, g) in physical.iter().zip(&all) {
-        if let Err(e) = p.check() {
-            eprintln!("mtlvk: a Vulkan device below the runtime's floor: {} ({}): {e:?}", g.name, g.kind);
-        }
+    for g in all.iter().filter(|g| !g.usable) {
+        eprintln!("mtlvk: a Vulkan device below the runtime's floor: {} ({}): it lacks {}", g.name, g.kind, g.missing.join("; "));
     }
     let want = gpus::want();
     let Some((pick, note)) = gpus::pick(&all, &want) else {
@@ -245,8 +245,13 @@ fn main() {
     // SAFETY: the handler only bumps an atomic.
     unsafe { libc::signal(libc::SIGUSR1, on_usr1 as extern "C" fn(libc::c_int) as libc::sighandler_t) };
     let arg = std::env::args().nth(1);
-    if matches!(arg.as_deref(), Some("--list-gpus" | "list-gpus")) {
-        std::process::exit(match gpus::list() {
+    let listing = match arg.as_deref() {
+        Some("--list-gpus" | "list-gpus") => Some(gpus::list as fn() -> Result<(), String>),
+        Some("--floor" | "floor") => Some(gpus::floor as fn() -> Result<(), String>),
+        _ => None,
+    };
+    if let Some(run) = listing {
+        std::process::exit(match run() {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("mtlvk: {e}");
