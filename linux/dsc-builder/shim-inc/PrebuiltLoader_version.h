@@ -1,0 +1,2 @@
+#pragma once
+#define PREBUILTLOADER_VERSION 0x12345678
