@@ -98,6 +98,30 @@ pub fn realpath(p: &Path) -> PathBuf {
     crate::devlife::realpath(p)
 }
 
+/// A caller (for instance a shell in a cleanup trap) can ignore or block SIGTERM.
+/// Both survive exec and setsid. A later stop would remove the pidfiles and leave
+/// jetsam, simaudio and mDNS running through every subsequent boot.
+pub(super) fn enable_stop_signal() -> std::io::Result<()> {
+    // SAFETY: the boot runs in its own process. Restore only the signal stop uses,
+    // before starting any threads or children. The sets are initialized before use.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = libc::SIG_DFL;
+        libc::sigemptyset(&mut action.sa_mask);
+        if libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut()) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut term = std::mem::zeroed();
+        libc::sigemptyset(&mut term);
+        libc::sigaddset(&mut term, libc::SIGTERM);
+        let err = libc::pthread_sigmask(libc::SIG_UNBLOCK, &term, std::ptr::null_mut());
+        if err != 0 {
+            return Err(std::io::Error::from_raw_os_error(err));
+        }
+    }
+    Ok(())
+}
+
 /// Starts `cmd` so that it is not this process's child (no zombie, and a stop that ends this process's children
 /// spares it): fork twice, the grandchild runs `cmd`, `setsid` makes it a session of its own, `oom` gives it (and
 /// what it starts) the highest OOM score. Returns its pid.
@@ -146,5 +170,31 @@ pub fn spawn_detached(cmd: &mut Command, setsid: bool, oom: bool) -> std::io::Re
     match got? {
         4 => Ok(pid as u32),
         _ => Err(std::io::Error::other("detached spawn: no pid")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn boot_services_can_be_stopped_even_in_a_cleanup_trap() {
+        // Change the child's signal handling only. An ignored or blocked TERM
+        // would let the shell reach exit 0 instead of terminating on the signal.
+        let mut child = Command::new("sh");
+        child.args(["-c", "kill -TERM $$; exit 0"]);
+        // SAFETY: async-signal-safe calls in the child before exec.
+        unsafe {
+            child.pre_exec(|| {
+                libc::signal(libc::SIGTERM, libc::SIG_IGN);
+                let mut term = std::mem::zeroed();
+                libc::sigemptyset(&mut term);
+                libc::sigaddset(&mut term, libc::SIGTERM);
+                libc::pthread_sigmask(libc::SIG_BLOCK, &term, std::ptr::null_mut());
+                enable_stop_signal()
+            });
+        }
+        assert_eq!(child.status().unwrap().signal(), Some(libc::SIGTERM));
     }
 }
