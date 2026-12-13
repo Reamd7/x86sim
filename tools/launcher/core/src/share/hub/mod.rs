@@ -241,15 +241,16 @@ fn say(msgs: &Msgs, m: String) {
     }
 }
 
-/// The user's own browser on this machine (server.rs local_trusted plus peer_is_owner), whatever token it carries
-fn local_browser(req: &Req) -> bool {
-    super::server::local_trusted(req) && super::server::peer_is_owner(req.peer, req.local)
+/// The user's own browser on this machine (server.rs local_owner): their own process, whatever token it carries, or on
+/// WSL 2 a Windows browser through the loopback relay that carries the owner's (control) token
+fn local_browser(req: &Req, g: &Grant) -> bool {
+    super::server::local_owner(req, g.owner && g.token.is_some())
 }
 
 /// Who may use the Apple Account: the local browser, or the owner on their own tailnet (`tailscale serve`; never
 /// Funnel, cloudflared or a share link: server.rs tailnet_owner)
-fn account_browser(req: &Req) -> bool {
-    local_browser(req) || super::server::tailnet_owner(req)
+fn account_browser(req: &Req, g: &Grant) -> bool {
+    local_browser(req, g) || super::server::tailnet_owner(req)
 }
 
 /// `cur` with the keys it has that `b` names replaced by `b`'s values (other keys in `b` are ignored)
@@ -284,9 +285,9 @@ pub fn handle(srv: &Arc<Server>, req: &mut Req, g: &Grant, seg: &[&str]) -> Opti
             hub.seen.store(now_s(), Ordering::Relaxed);
             // a page's poll (GET) only shows: it may take the shared /proc snapshot; an action (POST) scans afresh
             if m == "GET" {
-                instance::showing(|| route(srv, req, rest))
+                instance::showing(|| route(srv, req, g, rest))
             } else {
-                route(srv, req, rest)
+                route(srv, req, g, rest)
             }
         }
         // device administration (the desktop launcher's rename / remove / clone / erase / Advanced): owner only
@@ -306,7 +307,7 @@ pub fn handle(srv: &Arc<Server>, req: &mut Req, g: &Grant, seg: &[&str]) -> Opti
     Some(a)
 }
 
-fn route(srv: &Arc<Server>, req: &mut Req, seg: &[&str]) -> Answer {
+fn route(srv: &Arc<Server>, req: &mut Req, g: &Grant, seg: &[&str]) -> Answer {
     let hub = &srv.hub;
     let method = req.method.clone();
     match (method.as_str(), seg) {
@@ -329,8 +330,8 @@ fn route(srv: &Arc<Server>, req: &mut Req, seg: &[&str]) -> Answer {
                 "update": hub.update_view(),
                 "setup_needed": crate::setup::needed(),
                 "hub": host::load_hub(),
-                "local": local_browser(req),
-                "account": account_browser(req),
+                "local": local_browser(req, g),
+                "account": account_browser(req, g),
                 "pools": !crate::pool::pools().is_empty(),
             }))
         }
@@ -661,7 +662,7 @@ fn route(srv: &Arc<Server>, req: &mut Req, seg: &[&str]) -> Answer {
                     ok(json!({}))
                 }
                 "darling" => {
-                    if !local_browser(req) {
+                    if !local_browser(req, g) {
                         return err(403, "from this machine's own browser only");
                     }
                     let mut d = hub.darling.lock().unwrap();
@@ -687,7 +688,7 @@ fn route(srv: &Arc<Server>, req: &mut Req, seg: &[&str]) -> Answer {
                 // Apple's simulator parts (Setup, optional) from an Xcode.xip, Xcode.app or XcodeSystemResources.pkg on
                 // this machine (it reads the file named: this machine's own browser only)
                 "applesim" => {
-                    if !local_browser(req) {
+                    if !local_browser(req, g) {
                         return err(403, "from this machine's own browser only");
                     }
                     let p = PathBuf::from(b["path"].as_str().unwrap_or("").trim());
@@ -853,7 +854,7 @@ fn route(srv: &Arc<Server>, req: &mut Req, seg: &[&str]) -> Answer {
             ok(json!({"busy": true}))
         }
         // ---- Apple Account (this machine's browser, or the owner on their tailnet) ----
-        (_, ["account", ..]) if !account_browser(req) => err(403, "from this machine's own browser or your tailnet only"),
+        (_, ["account", ..]) if !account_browser(req, g) => err(403, "from this machine's own browser or your tailnet only"),
         ("GET", ["account"]) => ok(hub.account.lock().unwrap().view()),
         ("POST", ["account", what]) => {
             let mut acc = hub.account.lock().unwrap();
