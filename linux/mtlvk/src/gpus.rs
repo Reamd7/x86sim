@@ -8,6 +8,7 @@
 //! order, which MTLVK_DEVICE=<n> indexes, can change between boots.
 
 use metal2vulkan_runtime::PhysicalDevice;
+use std::io::Write;
 
 pub struct Gpu {
     pub index: usize,
@@ -239,29 +240,48 @@ pub fn pick(g: &[Gpu], want: &str) -> Option<(usize, Option<String>)> {
 
 /// `mtlvk --list-gpus`: every Vulkan device as a JSON array on stdout (no device is opened)
 pub fn list() -> Result<(), String> {
+    let mut out = own_stdout();
     prepare_loader(true);
     let instance = metal2vulkan_runtime::Instance::new(&[]).map_err(|e| format!("Vulkan instance: {e}"))?;
     let physical = instance.physical_devices().map_err(|e| format!("physical devices: {e}"))?;
     let g = describe(instance.raw().1, &physical);
     let a = auto(&g);
     let rows: Vec<String> = g.iter().map(|x| x.json(Some(x.index) == a)).collect();
-    println!("[{}]", rows.join(",\n "));
-    Ok(())
+    writeln!(out, "[{}]", rows.join(",\n ")).map_err(|e| format!("stdout: {e}"))
+}
+
+/// The process's stdout for mtlvk's own answer, with fd 1 sent to stderr from here on: a Vulkan driver loaded in this
+/// process may print to stdout (Intel's WDDM library under WSL 2's Dozen prints "dllPath = ..." lines while devices are
+/// listed), which would break `--list-gpus`'s JSON for the launcher (core gpu.rs parses all of stdout). Called before
+/// the loader or any driver loads; falls back to the plain stdout where the descriptors cannot be moved.
+fn own_stdout() -> Box<dyn std::io::Write> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: dup / dup2 of the process's standard descriptors, before any other thread starts (main's first steps);
+    // the duplicate is owned by the File alone
+    unsafe {
+        let saved = libc::dup(libc::STDOUT_FILENO);
+        if saved < 0 {
+            return Box::new(std::io::stdout());
+        }
+        if libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO) < 0 {
+            libc::close(saved);
+            return Box::new(std::io::stdout());
+        }
+        Box::new(std::fs::File::from_raw_fd(saved))
+    }
 }
 
 /// `mtlvk --floor`: every Vulkan device and, for one below metal2vulkan-runtime's floor, each item it lacks, one per
 /// line (no device is opened). The way to see how far a driver is from the floor (Mesa's Dozen on WSL 2: select it
 /// with VK_DRIVER_FILES=<dzn_icd json>, issue #362).
 pub fn floor() -> Result<(), String> {
+    let mut out = own_stdout();
     prepare_loader(true);
     let instance = metal2vulkan_runtime::Instance::new(&[]).map_err(|e| format!("Vulkan instance: {e}"))?;
     let physical = instance.physical_devices().map_err(|e| format!("physical devices: {e}"))?;
     let g = describe(instance.raw().1, &physical);
-    if g.is_empty() {
-        println!("no Vulkan device");
-    }
-    print!("{}", floor_report(&g));
-    Ok(())
+    let report = if g.is_empty() { "no Vulkan device\n".to_string() } else { floor_report(&g) };
+    out.write_all(report.as_bytes()).map_err(|e| format!("stdout: {e}"))
 }
 
 fn floor_report(g: &[Gpu]) -> String {
