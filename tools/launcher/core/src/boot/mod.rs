@@ -236,23 +236,32 @@ fn service(cfg: &Cfg, st: &Path, name: &str, args: &[&std::ffi::OsStr], extra: &
     }
 }
 
-/// Ends the boot's host services (jetsam, mDNS, simaudio, the FoundationModels relay), also an mDNS server whose
-/// pidfile a later boot overwrote (two from the day before still served var/run-a64)
-fn stop_services(st: &Path) {
-    for (pid, sock) in [("jetsam", None), ("mdns", Some("mDNSResponder")), ("simaudio", Some("simaudio-tap.sock")), ("fmrelay", None)] {
-        proc::end_pidfile(&st.join(format!("{pid}.pid")), "x86sim-ctl");
-        if let Some(s) = sock {
-            let _ = std::fs::remove_file(st.join(s));
-        }
+/// A pidfile can name a different phone's x86sim-ctl after PID reuse.
+/// Socket services name their state directory in argv. Jetsam gets it
+/// from the boot environment and takes no socket argument.
+fn service_of(args: &[String], st: &Path, state: impl FnOnce() -> Option<String>) -> bool {
+    let [_, ctl, tool, rest @ ..] = args else { return false };
+    if ctl != "ctl" {
+        return false;
     }
-    let mine = st.join("mDNSResponder");
+    let socket = |arg: &str, name: &str| same_path(Path::new(arg), &st.join(name));
+    match (tool.as_str(), rest) {
+        ("jetsam", []) => state().is_some_and(|s| !s.is_empty() && same_path(Path::new(&s), st)),
+        ("simaudio", [s]) => socket(s, "simaudio.sock"),
+        ("mdnsresponder", [s]) => socket(s, "mDNSResponder"),
+        ("fmrelay", [s, _]) => socket(s, "fmrelay.sock"),
+        _ => false,
+    }
+}
+
+/// The existing sweep for mDNS servers whose pidfiles were overwritten
+/// also covers lost or overwritten files for the other three services.
+fn stop_services(st: &Path) {
     for p in Proc::all().filter(|p| p.comm() == "x86sim-ctl") {
-        let a = p.argv();
-        if let [_, _, tool, sock] = a.as_slice() {
-            if tool == "mdnsresponder" && same_path(Path::new(sock), &mine) {
-                proc::kill(p.0, libc::SIGTERM);
-            }
-        }
+        proc::end_if(&p, |p| p.comm() == "x86sim-ctl" && service_of(&p.argv(), st, || p.var("X86SIM_STATE")));
+    }
+    for file in ["jetsam.pid", "mdns.pid", "simaudio.pid", "fmrelay.pid", "mDNSResponder", "simaudio-tap.sock"] {
+        let _ = std::fs::remove_file(st.join(file));
     }
 }
 
@@ -1245,6 +1254,44 @@ fn root_links_cmd(view: &str, root: &str, host_home: Option<&Path>, prefix_in_vi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_selects_only_services_of_this_state_directory() {
+        let dir = std::env::temp_dir().join(format!("x86sim-services-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let other = dir.join("other");
+        std::fs::create_dir(&other).unwrap();
+        let alias = dir.join("alias");
+        std::os::unix::fs::symlink(&other, &alias).unwrap();
+        let jetsam = ["bin", "ctl", "jetsam"].map(String::from);
+        let state = || Some(dir.display().to_string());
+        assert!(service_of(&jetsam, &dir, state));
+        assert!(!service_of(&jetsam, &other, state));
+        assert!(!service_of(&jetsam, &dir, || None));
+        assert!(!service_of(&["bin", "ctl", "boot"].map(String::from), &dir, state));
+        for (tool, sock) in [("mdnsresponder", "mDNSResponder"), ("simaudio", "simaudio.sock"), ("fmrelay", "fmrelay.sock")] {
+            let mut args = vec!["bin".into(), "ctl".into(), tool.into(), alias.join(sock).display().to_string()];
+            if tool == "fmrelay" {
+                args.push("host".into());
+            }
+            assert!(service_of(&args, &other, || None));
+            assert!(!service_of(&args, &dir, state));
+            args.push("extra".into());
+            assert!(!service_of(&args, &other, state));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_rejected_process_is_left_running() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut child = Command::new("sleep").arg("5").spawn().unwrap();
+        let pid = Proc(child.id());
+        proc::end_if(&pid, |_| false);
+        assert!(child.try_wait().unwrap().is_none());
+        proc::end_if(&pid, |p| p.0 == child.id());
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGTERM));
+    }
 
     /// #293: a container whose launcher gave up (Darling's "Timed out waiting for shellspawn") is a failed boot at once,
     /// not a phone left "starting"; one that never shows a launcher, or never starts the phone, fails at its limit
