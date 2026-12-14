@@ -57,7 +57,10 @@ pub fn boots() -> Vec<BootProc> {
 
 /// [`boots`] from crate::instance::proc_table (the hub's shared snapshot inside a page's poll): for what only shows
 pub fn boots_seen() -> Vec<BootProc> {
-    let t = crate::instance::proc_table();
+    boots_in(&crate::instance::proc_table())
+}
+
+pub(crate) fn boots_in(t: &std::collections::HashMap<u32, crate::instance::ProcRow>) -> Vec<BootProc> {
     t.iter().filter(|(_, r)| r.comm == COMM).filter_map(|(p, _)| Some(BootProc { device: PathBuf::from(Proc(*p).var("A64_DEVICE")?), pid: *p })).collect()
 }
 

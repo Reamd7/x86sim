@@ -267,7 +267,7 @@ fn marked_now(mark: Option<f64>, start: f64) -> bool {
 
 /// The state dir and Darling prefix this boot of the phone uses
 fn dirs(inst: &Instance) -> (PathBuf, PathBuf) {
-    match crate::instance::Monitor::default().poll(std::slice::from_ref(inst)).into_iter().next() {
+    match crate::instance::Monitor::lifecycle(std::slice::from_ref(inst)).into_iter().next() {
         Some(s) => (s.state_dir, s.prefix),
         None => (inst.state_dir.clone(), inst.prefix.clone()),
     }
@@ -278,6 +278,10 @@ fn dirs(inst: &Instance) -> (PathBuf, PathBuf) {
 /// after that were missing)
 pub(crate) fn launchd_log(inst: &Instance) -> String {
     let (state, prefix) = dirs(inst);
+    launchd_log_at(inst, &state, &prefix)
+}
+
+fn launchd_log_at(inst: &Instance, state: &std::path::Path, prefix: &std::path::Path) -> String {
     let own = prefix.join(format!("private/var/tmp/com.apple.CoreSimulator.SimDevice.{}/launchd.log", inst.udid));
     let t = read(&own.to_string_lossy());
     if !t.is_empty() {
@@ -370,12 +374,13 @@ fn exits_mark(inst: &Instance) -> PathBuf {
 /// those lines (at most MARK_WAIT)
 pub fn mark_exits(inst: &Instance, uninstalled: &[String]) -> Result<()> {
     let t0 = std::time::Instant::now();
-    let mut log = launchd_log(inst);
+    let (state, prefix) = dirs(inst);
+    let mut log = launchd_log_at(inst, &state, &prefix);
     while uninstalled.iter().any(|b| running_in(&log, b)) && t0.elapsed() < MARK_WAIT {
         std::thread::sleep(Duration::from_millis(250));
-        log = launchd_log(inst);
+        log = launchd_log_at(inst, &state, &prefix);
     }
-    std::fs::write(exits_mark(inst), mark_of(&log))?;
+    std::fs::write(state.join("app-exits-mark"), mark_of(&log))?;
     Ok(())
 }
 

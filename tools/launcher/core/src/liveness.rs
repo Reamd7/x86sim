@@ -196,7 +196,7 @@ pub fn unresponsive_hint(phone: Option<&str>, err: &str) -> Option<String> {
     let s = match phone {
         Some(k) => {
             let inst = crate::instance::find(k)?;
-            crate::instance::summaries(0).into_iter().find(|s| s.id == inst.id)?
+            crate::instance::readiness(vec![inst], true).pop()?
         }
         None => {
             let mut up: Vec<_> = crate::instance::summaries(0).into_iter().filter(|s| s.state != "off").collect();

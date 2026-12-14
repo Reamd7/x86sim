@@ -303,13 +303,13 @@ pub fn start_wait(device: &Path, wait_s: u64) -> Result<u32> {
 /// `start_wait` as `who` in the queue (crate::queue)
 pub fn start_as(device: &Path, wait_s: u64, who: &crate::queue::Who) -> Result<u32> {
     let inst = crate::instance::load(device);
-    let others = crate::instance::Monitor::default().poll(&crate::instance::list());
+    let others = crate::instance::Monitor::lifecycle(&crate::instance::list());
     crate::instance::start_as(&inst, &others, wait_s, who)
 }
 
 pub fn stop(device: &Path) -> Result<()> {
     let inst = crate::instance::load(device);
-    let sts = crate::instance::Monitor::default().poll(std::slice::from_ref(&inst));
+    let sts = crate::instance::Monitor::lifecycle(std::slice::from_ref(&inst));
     crate::instance::stop(&inst, sts.first())
 }
 
@@ -324,7 +324,7 @@ pub fn user_systemd() -> bool {
 pub fn restart(device: &Path) -> Result<u32> {
     let inst = crate::instance::load(device);
     let all = crate::instance::list();
-    let sts = crate::instance::Monitor::default().poll(&all);
+    let sts = crate::instance::Monitor::lifecycle(&all);
     let st = sts.iter().find(|s| s.id == inst.id);
     let others: Vec<_> = sts.iter().filter(|s| s.id != inst.id).cloned().collect();
     crate::instance::restart(&inst, st, &others)
