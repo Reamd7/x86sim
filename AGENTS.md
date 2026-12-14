@@ -74,29 +74,20 @@ Do not "fix" these by building or committing them; each is deliberate.
   `waiting: author` label and is not merged until the commits are amended (`git commit --amend` / `git rebase -i`,
   adding the trailers), force-pushed, and the description updated. Reviewing it can go ahead meanwhile.
 
-## 6. Agree on anything new before writing it
+## 6. Reuse before you build
 
-- **Open an issue and get a maintainer's OK before writing code that adds** a new `X86SIM_*` / `MTLVK_*` knob, a new
-  module or service, a committed binary, a new on-disk file format, or a change to boot, jetsam or pool behaviour.
-  Link that issue in the pull request.
-  Why: these are where contributions most often went wrong: a knob for what an existing command already does, a
-  second mechanism next to an existing one, a per-phone service taking host-wide locks. They are expensive to undo
-  once merged.
-- **Keep one change per pull request.**
-
-## 7. Reuse before you build
-
-- **Before adding a helper, type, knob or mechanism, search for the one that already does the job** (section 8 is the
+- **Before adding a helper, type, knob or mechanism, search for the one that already does the job** (section 7 is the
   map), and reuse or extend it. Name what you searched for in the pull request ("Fit" in the template).
   Why: most rejected code re-implemented something the codebase already had (five process-identity helpers, two
   cgroup readers, two device lookups) or put it in the wrong layer.
 - **Put code in the layer that owns the job,** not where the symptom shows. Examples: Metal translation and ordering
   belong in `external/metal2vulkan`'s runtime, not `linux/mtlvk`; per-phone services never take host-wide locks or
   write host-wide state.
+- **Keep one change per pull request.**
 - **Fill in the pull request template** (`.github/pull_request_template.md`) completely: what and why, fit, tested,
   docs, AI credit.
 
-## 8. Where things live (read before adding code)
+## 7. Where things live (read before adding code)
 
 Most new code duplicates something already here, or lands in the wrong layer. Before writing a helper, grep for its
 job and check the tables below. If a helper is close but not quite right, extend it. Don't add a second one beside it.
@@ -198,14 +189,15 @@ Paths are relative to `tools/launcher/core/src` (written "core/") unless they st
 - **Running a command:** check `cancel::output` and `devlife::run_within` before writing another `run(cmd)`.
 - **A temp or work dir:** check `aot::scratch()`. For sockets, check `rundir::run_dir()`.
 
-## 9. Reviewing pull requests
+## 8. Reviewing pull requests
 
 When you review a pull request (yours or anyone's), in this order:
 
 1. **Fit first:** for each new function, type, knob, module or binary, find what already does that job and its
-   canonical home (section 8). Duplicates and wrong layers are findings; when salvaging, move or dedupe them.
+   canonical home (section 7). Duplicates and wrong layers are findings; when salvaging, move or dedupe them.
 2. **Security:** process kills by pattern or the wrong PID namespace, privilege, `unsafe`, parsing of untrusted input,
    paths, downloads without pins, binaries not built by the project's scripts.
 3. **Test for real** with x86Sim's own tools, before and after (a phone, a build, `x86sim test`), not only CI.
 4. **Docs:** workarounds in `docs/WORKAROUNDS.md`, knobs documented, the user-facing docs updated.
-5. **Large or broad changes** (rule 6's list, anything every phone or build runs) go to the maintainer before merging.
+5. **Large or broad changes** (a new knob, module, service, committed binary or file format, a boot, jetsam or pool
+   behaviour change, anything every phone or build runs) go to the maintainer before merging.

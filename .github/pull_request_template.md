@@ -14,8 +14,6 @@ AI agents: answer these from what you actually did; AGENTS.md has the rules behi
   you searched. -->
 - **Layer:** <!-- Why this file/module/repo is the right home (e.g. metal2vulkan runtime vs mtlvk; a per-phone service
   vs host-wide state; core vs hub vs CLI). -->
-- **New knob, module, binary, file format, or boot/jetsam/pool behaviour change?** <!-- If yes: link the issue where a
-  maintainer agreed to it first (AGENTS.md rule 6). -->
 
 ## Tested
 
