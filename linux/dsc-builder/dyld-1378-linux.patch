@@ -145,7 +145,7 @@ index d615d15..07854eb 100644
      // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
      InputDylibFileSize(int32_t) = delete;
 diff --git a/cache_builder/mrm_shared_cache_builder.cpp b/cache_builder/mrm_shared_cache_builder.cpp
-index 19e0488..6599075 100644
+index 19e0488..f86b476 100644
 --- a/cache_builder/mrm_shared_cache_builder.cpp
 +++ b/cache_builder/mrm_shared_cache_builder.cpp
 @@ -42,7 +42,9 @@
@@ -158,7 +158,7 @@ index 19e0488..6599075 100644
  
  // other_tools
  #include "FileUtils.h"
-@@ -54,6 +56,11 @@
+@@ -54,6 +56,12 @@
  #include "NewSharedCacheBuilder.h"
  #include "Error.h"
  #include "SharedCacheLinker.h"
@@ -167,10 +167,11 @@ index 19e0488..6599075 100644
 +#include <mach-o/loader.h>
 +#include <mach-o/nlist.h>
 +#include <mach-o/fixup-chains.h>
++#include <CommonCrypto/CommonDigest.h>
  
  
  
-@@ -751,8 +758,10 @@ static bool createBuilders(struct MRMSharedCacheBuilder* builder)
+@@ -751,8 +759,10 @@ static bool createBuilders(struct MRMSharedCacheBuilder* builder)
      return true;
  }
  
@@ -182,7 +183,7 @@ index 19e0488..6599075 100644
      "_OSAtomicAdd64",
      "_OSAtomicCompareAndSwapLong",
      "_OSAtomicDecrement32Barrier",
-@@ -2532,24 +2541,115 @@ static const char* const libKernelExports[] = {
+@@ -2532,24 +2542,115 @@ static const char* const libKernelExports[] = {
  };
  
  
@@ -296,19 +297,19 @@ index 19e0488..6599075 100644
 -            symbols.push_back(sym);
 -        }
 +        for ( const char* sym : libKernelExports ) raw.emplace_back(sym);
-     }
++    }
 +    if ( const char* hostDir = getenv("X86SIM_DSC_HOST_LIBS_DIR"); hostDir && hostDir[0] ) {
 +        const char* base = strrchr(path.c_str(), '/');
 +        base = base ? (base + 1) : path.c_str();
 +        readMachOExportsFromFile(std::string(hostDir) + "/" + base, raw);
-+    }
+     }
 +    std::sort(raw.begin(), raw.end());
 +    raw.erase(std::unique(raw.begin(), raw.end()), raw.end());
 +    symbols = std::move(raw);
  }
  
  static std::string makeJsonDylib(CString installName, std::vector<CString> exportedNames, mach_o::Architecture arch, mach_o::Platform platform)
-@@ -2583,36 +2683,235 @@ static std::string makeJsonDylib(CString installName, std::vector<CString> expor
+@@ -2583,36 +2684,243 @@ static std::string makeJsonDylib(CString installName, std::vector<CString> expor
  
  static std::span<const uint8_t> synthesizeHostDylib(CString installName, mach_o::Architecture arch, mach_o::Platform platform)
  {
@@ -407,6 +408,7 @@ index 19e0488..6599075 100644
 +    // Write load commands
 +    uint8_t* lc = buf + sizeof(struct mach_header_64);
 +    uint32_t ncmds = 0;
++    size_t uuidOff = 0;
 +    auto pushLC = [&](const void* src, size_t sz) {
 +        memcpy(lc, src, sz);
 +        lc += sz;
@@ -463,15 +465,6 @@ index 19e0488..6599075 100644
 +        dc->dylib.compatibility_version = 0x00010000;
 +        memcpy(tmp.data() + sizeof(struct dylib_command), installName.c_str(), nameLen);
 +        pushLC(tmp.data(), cmdSize);
-+    }
-+    // 3b. LC_DYLD_CHAINED_FIXUPS
-+    {
-+        struct linkedit_data_command ld = {};
-+        ld.cmd = LC_DYLD_CHAINED_FIXUPS;
-+        ld.cmdsize = sizeof(ld);
-+        ld.dataoff = (uint32_t)fixOff;
-+        ld.datasize = sizeof(chainedFixups);
-+        pushLC(&ld, sizeof(ld));
      }
 -    if ( outPath.empty() )
 -        outPath = "/tmp/";
@@ -489,6 +482,15 @@ index 19e0488..6599075 100644
 -        const void* mappedFile = mapFileReadOnly(outPath.c_str(), mappedSize);
 -        ::unlink(outPath.c_str());
 -        return std::span<const uint8_t>((const uint8_t*)mappedFile, mappedSize);
++    // 3b. LC_DYLD_CHAINED_FIXUPS
++    {
++        struct linkedit_data_command ld = {};
++        ld.cmd = LC_DYLD_CHAINED_FIXUPS;
++        ld.cmdsize = sizeof(ld);
++        ld.dataoff = (uint32_t)fixOff;
++        ld.datasize = sizeof(chainedFixups);
++        pushLC(&ld, sizeof(ld));
++    }
 +    // 4. LC_DYLD_EXPORTS_TRIE
 +    {
 +        struct linkedit_data_command ld = {};
@@ -530,11 +532,12 @@ index 19e0488..6599075 100644
 +    }
 +    // 8. LC_UUID
 +    {
++        // zero here, then a hash of the whole image (below), as ld makes it: a random one gave every build of the
++        // same runtime a different cache UUID (the cache's UUID is a digest of its contents)
 +        struct uuid_command uc = {};
 +        uc.cmd = LC_UUID;
 +        uc.cmdsize = sizeof(uc);
-+        extern void uuid_generate_random(uint8_t out[16]);
-+        uuid_generate_random(uc.uuid);
++        uuidOff = (size_t)(lc - buf) + offsetof(struct uuid_command, uuid);
 +        pushLC(&uc, sizeof(uc));
 +    }
 +    // 9. LC_BUILD_VERSION
@@ -565,11 +568,17 @@ index 19e0488..6599075 100644
 +    mh->sizeofcmds = (uint32_t)(lc - (buf + sizeof(struct mach_header_64)));
 +    mh->flags = MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_NO_REEXPORTED_DYLIBS | MH_APP_EXTENSION_SAFE;
 +
++    uint8_t digest[CC_SHA256_DIGEST_LENGTH];
++    CC_SHA256(buf, (CC_LONG)totalSize, digest);
++    digest[6] = (digest[6] & 0x0F) | 0x30;
++    digest[8] = (digest[8] & 0x3F) | 0x80;
++    memcpy(buf + uuidOff, digest, 16);
++
 +    return std::span<const uint8_t>(buf, totalSize);
  }
  
  // there are three lib system dylibs where are not part of sim runtime, instead they come from the mac host
-@@ -2641,7 +2940,7 @@ static void runBuilders(struct MRMSharedCacheBuilder* builder)
+@@ -2641,7 +2949,7 @@ static void runBuilders(struct MRMSharedCacheBuilder* builder)
          uint64_t startTimeNanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
          while ( true ) {
              cacheBuilder = std::make_unique<SharedCacheBuilder>(*buildInstance.options.get(), builder->fileSystem);
@@ -578,7 +587,7 @@ index 19e0488..6599075 100644
              if ( buildInstance.options->platform.isSimulator() ) {
                  // there are three lib system dylibs where are not part of sim runtime, instead they come from the mac host
                  // when building the dyld cache in B&I we synthesize dummy dylibs for this which are patched
-@@ -2703,7 +3002,10 @@ static void runBuilders(struct MRMSharedCacheBuilder* builder)
+@@ -2703,7 +3011,10 @@ static void runBuilders(struct MRMSharedCacheBuilder* builder)
              std::span<const std::string_view> newEvictedDylibs = cacheBuilder->getEvictedDylibs();
              if ( !newEvictedDylibs.empty() ) {
                  evictedDylibs.insert(evictedDylibs.end(), newEvictedDylibs.begin(), newEvictedDylibs.end());
@@ -590,7 +599,7 @@ index 19e0488..6599075 100644
                  retryEvictedDylibs = true;
              }
  
-@@ -3029,6 +3331,7 @@ static void calculateDylibsToDelete(struct MRMSharedCacheBuilder* builder)
+@@ -3029,6 +3340,7 @@ static void calculateDylibsToDelete(struct MRMSharedCacheBuilder* builder)
      }
  }
  
@@ -598,7 +607,7 @@ index 19e0488..6599075 100644
  static bool runSymbolsCacheBuilder(struct MRMSharedCacheBuilder* builder) {
      __block bool success = false;
      builder->runSync(^() {
-@@ -3211,6 +3514,13 @@ static bool runSymbolsCacheBuilder(struct MRMSharedCacheBuilder* builder) {
+@@ -3211,6 +3523,13 @@ static bool runSymbolsCacheBuilder(struct MRMSharedCacheBuilder* builder) {
      return success;
  }
  
