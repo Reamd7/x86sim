@@ -2,6 +2,7 @@
 //! commands run most of them in-process), one module each, and what they share
 pub mod applesim;
 pub mod audiorec;
+pub mod bluetooth;
 pub mod boot;
 pub mod debug;
 pub mod device;

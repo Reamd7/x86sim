@@ -117,6 +117,8 @@ x86sim io recordVideo --secs 10 out.mp4       # NVENC if it works, else x264; X8
 x86sim record start out.mp4                   # in the background; record stop finishes the file
 x86sim audio record --secs 5 out.wav          # what the phone plays, as a WAV: peak, RMS, where there was sound
 x86sim audio record start out.wav             # in the background; audio record stop finishes the WAV
+x86sim bluetooth add heart.json               # a virtual Bluetooth LE peripheral apps can scan, connect to and read
+x86sim bluetooth notify HeartSim 2A37 0050    # a notification to the apps subscribed to that characteristic
 x86sim account status                         # the Apple Account sign-in (Xcode downloads, signing)
 ```
 
@@ -161,6 +163,17 @@ To record while you make the sound, as `x86sim record` does for the screen: `x86
 S]` returns at once (it stops by itself after S seconds, default 300), then play the sound, then `x86sim audio record
 stop` finishes the WAV and answers the same object (`audio record status`: is it recording, for how long). Apple's
 simulator has no audio recording.
+
+### Bluetooth
+
+Apple's simulators have no Bluetooth (`CBCentralManager.state` is `.unsupported`), and neither has a device here until
+its `bluetooth` feature is on (off by default; the hub's features, `x86sim aot features set bluetooth on`). `x86sim
+bluetooth [PHONE] add FILE.json` turns it on (from the device's next start) and adds a virtual Bluetooth LE peripheral
+described in JSON: apps' `CBCentralManager` scan, connect, discover, read, write and subscribe to it, and an app's
+`CBPeripheralManager` advertises to the phone's other apps. `remove NAME` disconnects it, `notify NAME CHARACTERISTIC
+VALUE [--text]` sends a notification, `on` / `off` set `.poweredOn` / `.poweredOff`, `list` shows the peripherals and
+who is connected, `log [--follow]` what apps did (JSON lines), `clear` empties that log. iOS only. The peripheral format
+and how it works: [protocols/BLUETOOTH.md](protocols/BLUETOOTH.md).
 
 ### Apple TV screen size
 

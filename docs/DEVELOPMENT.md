@@ -33,7 +33,7 @@ cli/        x86sim front end (a link to the x86sim binary); cli/libexec: repos.s
 host/       simulator-side code (Mach-O, run inside Darling): simhost (x86_64), arm64host, and arm64 builds under
             host/<name>/arm64 (iOS), arm64-tvos, arm64-watchos, arm64-xros of simfb, indigohid, simhid, simaudio, simax (the
             accessibility reader), simnet (network capture), iosurfaced, metalhostd (+ vkmtl), fpsim2host, fseventsd,
-            netconfig, nisimhost, openurl, mmhost, pairsimhost, coremlc, ideagent (XCTest's IDE session), simswt
+            netconfig, nisimhost, bluetoothsim, openurl, mmhost, pairsimhost, coremlc, ideagent (XCTest's IDE session), simswt
             (Swift Testing's events), xcrt, simshim/{compat,diag}
 linux/      native Linux pieces: arm64jit (the JIT host library), mtlvk (Rust, Metal on Vulkan)
 tests/      sample apps and sdkcov (tests/apps), arm64 JIT tests (tests/arm64), Metal (tests/metal: mtlprobe +

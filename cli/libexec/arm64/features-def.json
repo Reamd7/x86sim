@@ -75,7 +75,11 @@
     {"id": "marketplace", "title": "App marketplaces", "default": true,
      "desc": "MarketplaceKit for apps. Off: AppDistributor answers an error at once.",
      "tech": "managedappdistributiond (MarketplaceKit), on demand. After an app install it exits at once and launchd starts it again every ~10 s (~0.15 s CPU each), as in Apple's simulator: on a pool that installs apps all day that is CPU for nothing. Off: AppDistributor.current fails at once (error Unknown) where Apple's simulator never answers for a simctl-installed app.",
-     "jobs": ["com.apple.managedappdistributiond"], "when": "use"}
+     "jobs": ["com.apple.managedappdistributiond"], "when": "use"},
+    {"id": "bluetooth", "title": "Bluetooth", "default": false,
+     "desc": "Bluetooth LE with virtual peripherals for apps (x86sim bluetooth add, which turns this on). Off: no Bluetooth, as in Apple's simulator (CBManager .unsupported).",
+     "tech": "host/bluetoothsim (com.x86sim.bluetoothsim, iOS) stands in for bluetoothd's com.apple.server.bluetooth.le.att.xpc: peripherals from JSON files, docs/protocols/BLUETOOTH.md. rapportd, sharingd and locationd connect at boot, so on it runs from the boot (34 MB RSS measured). Off: the service does not exist, as in Apple's simulator.",
+     "jobs": ["com.x86sim.bluetoothsim"], "cost_mb": 34, "when": "boot"}
   ],
   "presets": {
     "full": {},
