@@ -747,6 +747,8 @@ impl Jetsam {
             // A bundle such as Spotlight.app is absent from the basename.
             if !self.cfg.parked.iter().any(|k| p.exe.contains(k.as_str())) {
                 rows.push(Row { dpid, lpid: p.lpid, exe: p.exe, start: p.start, key, sm, jm, idle });
+            } else if status {
+                println!("  parked {:<40} pid {dpid}", name_of(&p.exe));
             }
         }
         let mut app_rows: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].exe.contains(".app/") && !rows[i].exe.contains(".appex/") && !has_any(&rows[i].exe, NEVER)).collect();
