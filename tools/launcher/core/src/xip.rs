@@ -34,6 +34,8 @@ struct Data {
     offset: u64,
     length: u64,
     encoding: Option<Encoding>,
+    #[serde(rename = "archived-checksum")]
+    archived_checksum: Option<Checksum>,
 }
 
 #[derive(Deserialize)]
@@ -42,9 +44,16 @@ struct Encoding {
     style: String,
 }
 
-/// The data of the first of `names` (top-level members) that a xar archive read from `r`'s start has, decompressed
-/// (pbzx, zlib / gzip, or as stored); `r` is read forward to it
-fn member<'a>(mut r: impl Read + 'a, names: &[&'static str]) -> Result<(&'static str, Box<dyn Read + 'a>)> {
+#[derive(Deserialize)]
+struct Checksum {
+    #[serde(rename = "@style")]
+    style: String,
+    #[serde(rename = "$text")]
+    hex: String,
+}
+
+/// A xar archive's table of contents (its top-level members), `r` read forward to the heap's start
+fn toc(mut r: impl Read) -> Result<Vec<File>> {
     let mut h = [0u8; 28];
     r.read_exact(&mut h).context("not a .xip / .pkg (xar) archive")?;
     ensure!(&h[..4] == b"xar!", "not a .xip / .pkg (xar) archive");
@@ -55,7 +64,54 @@ fn member<'a>(mut r: impl Read + 'a, names: &[&'static str]) -> Result<(&'static
     let mut xml = String::new();
     flate2::read::ZlibDecoder::new(&toc[..]).read_to_string(&mut xml).context("the table of contents doesn't decompress")?;
     let toc: Xar = quick_xml::de::from_str(&xml).context("the table of contents doesn't parse")?;
-    let (name, d) = names.iter().find_map(|n| toc.toc.file.iter().find(|f| f.name == *n).and_then(|f| f.data.as_ref()).map(|d| (*n, d))).with_context(|| format!("no {} in it", names.join(" or ")))?;
+    Ok(toc.toc.file)
+}
+
+/// Checks a package's Payload against the SHA-1 / SHA-256 / SHA-512 its table of contents gives
+pub fn check_payload(path: &Path) -> Result<()> {
+    use sha2::Digest;
+    let mut r = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(path).with_context(|| path.display().to_string())?);
+    let files = toc(&mut r)?;
+    let d = files.iter().find(|f| f.name == "Payload").and_then(|f| f.data.as_ref()).with_context(|| format!("{}: no Payload", path.display()))?;
+    let c = d.archived_checksum.as_ref().with_context(|| format!("{}: no checksum for the Payload", path.display()))?;
+    skip(&mut r, d.offset)?;
+    let mut data = r.take(d.length);
+    let mut buf = vec![0u8; 1 << 20];
+    let mut feed = |f: &mut dyn FnMut(&[u8])| -> Result<()> {
+        loop {
+            match data.read(&mut buf)? {
+                0 => return Ok(()),
+                n => f(&buf[..n]),
+            }
+        }
+    };
+    let got = match c.style.as_str() {
+        "sha1" => {
+            let mut h = sha1_smol::Sha1::new();
+            feed(&mut |b| h.update(b))?;
+            h.digest().to_string()
+        }
+        "sha256" => {
+            let mut h = sha2::Sha256::new();
+            feed(&mut |b| h.update(b))?;
+            format!("{:x}", h.finalize())
+        }
+        "sha512" => {
+            let mut h = sha2::Sha512::new();
+            feed(&mut |b| h.update(b))?;
+            format!("{:x}", h.finalize())
+        }
+        s => anyhow::bail!("{}: a Payload checksum of an unknown kind ({s})", path.display()),
+    };
+    ensure!(got == c.hex.trim(), "{}: the Payload checksum does not match the package's table of contents", path.display());
+    Ok(())
+}
+
+/// The data of the first of `names` (top-level members) that a xar archive read from `r`'s start has, decompressed
+/// (pbzx, zlib / gzip, or as stored); `r` is read forward to it
+fn member<'a>(mut r: impl Read + 'a, names: &[&'static str]) -> Result<(&'static str, Box<dyn Read + 'a>)> {
+    let files = toc(&mut r)?;
+    let (name, d) = names.iter().find_map(|n| files.iter().find(|f| f.name == *n).and_then(|f| f.data.as_ref()).map(|d| (*n, d))).with_context(|| format!("no {} in it", names.join(" or ")))?;
     // the heap starts right after the table of contents
     skip(&mut r, d.offset)?;
     let mut data = r.take(d.length);
@@ -79,7 +135,12 @@ pub struct Entry {
     pub name: String,
     pub mode: u32,
     pub size: u64,
+    /// (dev, ino) of a file with more than one link: the archive holds its data once, the other names come empty
+    pub link: Option<(u64, u64)>,
 }
+
+/// The files written so far by (dev, ino), for take() to hard-link the other names of one
+pub type Links = std::collections::HashMap<(u64, u64), std::path::PathBuf>;
 
 /// An odc ("070707") cpio archive read forward; it reads as the current member's data
 pub struct Cpio<R> {
@@ -101,6 +162,7 @@ impl<R: Read> Cpio<R> {
         ensure!(&h[..6] == b"070707", "not an odc cpio archive");
         let oct = |a: usize, b: usize| std::str::from_utf8(&h[a..b]).ok().and_then(|s| u64::from_str_radix(s, 8).ok()).context("a damaged cpio header");
         let (mode, nsize, size) = (oct(18, 24)? as u32, oct(59, 65)? as usize, oct(65, 76)?);
+        let link = (oct(36, 42)? > 1).then_some((oct(6, 12)?, oct(12, 18)?));
         let mut name = vec![0u8; nsize];
         self.r.read_exact(&mut name)?;
         name.pop();
@@ -109,7 +171,7 @@ impl<R: Read> Cpio<R> {
             return Ok(None);
         }
         self.left = size;
-        Ok(Some(Entry { name, mode, size }))
+        Ok(Some(Entry { name, mode, size, link }))
     }
 }
 
@@ -225,14 +287,14 @@ pub fn platform_support(xip: &Path, sdk: &Path) -> Result<usize> {
     if xip.is_dir() {
         return platform_support_app(xip, sdk);
     }
-    let mut n = 0;
+    let (mut n, mut links) = (0, Links::new());
     walk(xip, &mut |e, r| {
         let Some(rest) = e.name.strip_prefix("Contents/Developer/Platforms/") else { return Ok(true) };
         let Some((platform, rel)) = rest.split_once('/') else { return Ok(true) };
         if !platform.ends_with(".platform") || !(rel == PLATFORM_SUPPORT || rel.starts_with(&format!("{PLATFORM_SUPPORT}/"))) {
             return Ok(true);
         }
-        n += take(e, r, &sdk.join("Developer/Platforms").join(platform).join(rel))?;
+        n += take(e, r, &sdk.join("Developer/Platforms").join(platform).join(rel), &mut links)?;
         Ok(true)
     })?;
     Ok(n)
@@ -284,11 +346,11 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<usize> {
 /// The members under each PREFIX of an Xcode.xip (paths as in Xcode.app) into its DEST, in one read; the number of
 /// files taken
 pub fn dirs(xip: &Path, map: &[(&str, &Path)]) -> Result<usize> {
-    let mut n = 0;
+    let (mut n, mut links) = (0, Links::new());
     walk(xip, &mut |e, r| {
         for (dir, dest) in map {
             if let Some(rel) = e.name.strip_prefix(dir).filter(|r| r.is_empty() || r.starts_with('/')) {
-                n += take(e, r, &dest.join(rel.trim_start_matches('/')))?;
+                n += take(e, r, &dest.join(rel.trim_start_matches('/')), &mut links)?;
             }
         }
         Ok(true)
@@ -296,15 +358,24 @@ pub fn dirs(xip: &Path, map: &[(&str, &Path)]) -> Result<usize> {
     Ok(n)
 }
 
-/// One member written to TO (a dir, a file with its mode, a link): 1 for a file
-fn take(e: &Entry, r: &mut dyn Read, to: &Path) -> Result<usize> {
+/// One member written to TO (a dir, a file with its mode and the owner's write bit, a link, another name of a file
+/// written before as a hard link): 1 for a file
+pub fn take(e: &Entry, r: &mut dyn Read, to: &Path, links: &mut Links) -> Result<usize> {
     use std::os::unix::fs::PermissionsExt;
     match e.mode & 0o170000 {
         0o040000 => std::fs::create_dir_all(to)?,
         0o100000 => {
             std::fs::create_dir_all(to.parent().unwrap_or(Path::new(".")))?;
+            if let Some(first) = e.link.filter(|_| e.size == 0).and_then(|k| links.get(&k)) {
+                let _ = std::fs::remove_file(to);
+                std::fs::hard_link(first, to)?;
+                return Ok(1);
+            }
             std::io::copy(r, &mut std::fs::File::create(to)?)?;
-            std::fs::set_permissions(to, std::fs::Permissions::from_mode(e.mode & 0o777))?;
+            std::fs::set_permissions(to, std::fs::Permissions::from_mode(e.mode & 0o777 | 0o200))?;
+            if let Some(k) = e.link {
+                links.insert(k, to.to_path_buf());
+            }
             return Ok(1);
         }
         0o120000 => {
@@ -331,9 +402,15 @@ pub(crate) mod tests {
 
     /// An odc cpio archive of (name, mode, data)
     pub fn cpio(members: &[(&str, u32, &[u8])]) -> Vec<u8> {
+        cpio_ino(&members.iter().enumerate().map(|(i, m)| (m.0, m.1, m.2, i as u64 + 1)).collect::<Vec<_>>())
+    }
+
+    /// The same with each member's inode given: members sharing one are hard links (the data given once)
+    pub fn cpio_ino(members: &[(&str, u32, &[u8], u64)]) -> Vec<u8> {
         let mut v = vec![];
-        for (name, mode, data) in members.iter().copied().chain([("TRAILER!!!", 0, &b""[..])]) {
-            write!(v, "070707{:06o}{:06o}{:06o}{:06o}{:06o}{:06o}{:06o}{:011o}{:06o}{:011o}", 0, 1, mode, 0, 0, 1, 0, 0, name.len() + 1, data.len()).unwrap();
+        for &(name, mode, data, ino) in members.iter().chain([&("TRAILER!!!", 0, &b""[..], 0)]) {
+            let nlink = members.iter().filter(|m| m.3 == ino).count().max(1);
+            write!(v, "070707{:06o}{:06o}{:06o}{:06o}{:06o}{:06o}{:06o}{:011o}{:06o}{:011o}", 0, ino, mode, 0, 0, nlink, 0, 0, name.len() + 1, data.len()).unwrap();
             v.extend_from_slice(name.as_bytes());
             v.push(0);
             v.extend_from_slice(data);
@@ -365,11 +442,12 @@ pub(crate) mod tests {
         let mut files = String::new();
         for (i, (name, data)) in members.iter().enumerate() {
             files += &format!(
-                r#"<file id="{}"><data><length>{}</length><offset>{}</offset><size>{}</size><encoding style="application/octet-stream"/></data><name>{name}</name><type>file</type></file>"#,
+                r#"<file id="{}"><data><length>{}</length><offset>{}</offset><size>{}</size><encoding style="application/octet-stream"/><archived-checksum style="sha1">{}</archived-checksum></data><name>{name}</name><type>file</type></file>"#,
                 i + 1,
                 data.len(),
                 heap.len(),
-                data.len()
+                data.len(),
+                sha1_smol::Sha1::from(data).digest()
             );
             heap.extend_from_slice(data);
         }
@@ -466,6 +544,22 @@ pub(crate) mod tests {
         let pkg = dir.join("x.pkg");
         std::fs::write(&pkg, xar(&[("Payload", &pbzx(&cpio(&[("./Library/x", 0o100644, b"y")]), 64))])).unwrap();
         assert_eq!(names(&pkg), (Kind::Pkg, vec![("Library/x".to_string(), 0o100644, b"y".to_vec())]));
+        check_payload(&pkg).unwrap();
+        // a damaged Payload (same size)
+        let mut bad = std::fs::read(&pkg).unwrap();
+        *bad.last_mut().unwrap() ^= 1;
+        std::fs::write(&pkg, &bad).unwrap();
+        assert!(check_payload(&pkg).unwrap_err().to_string().contains("does not match"));
+        // hard links: the second name of a file comes without data
+        let files = [("./a", 0o100444, &b"same"[..], 7), ("./d/b", 0o100444, b"", 7), ("./c", 0o100644, b"own", 8)];
+        std::fs::write(&pkg, xar(&[("Payload", &pbzx(&cpio_ino(&files), 64))])).unwrap();
+        let (out, mut links) = (dir.join("links"), Links::new());
+        walk(&pkg, &mut |e, r| take(e, r, &out.join(&e.name), &mut links).map(|_| true)).unwrap();
+        use std::os::unix::fs::MetadataExt;
+        let (a, b) = (std::fs::metadata(out.join("a")).unwrap(), std::fs::metadata(out.join("d/b")).unwrap());
+        assert_eq!((a.ino(), a.nlink(), a.mode() & 0o777), (b.ino(), 2, 0o644));
+        assert_eq!(std::fs::read(out.join("d/b")).unwrap(), b"same");
+        assert_eq!(std::fs::metadata(out.join("c")).unwrap().nlink(), 1);
         std::fs::write(&pkg, b"not xar at all, longer than a header").unwrap();
         assert!(walk(&pkg, &mut |_, _| Ok(true)).is_err());
         // Xcode's version

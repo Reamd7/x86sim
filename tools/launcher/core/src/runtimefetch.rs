@@ -62,7 +62,7 @@ fn platform(key: &str) -> Option<&'static (&'static str, &'static str, &'static 
     PLATFORMS.iter().find(|p| p.0 == key)
 }
 
-fn curl(args: &[&str]) -> Result<Vec<u8>> {
+pub(crate) fn curl(args: &[&str]) -> Result<Vec<u8>> {
     let out = Command::new("curl").args(["-fsSL", "--connect-timeout", "30"]).args(args).stdin(Stdio::null()).output().context("curl")?;
     if !out.status.success() {
         bail!("curl {}: {}", args.last().unwrap_or(&""), String::from_utf8_lossy(&out.stderr).trim());
