@@ -145,7 +145,7 @@ impl Aot {
     /// The pid of a live run this server didn't start (from progress.json).
     fn external_run(&self) -> Option<u32> {
         let p = self.progress.as_ref()?;
-        (self.child.is_none() && matches!(p.state.as_str(), "planning" | "building" | "assembling") && alive(p.pid) && pid_is_aot(p.pid)).then_some(p.pid)
+        (self.child.is_none() && matches!(p.state.as_str(), "planning" | "building" | "assembling") && aot_running(p.pid)).then_some(p.pid)
     }
 
     /// Check every version again soon (a device stopped, the versions changed).
@@ -392,11 +392,8 @@ fn device_for(rt: &Path, cfg: &aot::Config) -> Option<PathBuf> {
     cfg.device.clone().filter(|d| sim::device_runtime(d) == rt).or_else(|| sim::devices().into_iter().map(|d| d.1).find(|d| sim::device_runtime(d) == rt))
 }
 
-/// The pid is an x86sim aot (a reused pid is not a run)
-fn pid_is_aot(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim().starts_with("x86sim-aot"))
-}
-
-fn alive(pid: u32) -> bool {
-    pid != 0 && Path::new(&format!("/proc/{pid}")).exists()
+/// The pid is a running x86sim aot (a reused pid is not a run)
+fn aot_running(pid: u32) -> bool {
+    let p = crate::boot::proc::Proc(pid);
+    p.comm().starts_with("x86sim-aot") && !p.zombie()
 }
