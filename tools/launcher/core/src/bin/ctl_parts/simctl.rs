@@ -104,16 +104,27 @@ enum Cmd {
         #[arg(required = true)]
         files: Vec<String>,
     },
-    /// stream: the os_log of the device's processes as it comes (--app: relaunched with its os_log to a file)
+    /// stream: the device's os_log as it comes, as its own `log stream` prints it (--app: the app relaunched with its
+    /// os_log formatted into a file by libsimshim); show: what logd stored (`log show`, the last 10 minutes)
     Log {
-        #[arg(value_parser = ["stream"])]
-        stream: String,
+        #[arg(value_parser = ["stream", "show"])]
+        what: String,
         #[arg(long)]
         app: Option<String>,
+        /// a process name or pid
         #[arg(long)]
         process: Option<String>,
+        /// only messages containing this text
         #[arg(long = "match")]
         matching: Option<String>,
+        /// the lowest message type shown
+        #[arg(long, value_parser = ["default", "info", "debug"])]
+        level: Option<String>,
+        #[arg(long, value_parser = ["default", "compact", "json", "ndjson", "syslog"])]
+        style: Option<String>,
+        /// show: how far back (30s, 5m, 2h, 1d, boot; default 10m)
+        #[arg(long)]
+        last: Option<String>,
     },
     Io {
         #[command(subcommand)]
@@ -211,16 +222,43 @@ pub fn main(a: Vec<String>) -> Result<i32> {
         }
         Cmd::Privacy { args } => sc::privacy_cmd(&dev, &args)?,
         Cmd::Addmedia { files } => out(&format!("x86sim addmedia: added {}", sc::addmedia(&dev, &files)?)),
-        Cmd::Log { app, mut process, matching, .. } => {
-            if let Some(bid) = app {
+        Cmd::Log { what, app, mut process, matching, level, style, last } => {
+            if let Some(bid) = &app {
                 if process.is_none() {
-                    process = sc::app_info(&dev, &bid)?["CFBundleExecutable"].as_str().map(String::from);
+                    process = sc::app_info(&dev, bid)?["CFBundleExecutable"].as_str().map(String::from);
                 }
-                let r = sc::relaunch_with_oslog(&dev, &bid)?;
-                eprintln!("x86sim: {bid} relaunched with os_log to a file (pid {})", r["pid"]);
             }
-            catch(&[libc::SIGINT]);
-            sc::log_stream(&dev, process.as_deref(), matching.as_deref(), &mut |l| out(l), &stopped);
+            let q = sc::LogQuery { process: process.clone(), matching: matching.clone(), level, style, last };
+            catch(&[libc::SIGINT, libc::SIGTERM]);
+            // a reader that went away (`| head`) stops us as Ctrl-C does: the device's `log` must be ended, not left
+            // running in the phone, so a write to a closed pipe has to fail rather than end us by SIGPIPE (the CLI keeps
+            // its default action) or exit on the spot (out_bytes)
+            // SAFETY: signal() with SIG_IGN, for the rest of this command
+            unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+            let gone = std::cell::Cell::new(false);
+            let stop = || stopped() || gone.get();
+            let mut put = |b: &[u8]| {
+                let mut o = std::io::stdout().lock();
+                if o.write_all(b).and_then(|_| o.flush()).is_err() {
+                    gone.set(true);
+                }
+            };
+            if what == "show" {
+                // an app's (--app): what its executable logged
+                let st = sc::device_log(&dev, &q.args(true), &mut put, &mut |l| eprintln!("{l}"), &stop)?;
+                return Ok(st.map_or(0, |s| sc::spawn_exit(Some(s))));
+            }
+            // stream --app: relaunched with its os_log to a file (not to logd: only the file has it); else the device's
+            // own log stream, and the files of apps launched with --oslog
+            let device = match &app {
+                Some(bid) => {
+                    let r = sc::relaunch_with_oslog(&dev, bid)?;
+                    eprintln!("x86sim: {bid} relaunched with os_log to a file (pid {})", r["pid"]);
+                    None
+                }
+                None => Some(&q),
+            };
+            sc::log_stream(&dev, process.as_deref(), matching.as_deref(), device, &mut |l| put(format!("{l}\n").as_bytes()), &mut |l| eprintln!("{l}"), &stop)?;
         }
         Cmd::Io { cmd: IoCmd::Screenshot { out: o } } => {
             sc::screenshot(&sc::device_ring(&dev), Path::new(&o))?;

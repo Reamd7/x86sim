@@ -223,6 +223,8 @@ x86sim --phone qa push com.example.myapp payload.json
 x86sim --phone qa logs com.example.myapp      # its os_log + the last crash report, symbolicated
 x86sim --phone qa logs com.example.myapp --relaunch   # restart it with os_log recorded and follow
 x86sim --phone qa log stream --app com.example.myapp --match ERROR
+x86sim --phone qa log stream --process mobiletimerd   # any daemon's or app's os_log, live (the phone's log stream)
+x86sim --phone qa log show --process SpringBoard --match Alarm --last 5m   # what logd stored
 x86sim --phone qa launch --console com.example.myapp  # stdout / stderr here
 x86sim --phone qa logs                        # the phone's service logs; logs LABEL tails one
 x86sim --phone qa app-state com.example.myapp # running? pid, foreground / background / suspended, MB, CPU, last exit

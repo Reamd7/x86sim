@@ -92,7 +92,9 @@ x86sim openurl https://example.com
 x86sim push com.example.myapp payload.json    # simulated remote notification
 x86sim location set 48.8584,2.2945            # also: routes and scenarios
 x86sim addmedia photo.jpg clip.mov
-x86sim log stream --app com.example.myapp
+x86sim log stream --process mobiletimerd --match AlarmKit   # any process's os_log, live (the phone's own log stream)
+x86sim log show --process SpringBoard --last 5m             # what logd stored; --app BUNDLEID, --level debug, --style
+x86sim log stream --app com.example.myapp                   # the app relaunched with its os_log formatted into a file
 x86sim logs com.example.myapp                 # its os_log and last crash report, symbolicated
 x86sim logs com.example.myapp --translator 200 --grep suspend:   # and its translator log's matching lines
 x86sim app-state com.example.myapp            # running? foreground / background / suspended, memory, last exit

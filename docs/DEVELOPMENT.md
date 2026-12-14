@@ -123,7 +123,9 @@ x86sim get_app_container com.example.myapp data   # app | data | groups | <group
 x86sim listapps [--json]
 x86sim push com.example.myapp payload.json   # simulated remote notification
 x86sim addmedia photo.jpg clip.mov           # into the Photos library
-x86sim log stream --app com.example.myapp    # the app's os_log (relaunched; --match TEXT filters)
+x86sim log stream --process mobiletimerd    # any process's os_log, as the phone's own `log stream` prints it
+x86sim log show --app com.example.myapp --last 5m   # what logd stored (--match TEXT, --level debug, --style ndjson)
+x86sim log stream --app com.example.myapp    # the app's os_log (relaunched; libsimshim formats it into a file)
 x86sim io recordVideo --secs 10 out.mp4      # also: x86sim io screenshot out.png
 x86sim screenshot shot.png 3    # newest frame, scaled down 3x
 x86sim logs [label] | fps 10
