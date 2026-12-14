@@ -144,12 +144,19 @@ profiles or `resident.txt`'s programs change). Programs that run at idle on ever
 not pushed out by code that several test apps happen to share. The chunk builders always translate (they do not use the interpreter tier), and a chunk that was
 built empty although it has training counts as stale.
 
-Upkeep is incremental. 90 s after a boot, once the phone is idle, the boot runs `x86sim aot maintain` (an image
+Upkeep is incremental. 90 s after a boot, once the phone is idle (its scope used under half a core over 5 s; at most
+5 min more), the boot runs `x86sim aot maintain` (an image
 for the current placement assembled from the chunks that are up to date, then the cleanup of images, chunks and
 per-process caches nothing uses any more) and `x86sim aot status`, which notes in `$ST/aot-status.txt` how many chunks
 need rebuilding. After a translator update (chunks stale for a new codegen, new code flags or other host CPU features) or with no image, `x86sim aot update` runs
 right away, so headless phones (MCP, CLI, no launcher) do not run without one; `X86SIM_AOT_AUTOUPDATE=1` does that for a partly stale
-image too, `=0` never. Only stale chunks are rebuilt, each
+image too, `=0` never. A phone taken from a pool (`x86sim pool take`, MCP phone_take) or being reset puts this off
+while it is, also when it is taken during the wait for the quiet moment: a test run goes quiet between its targets and
+while apps install, and the idle check alone landed the upkeep there. That wait is bounded (`X86SIM_AOT_POOL_WAIT`,
+1800 s by default for all of a boot's commands, `0` none), and once it runs out the upkeep still starts at the next
+quiet moment, not at once; the update after the check waits the same way if the phone is taken then. A phone only held (the hub's Start and MCP `sim_start` hold it for 30
+min, used or not; docs/LIMITS.md) is not put off. A boot whose phone stopped meanwhile (its launchd_sim, by pid and
+start time) leaves the upkeep to the next boot. Only stale chunks are rebuilt, each
 into its own slot; a library chunk that finds no room (colder than every chunk in the slab, such as one evicted before a
 codegen bump) is recorded evicted under its new key, as a full build's trim records it, so the image reads current
 and a later update re-admits it when room frees. Run by hand, `x86sim aot` with neither `--jc` nor `--device` works on

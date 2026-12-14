@@ -138,17 +138,32 @@ fn check_name(pool: &str) -> Result<()> {
     Ok(())
 }
 
-/// How many pool devices the process `pid` holds now (every pool; an MCP session's process: share/mcphttp)
-pub fn leases_held_by(pid: u32) -> usize {
-    let start = ProcId::of(pid).map(|p| p.start);
+/// Every pool's state as last saved (read without its lock: a snapshot)
+fn states() -> impl Iterator<Item = State> {
     std::fs::read_dir(dir())
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
         .filter_map(|e| std::fs::read(e.path()).ok().and_then(|b| serde_json::from_slice::<State>(&b).ok()))
-        .map(|st| st.members.values().filter_map(|m| m.lease.as_ref()).filter(|l| l.holder_pid == Some(pid) && (l.holder_start.is_none() || l.holder_start == start)).count())
-        .sum()
+}
+
+/// How many pool devices the process `pid` holds now (every pool; an MCP session's process: share/mcphttp)
+pub fn leases_held_by(pid: u32) -> usize {
+    let start = ProcId::of(pid).map(|p| p.start);
+    states().map(|st| st.members.values().filter_map(|m| m.lease.as_ref()).filter(|l| l.holder_pid == Some(pid) && (l.holder_start.is_none() || l.holder_start == start)).count()).sum()
+}
+
+/// Members taken or being reset, in every pool: tests run on them. The hub's automatic AOT runs wait while there is one
+/// (share/hub/aot.rs), a phone's post-boot AOT upkeep while it is one, for a while (crate::boot, `in_use`).
+pub fn busy() -> Vec<Member> {
+    states().flat_map(|st| st.members.into_values()).filter(|m| matches!(m.state.as_str(), "leased" | "resetting")).collect()
+}
+
+/// The phone `dev` is taken or being reset (`busy`): a member, or a member's paired watch
+pub fn in_use(dev: &Path) -> bool {
+    let dev = crate::devlife::realpath(dev);
+    busy().iter().flat_map(|m| std::iter::once(&m.id).chain(&m.watch)).any(|id| crate::devlife::realpath(&var_dir(id)) == dev)
 }
 
 /// The member's reset worker (its pid, with the start time recorded)
@@ -1993,6 +2008,29 @@ mod tests {
         assert!(!worker_running(&m(Some(me), ProcId::of(me).map(|p| p.start + 1))));
         assert!(!worker_running(&m(Some(0x3fff_fff0), Some(1))));
         assert!(!worker_running(&m(None, None)));
+    }
+
+    #[test]
+    fn a_member_or_its_watch_is_in_use_while_taken_or_resetting() {
+        // a pool of this test's own in var/pool (busy reads every pool there)
+        let pool = format!("u{}", std::process::id() % 100000);
+        let (id, watch, other) = (format!("device-a64-{pool}-1"), format!("device-a64-{pool}-1-watch"), format!("device-a64-{pool}-2"));
+        let path = dir().join(format!("{pool}.json"));
+        std::fs::create_dir_all(dir()).unwrap();
+        let save = |state: &str| {
+            let m = |id: &str, state: &str, watch: Option<String>| (id.to_string(), Member { id: id.into(), state: state.into(), watch, ..Default::default() });
+            let st = State { pool: pool.clone(), members: [m(&id, state, Some(watch.clone())), m(&other, "free", None)].into(), ..Default::default() };
+            std::fs::write(&path, serde_json::to_vec(&st).unwrap()).unwrap();
+        };
+        for (state, used) in [("leased", true), ("resetting", true), ("free", false), ("broken", false)] {
+            save(state);
+            assert_eq!(in_use(&var_dir(&id)), used, "{state}");
+            assert_eq!(in_use(&var_dir(&watch)), used, "{state}: its watch");
+            assert!(!in_use(&var_dir(&other)));
+            assert_eq!(busy().iter().any(|m| m.id == id), used);
+        }
+        std::fs::remove_file(&path).unwrap();
+        assert!(!in_use(&var_dir(&id)));
     }
 
     #[test]
