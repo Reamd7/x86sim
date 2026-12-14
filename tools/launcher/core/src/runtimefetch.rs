@@ -119,7 +119,7 @@ pub fn catalogue(idx: &plist::Dictionary, platforms: &[&str]) -> Vec<Row> {
             let key = PLATFORMS.iter().find(|p| platforms.contains(&p.0) && s(x, "platform") == p.1)?.0;
             let (version, build) = (s(v, "version"), s(v, "buildUpdate"));
             // iOS 26.x runtimes ship without a prebuilt shared cache; fetch() builds it on Linux with x86sim-dsc-builder.
-            if !(version.starts_with("27") || (key == "ios" && version.starts_with("26"))) {
+            if !(version.starts_with("27") || needs_own_cache(key, &version)) {
                 return None;
             }
             let size = x.get("fileSize").and_then(|n| n.as_real().or_else(|| n.as_unsigned_integer().map(|u| u as f64))).unwrap_or(0.0);
@@ -271,6 +271,14 @@ fn find_darling_system_libs() -> Option<PathBuf> {
     .find(|d| d.join("libsystem_kernel.dylib").is_file())
 }
 
+const NO_DSC_BUILDER: &str = "this runtime does not include a prebuilt dyld_sim_shared_cache_arm64 and x86sim-dsc-builder \
+     was not found (build it with `make dsc-builder` or set X86SIM_DSC_BUILDER)";
+
+/// iOS 26.x runtimes ship no dyld shared cache: fetch builds one (ensure_shared_cache)
+fn needs_own_cache(key: &str, version: &str) -> bool {
+    key == "ios" && version.starts_with("26")
+}
+
 /// Ensures `RuntimeRoot/System/Library/Caches/com.apple.dyld/dyld_sim_shared_cache_arm64` exists.
 ///
 /// iOS 27.x runtimes ship with a prebuilt cache; iOS 26.x runtimes do not, so x86sim-dsc-builder (a Linux port of
@@ -281,10 +289,7 @@ pub fn ensure_shared_cache(runtime_root: &Path) -> Result<()> {
     if cache_dir.join(crate::dyldcache::CACHE_NAME).is_file() {
         return Ok(());
     }
-    let builder = find_dsc_builder().context(
-        "this runtime does not include a prebuilt dyld_sim_shared_cache_arm64 and x86sim-dsc-builder was not found \
-         (build it with `build/dsc-builder.sh` or set X86SIM_DSC_BUILDER)",
-    )?;
+    let builder = find_dsc_builder().context(NO_DSC_BUILDER)?;
     let canonical_root = runtime_root.canonicalize().unwrap_or_else(|_| runtime_root.to_path_buf());
     let stage = cache_dir.with_file_name("com.apple.dyld.building");
     let _ = std::fs::remove_dir_all(&stage);
@@ -296,10 +301,19 @@ pub fn ensure_shared_cache(runtime_root: &Path) -> Result<()> {
         cmd.arg("-host_libs_dir").arg(host_libs);
     }
     cmd.arg("-root").arg(&canonical_root).arg("-cache_dir").arg(&stage).arg("-force");
+    // the builder's output (hundreds of "not placed in shared cache" warnings) goes to a log beside the runtime
+    let log = runtime_root.parent().unwrap_or(runtime_root).join("dsc-builder.log");
+    let out = std::fs::File::create(&log).with_context(|| format!("{}", log.display()))?;
+    cmd.stdout(out.try_clone()?).stderr(out);
     let res = run(&mut cmd);
     if let Err(e) = res {
         let _ = std::fs::remove_dir_all(&stage);
-        return Err(e).context("building dyld_sim_shared_cache_arm64 on Linux");
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        let tail: Vec<&str> = text.lines().rev().take(20).collect();
+        for l in tail.into_iter().rev() {
+            eprintln!("  {l}");
+        }
+        return Err(e).context(format!("building dyld_sim_shared_cache_arm64 on Linux (log: {})", log.display()));
     }
     if !stage.join(crate::dyldcache::CACHE_NAME).is_file() {
         let _ = std::fs::remove_dir_all(&stage);
@@ -314,12 +328,17 @@ pub fn ensure_shared_cache(runtime_root: &Path) -> Result<()> {
         }
     }
     let _ = std::fs::remove_dir_all(&stage);
+    println!("Built {} (builder's log: {})", crate::dyldcache::CACHE_NAME, log.display());
     Ok(())
 }
 
 /// Downloads, decrypts and unpacks a runtime into runtimes/<platform>-<version>-<build>-arm64/ (RuntimeRoot)
 pub fn fetch(build: &str) -> Result<PathBuf> {
     let (version, a, key) = asset(build)?;
+    // before the 8 GB download: without the builder the runtime could not be used
+    if needs_own_cache(key, &version) && find_dsc_builder().is_none() {
+        bail!("{NO_DSC_BUILDER}");
+    }
     let name = platform(key).map_or("iOS", |p| p.3);
     let dst = repo_root().join(format!("runtimes/{key}-{version}-{build}-arm64"));
     let dl = dst.join("download");
