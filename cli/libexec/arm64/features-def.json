@@ -83,6 +83,10 @@
     {"id": "motion", "title": "Motion", "default": false,
      "desc": "Accelerometer, gyro, magnetometer and device motion for apps (x86sim motion set or play, which turns this on). Off: none, as in Apple's simulator.",
      "tech": "host/simmotion (libsimmotion.dylib), which libsimshim loads into third-party apps that have CoreMotion: CMMotionManager's sensors read <device>/data/x86sim-motion (docs/protocols/MOTION.md). No process of its own. Off: CMMotionManager reports no sensors, as in Apple's simulator.",
+     "when": "use"},
+    {"id": "arkit", "title": "ARKit", "default": false,
+     "desc": "ARKit world tracking for apps: a session runs and its camera turns with the phone's motion (x86sim motion). Off: no tracking, as in Apple's simulator.",
+     "tech": "libsimshim (simshim_arkit.c) in third-party apps that have ARKit: world, orientation and positional tracking report isSupported, and ARSession delivers 30 frames a second whose camera has the attitude of CMMotionManager's device motion (the motion feature, x86sim motion), at the origin, over a grey image (docs/protocols/ARKIT.md). No process of its own. Off: every configuration is unsupported and a run fails with ARError 100, as in Apple's simulator.",
      "when": "use"}
   ],
   "presets": {

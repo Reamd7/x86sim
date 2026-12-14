@@ -160,6 +160,9 @@ masks, a diff image), and `sim_saved` saves a device's state and makes devices f
 Motion sensors have no MCP tool: `x86sim motion` ([USAGE.md](USAGE.md#motion-sensors)) holds a phone in an attitude or
 plays a recording to its apps' `CMMotionManager`.
 
+ARKit has no MCP tool of its own: `feature_set` turns on the device feature `arkit` ([USAGE.md](USAGE.md#arkit)), and
+`x86sim motion` turns the camera of apps' AR sessions.
+
 Bluetooth LE peripherals have no MCP tool: `x86sim bluetooth` ([USAGE.md](USAGE.md#bluetooth)) adds them, sends
 notifications and logs what apps did as JSON lines.
 
