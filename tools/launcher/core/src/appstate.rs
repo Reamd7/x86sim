@@ -364,8 +364,8 @@ pub fn last_exit_in(log: &str, bundle: &str) -> Option<Exit> {
 }
 
 /// Where a pool reset marks launchd's log (mark_exits): in the phone's state dir
-fn exits_mark(inst: &Instance) -> PathBuf {
-    dirs(inst).0.join("app-exits-mark")
+fn exits_mark(state: &std::path::Path) -> PathBuf {
+    state.join("app-exits-mark")
 }
 
 /// A pool's "apps" reset hands the phone on without a new boot, so launchd's log of this boot still holds the last
@@ -381,7 +381,7 @@ pub fn mark_exits(inst: &Instance, uninstalled: &[String]) -> Result<()> {
         std::thread::sleep(Duration::from_millis(250));
         log = launchd_log_at(inst, &state, &prefix);
     }
-    std::fs::write(state.join("app-exits-mark"), mark_of(&log))?;
+    std::fs::write(exits_mark(&state), mark_of(&log))?;
     Ok(())
 }
 
@@ -438,8 +438,9 @@ pub fn states(inst: &Instance, bundle: Option<&str>) -> Result<AppStates> {
         return Ok(of(vec![system_state(inst, b)]));
     }
     // (the exits since the phone's last pool reset: mark_exits)
-    let log = launchd_log(inst);
-    let log = since_mark(&log, &read(&exits_mark(inst).to_string_lossy()));
+    let (state, prefix) = dirs(inst);
+    let log = launchd_log_at(inst, &state, &prefix);
+    let log = since_mark(&log, &read(&exits_mark(&state).to_string_lossy()));
     let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
     let btime: f64 = read("/proc/stat").lines().find_map(|l| l.strip_prefix("btime ")).and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);

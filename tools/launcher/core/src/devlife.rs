@@ -30,12 +30,18 @@ pub fn running(dev: &Path) -> bool {
     launchd_pid(dev).is_some()
 }
 
+/// What the command line of the launchd_sim of the device folder `dir` (as written, or resolved) holds: its bootstrap
+/// plist in the Darling view
+pub(crate) fn launchd_marker(dir: impl std::fmt::Display) -> String {
+    format!("/Volumes/SystemRoot{dir}/data/var/run/launchd_bootstrap.plist")
+}
+
 /// The home marker is a hint. A cloned device can have its template's pid,
 /// a restarted device its last boot's, and the kernel can reuse a pid.
 /// Check the same comm and bootstrap path as in the full scan every time.
 pub(crate) fn launchd_pid(dev: &Path) -> Option<u32> {
     let real = realpath(dev);
-    let marks = [real.as_path(), dev].map(|d| format!("/Volumes/SystemRoot{}/data/var/run/launchd_bootstrap.plist", d.display()));
+    let marks = [real.as_path(), dev].map(|d| launchd_marker(d.display()));
     let matches = |pid: &u32| {
         read(format!("/proc/{pid}/comm")).is_some_and(|c| c.trim() == "launchd_sim")
             && read(format!("/proc/{pid}/cmdline")).is_some_and(|cl| marks.iter().any(|m| cl.contains(m.as_str())))

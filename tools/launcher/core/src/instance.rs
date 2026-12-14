@@ -945,7 +945,7 @@ fn scan_pids(pids: impl Iterator<Item = u32>) -> HashMap<u32, ProcRow> {
 /// prefix. Memory and GPU reporting still use the host snapshot.
 fn scope_matches(rows: &HashMap<u32, ProcRow>, dirs: &[String]) -> bool {
     let Some((&pid, _)) = rows.iter().find(|(_, r)| {
-        r.comm == "launchd_sim" && dirs.iter().any(|d| r.cmd.contains(&format!("/Volumes/SystemRoot{d}/data/var/run/launchd_bootstrap.plist")))
+        r.comm == "launchd_sim" && dirs.iter().any(|d| r.cmd.contains(&crate::devlife::launchd_marker(d)))
     }) else { return false };
     // the chain Monitor::poll walks up from launchd_sim, whole in the scope
     let mut p = rows[&pid].ppid;
@@ -1176,7 +1176,7 @@ impl Monitor {
         let mut gpu_seen: HashMap<u32, (f64, f64)> = HashMap::new();
         for inst in insts {
             let forms = inst.dir_forms();
-            let markers: Vec<String> = forms.iter().map(|d| format!("/Volumes/SystemRoot{d}/data/var/run/launchd_bootstrap.plist")).collect();
+            let markers: Vec<String> = forms.iter().map(crate::devlife::launchd_marker).collect();
             let launchd = procs.iter().find(|(_, r)| r.comm == "launchd_sim" && markers.iter().any(|m| r.cmd.contains(m))).map(|(p, _)| *p);
             let mut pids = vec![];
             let mut prefix = inst.prefix.clone();
