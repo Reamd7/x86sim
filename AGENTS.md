@@ -69,7 +69,8 @@ Do not "fix" these by building or committing them; each is deliberate.
   - Whoever puts the commit together adds the trailers: an orchestrating agent for the models it ran, a person for
     work carried over by hand.
   - A commit no AI model touched has none.
-- **End every pull request an AI model helped write with a line naming the models used.**
+- **Fill a pull request's "AI credit" section with the same `Co-Authored-By:` lines** as its commits, one per model,
+  and nothing else (no account of who did what).
 - **Ask contributors for it, but don't hold their pull requests for it.** A review of a pull request without the
   credit asks for it; the pull request is reviewed and merged as usual.
 
