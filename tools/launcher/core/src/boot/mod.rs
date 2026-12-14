@@ -243,15 +243,14 @@ fn sim_var(lines: &[String], k: &str) -> String {
     lines.iter().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).unwrap_or("").to_string()
 }
 
-/// A host service of the boot (`x86sim ctl <args>`), in a session of its own, its pid in <state>/<name>.pid
+/// A host service of the boot (`x86sim ctl <args>`), in a session of its own. No pidfile: stop_services finds it by
+/// its arguments (service_of), as a pidfile a later boot or a reused pid made stale named another phone's process.
 fn service(cfg: &Cfg, st: &Path, name: &str, args: &[&std::ffi::OsStr], extra: &[(&str, &str)]) {
     let Some((out, err)) = std::fs::File::create(st.join(format!("{name}.log"))).ok().and_then(|l| Some((l.try_clone().ok()?, l))) else { return };
     let mut c = cfg.cmd(crate::aot::bin());
     c.arg("ctl").args(args).envs(extra.iter().copied()).stdout(out).stderr(err);
     if let Ok(pid) = spawn_detached(&mut c, true, false) {
         debug!(pid, "started {name}");
-        let pidname = if name == "mdnsresponder" { "mdns" } else { name };
-        let _ = std::fs::write(st.join(format!("{pidname}.pid")), format!("{pid}\n"));
     }
 }
 
@@ -273,13 +272,13 @@ fn service_of(args: &[String], st: &Path, state: impl FnOnce() -> Option<String>
 }
 
 /// Ends the boot's host services of state dir `st` (jetsam, mDNS, simaudio, the FoundationModels relay): every
-/// x86sim-ctl that service_of says is one of them, found by its arguments, not its pidfile (one a later boot or a reused
-/// pid made stale named another phone's), pinned before the signal (proc::end_if). Then their pidfiles and sockets go.
+/// x86sim-ctl that service_of says is one of them, found by its arguments, pinned before the signal (proc::end_if).
+/// Then their sockets go.
 fn stop_services(st: &Path) {
     for p in Proc::all().filter(|p| p.comm() == "x86sim-ctl") {
         proc::end_if(&p, |p| p.comm() == "x86sim-ctl" && service_of(&p.argv(), st, || p.var("X86SIM_STATE")));
     }
-    for file in ["jetsam.pid", "mdns.pid", "simaudio.pid", "fmrelay.pid", "mDNSResponder", "simaudio-tap.sock"] {
+    for file in ["mDNSResponder", "simaudio-tap.sock"] {
         let _ = std::fs::remove_file(st.join(file));
     }
 }

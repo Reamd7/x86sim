@@ -217,8 +217,8 @@ pub fn realpath(p: &Path) -> PathBuf {
 }
 
 /// A caller (for instance a shell in a cleanup trap) can ignore or block SIGTERM.
-/// Both survive exec and setsid. A later stop would remove the pidfiles and leave
-/// jetsam, simaudio and mDNS running through every subsequent boot.
+/// Both survive exec and setsid. A later stop's SIGTERM would then do nothing and
+/// leave jetsam, simaudio and mDNS running through every subsequent boot.
 pub(super) fn enable_stop_signal() -> std::io::Result<()> {
     // SAFETY: the boot runs in its own process. Restore only the signal stop uses,
     // before starting any threads or children. The sets are initialized before use.
