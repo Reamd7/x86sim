@@ -5,12 +5,13 @@
 //! - a background app after APP s, the KEEP most recent after LAST s, on a positive background signal re-checked with
 //!   a fresh openurl answer right before the kill. Never an app touched in the last INPUT s, any app while a UI test's
 //!   runner lives, an app under LLDB, or an audio-mode app that streams. Going to the background touches the
-//!   memory-warning file;
+//!   memory-warning file (not on --status, nor for a UI service never seen in front);
 //! - UI services (Spotlight, DockFolderViewService) showing nothing, after UISVC s;
 //! - idle-exit daemons (tracked, clean, CPU-idle) after IDLE s, HOT ones after IDLE_HOT s while an app is in front or
 //!   the phone was touched lately; DEMAND daemons and .xpc services likewise; DIRTY_OK ones even dirty after DIRTY_IDLE s.
 //!
 //! Each quick relaunch after a kill doubles the grace (up to MAX s); a daemon back within INSTANT s twice is kept.
+//! TEST_SVC daemons are not reclaimed while an `x86sim test` run holds the device (then after IDLE s from its end).
 //! Inputs, from Darling's libsystem_kernel: private/var/run/x86sim-suspended/<pid> and x86sim-jetsam/<pid> ("<band>
 //! <dirty flags: 1 tracked, 2 idle exit, 4 dirty> <user data> <darwin bg> <role>"). The policy runs over a [`World`]:
 //! the phone ([`Live`]) or a recorded scenario (`--simulate`, tests/cli/jetsam-guards.py).
@@ -73,6 +74,9 @@ const NEVER_EXT: &[&str] = &["MercuryPosterExtension.appex/"];
 const WATCHED: &[&str] = &["MTLCompilerService", "pkd"];
 /// UI services reclaimed like background apps once they show nothing (RAM 4, RAM 15)
 const UISVC: &[&str] = &["Spotlight.app/", "DockFolderViewService.app/"];
+/// The test and install services an `x86sim test` run needs between its test processes (installing, switching
+/// targets): their idle clock does not run while one holds its lock (crate::xctest::active)
+const TEST_SVC: &[&str] = &["testmanagerd", "installd", "installcoordinationd", "com.apple.MobileInstallationHelperService"];
 
 #[derive(Clone, Debug)]
 pub struct Proc {
@@ -182,7 +186,10 @@ impl Config {
         }
         let device = PathBuf::from(env("X86SIM_DEVICE").unwrap_or_default());
         let simenv = |k: &str| crate::simctl::Dev::new(&device).sim_env(k).filter(|v| !v.is_empty());
-        let park = env("X86SIM_A64_SLIM_PARK").or_else(|| std::fs::read_to_string(Path::new(cfg.get("X86SIM_SCRATCH")?).join("a64-slim-park")).ok()).unwrap_or_default();
+        let park = env("X86SIM_A64_SLIM_PARK")
+            .or_else(|| crate::simctl::Dev::new(&device).sim_env("X86SIM_A64_SLIM_PARK"))
+            .or_else(|| std::fs::read_to_string(Path::new(cfg.get("X86SIM_SCRATCH")?).join("a64-slim-park")).ok())
+            .unwrap_or_default();
         Ok(Config {
             knobs,
             dir: Path::new(&prefix).join("private/var/run/x86sim-suspended"),
@@ -277,30 +284,36 @@ fn proc_pids() -> Vec<String> {
     std::fs::read_dir("/proc").into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|p| p.parse::<u32>().is_ok()).collect()
 }
 
-/// #308: a phone's cgroup (its systemd scope, `.../x86sim.slice/x86sim-N.scope`, from the cgroup v2 line of
-/// /proc/<pid>/cgroup), or None for any other cgroup (no scope: X86SIM_IO_MAX=0, no systemd user manager)
-fn phone_cgroup(cgroup_text: &str) -> Option<PathBuf> {
-    let rel = cgroup_text.lines().find_map(|l| l.strip_prefix("0::"))?.trim().trim_start_matches('/');
-    let last = rel.rsplit('/').next()?;
-    (last.starts_with("x86sim-") && last.ends_with(".scope") && !last.starts_with("x86sim-mtlvk")).then(|| Path::new("/sys/fs/cgroup").join(rel))
-}
-
-/// The pids in a cgroup and the cgroups under it (None: unreadable, e.g. the scope is gone)
-fn cgroup_pids(dir: &Path) -> Option<Vec<String>> {
-    let mut out: Vec<String> = std::fs::read_to_string(dir.join("cgroup.procs")).ok()?.lines().map(str::trim).filter(|l| l.parse::<u32>().is_ok()).map(String::from).collect();
-    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        if e.file_type().is_ok_and(|t| t.is_dir()) {
-            out.extend(cgroup_pids(&e.path()).unwrap_or_default());
-        }
-    }
-    Some(out)
-}
-
 /// Whether the cgroup's list holds every container process a full /proc sweep found (one that ended since is no
 /// counter-example)
-fn cgroup_covers(listed: &[String], seen: &[String]) -> bool {
-    let listed: HashSet<&str> = listed.iter().map(String::as_str).collect();
-    seen.iter().all(|p| listed.contains(p.as_str()) || !Path::new(&format!("/proc/{p}")).exists())
+fn cgroup_covers(listed: &[u32], seen: &[String]) -> bool {
+    let listed: HashSet<u32> = listed.iter().copied().collect();
+    seen.iter().all(|p| p.parse().is_ok_and(|p| listed.contains(&p)) || !Path::new(&format!("/proc/{p}")).exists())
+}
+
+/// Darling's .init.pid names the server, not the container's pid 1. Verify
+/// the server, its prefix and its direct child in a nested pid namespace.
+/// While the scope is still being joined, use the regular discovery scan.
+fn scoped_init(prefix: &str) -> Option<(String, String)> {
+    use crate::boot::proc::{pidfile, Proc as HostProc};
+    let server = HostProc(pidfile(&Path::new(prefix).join(".init.pid"))?);
+    if server.comm() != "darlingserver" || realpath(server.argv().get(1)?) != prefix {
+        return None;
+    }
+    let cg = crate::oom::phone_scope(&server.cgroup()?)?;
+    for pid in crate::oom::cgroup_pids(&cg)? {
+        let child = HostProc(pid);
+        if child.ppid() != server.0 || !child.status("NSpid").is_some_and(|s| is_guest_init(&s)) {
+            continue;
+        }
+        let ns = std::fs::read_link(format!("/proc/{pid}/ns/pid")).ok()?;
+        return Some((server.0.to_string(), ns.to_string_lossy().into_owned()));
+    }
+    None
+}
+
+fn is_guest_init(nspid: &str) -> bool {
+    nspid.split_whitespace().skip(1).last() == Some("1")
 }
 
 /// The phone: /proc, the container's marks, openurl's answers, SIGKILL
@@ -317,6 +330,8 @@ pub struct Live {
     /// the container's darlingserver (container_ns_scan), whose cgroup that is
     server: Option<String>,
     full_t: f64,
+    /// the container was not found past the first NS_KEEP s (logged once)
+    ns_missing: bool,
 }
 
 impl Live {
@@ -324,7 +339,7 @@ impl Live {
         let up: f64 = std::fs::read_to_string("/proc/uptime").ok().and_then(|t| t.split_whitespace().next()?.parse().ok()).unwrap_or(0.0);
         // SAFETY: sysconf has no preconditions
         let clk = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
-        Live { cfg, boot: now() - up, clk, start, ns: None, ns_t: 0.0, cg: None, server: None, full_t: 0.0 }
+        Live { cfg, boot: now() - up, clk, start, ns: None, ns_t: 0.0, cg: None, server: None, full_t: 0.0, ns_missing: false }
     }
 
     /// The pid namespace of this prefix's container (most of its darlingserver's children are in it: several phones'
@@ -350,13 +365,17 @@ impl Live {
 
     fn container_ns_scan(&mut self) -> Option<String> {
         let prefix = realpath(&self.cfg.prefix);
+        if let Some((server, ns)) = scoped_init(&prefix) {
+            self.server = Some(server);
+            return Some(ns);
+        }
         let mut servers: Vec<String> = Vec::new();
         let mut kids: HashMap<String, Vec<String>> = HashMap::new();
         for p in proc_pids() {
             let Ok(st) = std::fs::read_to_string(format!("/proc/{p}/stat")) else { continue };
             let Some(ppid) = stat_fields(&st).and_then(|f| f.get(1).map(|s| s.to_string())) else { continue };
             kids.entry(ppid).or_default().push(p.clone());
-            if std::fs::read_to_string(format!("/proc/{p}/comm")).is_ok_and(|c| c.trim() == "darlingserver") {
+            if st.starts_with(&format!("{p} (darlingserver) ")) {
                 let cmd = std::fs::read(format!("/proc/{p}/cmdline")).unwrap_or_default();
                 if cmd.split(|&b| b == 0).nth(1).is_some_and(|a| realpath(&String::from_utf8_lossy(a)) == prefix) {
                     servers.push(p);
@@ -382,8 +401,8 @@ impl Live {
     /// first minute, every FULL_EVERY s, no cgroup known, or it could not be read)
     fn sweep_pids(&mut self, t: f64) -> (Vec<String>, bool) {
         if let Some(cg) = self.cg.as_deref().filter(|_| t - self.full_t < FULL_EVERY && t - self.start >= NS_KEEP) {
-            if let Some(p) = cgroup_pids(cg).filter(|p| !p.is_empty()) {
-                return (p, false);
+            if let Some(p) = crate::oom::cgroup_pids(cg).filter(|p| !p.is_empty()) {
+                return (p.iter().map(u32::to_string).collect(), false);
             }
             self.cg = None;
         }
@@ -395,9 +414,9 @@ impl Live {
     /// container process the sweep found (a process that escaped it, e.g. outside join_scope's first 90 s, would
     /// otherwise go unseen); one that is not drops it until the next full sweep finds it whole again.
     fn check_cgroup(&mut self, seen: &[String]) {
-        let cg = self.server.as_ref().and_then(|s| std::fs::read_to_string(format!("/proc/{s}/cgroup")).ok()).and_then(|t| phone_cgroup(&t));
+        let cg = self.server.as_ref().and_then(|s| crate::boot::proc::Proc(s.parse().ok()?).cgroup()).and_then(|c| crate::oom::phone_scope(&c));
         let was = self.cg.is_some();
-        self.cg = cg.filter(|cg| cgroup_pids(cg).is_some_and(|listed| cgroup_covers(&listed, seen)));
+        self.cg = cg.filter(|cg| crate::oom::cgroup_pids(cg).is_some_and(|listed| cgroup_covers(&listed, seen)));
         if was != self.cg.is_some() {
             match &self.cg {
                 Some(cg) => info!("sweeps read the container's cgroup {}", cg.display()),
@@ -414,17 +433,27 @@ impl World for Live {
 
     fn procs(&mut self) -> Procs {
         let mut out: IndexMap<i64, Proc> = IndexMap::new();
-        let want = self.container_ns();
+        // The service starts before the container. An unknown namespace is
+        // never permission to account for every other phone's processes.
+        let Some(want) = self.container_ns() else {
+            self.cg = None;
+            if !self.ns_missing && now() - self.start > NS_KEEP {
+                self.ns_missing = true;
+                info!("no container of {} found (its darlingserver and pid namespace): nothing is reclaimed until there is", self.cfg.prefix);
+            }
+            return vec![];
+        };
+        if std::mem::take(&mut self.ns_missing) {
+            info!("the container is found again");
+        }
         let (pids, full) = self.sweep_pids(now());
         let mut seen: Vec<String> = Vec::new();
         for p in pids {
-            if let Some(w) = &want {
-                if !std::fs::read_link(format!("/proc/{p}/ns/pid")).is_ok_and(|ns| ns.to_string_lossy() == w.as_str()) {
-                    continue;
-                }
-                if full {
-                    seen.push(p.clone());
-                }
+            if !std::fs::read_link(format!("/proc/{p}/ns/pid")).is_ok_and(|ns| ns.to_string_lossy() == want.as_str()) {
+                continue;
+            }
+            if full {
+                seen.push(p.clone());
             }
             let Ok(status) = std::fs::read_to_string(format!("/proc/{p}/status")) else { continue };
             let ns: Vec<&str> = status.lines().find_map(|l| l.strip_prefix("NSpid:")).map(|l| l.split_whitespace().collect()).unwrap_or_default();
@@ -444,11 +473,7 @@ impl World for Live {
             out.insert(dpid, Proc { lpid, exe, start: self.boot + t0 as f64 / self.clk, cpu: (ut + stt) as f64 / self.clk });
         }
         if full {
-            if want.is_some() {
-                self.check_cgroup(&seen);
-            } else {
-                self.cg = None;
-            }
+            self.check_cgroup(&seen);
         }
         out.into_iter().collect()
     }
@@ -724,7 +749,9 @@ impl Jetsam {
             // (a mark older than the process is a reused pid's)
             let mark = |m: &Marks| m.get(&dpid).filter(|m| m.0 + 1.0 >= p.start).cloned();
             let (sm, jm, idle) = (mark(&susp), mark(&js), self.cpu_idle(key, now, p.cpu));
-            if !self.cfg.parked.iter().any(|k| p.exe.rsplit('/').next().unwrap_or("").contains(k.as_str())) {
+            // arm64host matches park entries anywhere in the executable path.
+            // A bundle such as Spotlight.app is absent from the basename.
+            if !self.cfg.parked.iter().any(|k| p.exe.contains(k.as_str())) {
                 rows.push(Row { dpid, lpid: p.lpid, exe: p.exe, start: p.start, key, sm, jm, idle });
             }
         }
@@ -756,7 +783,10 @@ impl Jetsam {
                 fg_app |= !uisvc;
                 continue;
             }
-            if self.seen[&r.key].bg.is_none() {
+            // A status query has no previous observations. Nor is a UI service
+            // first seen in the background an app leaving the foreground.
+            let st = &self.seen[&r.key];
+            if !status && st.bg.is_none() && (!uisvc || st.fg_seen > 0.0) {
                 self.memory_warning(now);
             }
             let st = self.seen.get_mut(&r.key).unwrap();
@@ -820,6 +850,7 @@ impl Jetsam {
         // HOT's long grace is for app opens: not at an untouched home screen
         let warm = now - inp.max(self.start) < self.cfg.k("IDLE_HOT");
         let host_apps = app_rows.iter().any(|&i| !has_any(&rows[i].exe, UISVC));
+        let tests_active = testing || crate::xctest::active(&self.cfg.data);
         for r in &rows {
             if r.exe.contains(".appex/") {
                 if (self.cfg.webkit_with_app && r.exe.contains("com.apple.WebKit.") && host_apps) || has_any(&r.exe, NEVER_EXT) {
@@ -839,7 +870,10 @@ impl Jetsam {
                 continue;
             }
             let st = self.seen.get_mut(&r.key).unwrap();
-            if !r.idle || (dirty & 4 != 0 && !self.cfg.dirty_ok.contains(name)) {
+            // A target can exit before the next one installs or attaches.
+            // Let these services earn a full idle interval after the run.
+            let in_use = tests_active && TEST_SVC.contains(&name);
+            if in_use || !r.idle || (dirty & 4 != 0 && !self.cfg.dirty_ok.contains(name)) {
                 st.clean = None;
                 continue;
             }
@@ -1007,6 +1041,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn namespace_must_be_known_before_looking_at_guests() {
+        assert!(is_guest_init("2423\t1"));
+        assert!(is_guest_init("2423  2 1\n"));
+        assert!(!is_guest_init("1"));
+        assert!(!is_guest_init("2423 1 2"));
+        assert!(!is_guest_init(""));
+        let prefix = std::env::temp_dir().join(format!("no-container-{}", std::process::id()));
+        let mut live = Live::new(Config { prefix: prefix.to_string_lossy().into_owned(), ..Default::default() }, now());
+        assert!(live.procs().is_empty());
+        assert!(live.ns.is_none() && live.cg.is_none());
+        assert_eq!(live.full_t, 0.0);
+        // still none past the first minute: said once in the log
+        assert!(!live.ns_missing);
+        live.start -= NS_KEEP + 1.0;
+        assert!(live.procs().is_empty() && live.ns_missing);
+    }
+
+    #[test]
     fn front_answer_parsed() {
         let f = parse_front("com.apple.Maps\npid 7 1 4 0\ndump 7 state <RBS| task:running\n  endowments: x>\ndump 7 bks 8 (null)\npid 8 0 3\nlayout 2 a b\nlayout -1 c\npid x 1 2 3\n");
         assert_eq!(f.front.as_deref(), Some("com.apple.Maps"));
@@ -1044,6 +1096,44 @@ mod tests {
         assert!(!fore(&mut j, super::LAUNCH_MAX + 1.0).contains(&"bootstrapping".to_string()));
     }
 
+    /// A memory warning is a background transition: never from --status, nor a UI service first seen in the
+    /// background (Spotlight at boot); an app first seen there still raises one
+    #[test]
+    fn warning_requires_a_background_event_outside_status() {
+        let cfg = Config {
+            data: std::env::temp_dir().join(format!("x86sim-warning-{}", std::process::id())),
+            warn: true, knobs: KNOBS.into_iter().collect(), ..Default::default()
+        };
+        let check = |exe: &str, status: bool, first_in_front: bool| {
+            let mut j = Jetsam::new(cfg.clone(), 0.0);
+            let mut w = Simulated {
+                cfg: cfg.clone(),
+                s: Sweep {
+                    now: 1000.0, procs: vec![(1, 101, exe.into(), 1.0, 0.0)],
+                    susp: Some(vec![]), jetsam: Some(vec![]), front: None, fresh: None,
+                    start_of: HashMap::new(), status, verbose: false,
+                },
+                killed: vec![],
+            };
+            if first_in_front {
+                j.sweep(&mut w, false, status);
+            }
+            w.s.now = 1002.0;
+            w.s.susp = Some(vec![(1, 1002.0)]);
+            j.sweep(&mut w, false, status);
+            w.s.now = 1015.0; // past WARN_EVERY, still the same background interval
+            j.sweep(&mut w, false, status);
+            j.warned
+        };
+        let service = "/Applications/Spotlight.app/Spotlight";
+        let app = "/Applications/Example.app/Example";
+        assert_eq!(check(app, true, false), 0.0);
+        assert_eq!(check(service, false, false), 0.0);
+        assert_eq!(check(service, false, true), 1002.0);
+        assert_eq!(check(app, false, true), 1002.0);
+        assert_eq!(check(app, false, false), 1002.0);
+    }
+
     /// issue #295: MTLCompilerService and pkd going (not by a reclaim) and starting are logged; the first sweep, other
     /// processes and a reclaimed one are not
     #[test]
@@ -1067,32 +1157,67 @@ mod tests {
     }
 
     #[test]
-    fn phone_cgroup_and_its_pids() {
-        let scope = "/user.slice/user-1000.slice/user@1000.service/x86sim.slice/x86sim-42024.scope";
-        assert_eq!(phone_cgroup(&format!("0::{scope}\n")), Some(PathBuf::from(format!("/sys/fs/cgroup{scope}"))));
-        // not a phone: a login session, the GPU helper's own scope, the slice itself, cgroup v1
-        assert_eq!(phone_cgroup("0::/user.slice/user-1000.slice/session-2.scope\n"), None);
-        assert_eq!(phone_cgroup("0::/user.slice/user-1000.slice/user@1000.service/x86sim.slice/x86sim-mtlvk-1-2.scope\n"), None);
-        assert_eq!(phone_cgroup("0::/user.slice/user-1000.slice/user@1000.service/x86sim.slice\n"), None);
-        assert_eq!(phone_cgroup("1:name=systemd:/user.slice/x86sim-42.scope\n"), None);
-        assert_eq!(phone_cgroup("0::/\n"), None);
+    fn parked_bundle_is_not_reaped_or_treated_as_a_background_app() {
+        let cfg = Config { parked: vec!["Spotlight.app".into(), "WidgetRenderer".into()], knobs: KNOBS.into_iter().collect(), ..Default::default() };
+        let mut j = Jetsam::new(cfg.clone(), 0.0);
+        let mut world = Simulated {
+            cfg,
+            s: Sweep {
+                now: 1000.0,
+                procs: vec![
+                    (1, 101, "/Applications/Spotlight.app/Spotlight".into(), 1.0, 0.0),
+                    (2, 102, "/Applications/Other.app/WidgetRenderer".into(), 1.0, 0.0),
+                    (3, 103, "/Applications/Other.app/Spotlight".into(), 1.0, 0.0),
+                ],
+                susp: Some(vec![(1, 5.0), (2, 5.0), (3, 5.0)]), jetsam: Some(vec![]),
+                front: None, fresh: None, start_of: HashMap::new(), status: false, verbose: false,
+            },
+            killed: vec![],
+        };
+        // Same basename in an unrelated bundle still goes through the normal policy.
+        assert_eq!(j.sweep(&mut world, false, false), [103]);
+        assert!(!j.runner.contains_key(&world.s.procs[0].2));
+        assert!(!j.runner.contains_key(&world.s.procs[1].2));
+    }
 
-        // a scope and a cgroup under it, as read from the files
-        let d = std::env::temp_dir().join(format!("x86sim-jetsam-cg-{}", std::process::id()));
-        std::fs::create_dir_all(d.join("sub")).unwrap();
-        std::fs::write(d.join("cgroup.procs"), "10\n11\n").unwrap();
-        std::fs::write(d.join("sub/cgroup.procs"), "12\n").unwrap();
-        let mut p = cgroup_pids(&d).unwrap();
-        p.sort();
-        assert_eq!(p, ["10", "11", "12"]);
-        assert!(cgroup_pids(&d.join("gone")).is_none());
-        std::fs::remove_dir_all(&d).unwrap();
-
+    #[test]
+    fn cgroup_covers_the_sweep() {
         // every container process the full sweep saw must be listed; one that has ended since does not count
-        let listed = vec!["10".to_string(), "11".to_string()];
+        let listed = [10, 11];
         assert!(cgroup_covers(&listed, &["10".into(), "11".into()]));
         let me = std::process::id().to_string();
         assert!(!cgroup_covers(&listed, &["10".into(), me]));
         assert!(cgroup_covers(&listed, &["10".into(), "4294967294".into()]));
+    }
+
+    #[test]
+    fn between_targets_only_the_test_services_keep_their_idle_grace() {
+        let data = std::env::temp_dir().join(format!("x86sim-test-services-{}", std::process::id()));
+        let work = crate::xctest::work_root(&data);
+        std::fs::create_dir_all(&work).unwrap();
+        let lock = std::fs::File::open(&work).unwrap();
+        lock.try_lock_shared().unwrap();
+        let cfg = Config { data: data.clone(), knobs: KNOBS.into_iter().collect(), daemons: true, ..Default::default() };
+        let mut j = Jetsam::new(cfg.clone(), 0.0);
+        let sweep = |j: &mut Jetsam, now: f64, other: bool| {
+            let mut daemons = vec!["testmanagerd", "installd", "installcoordinationd", "com.apple.MobileInstallationHelperService"];
+            if other {
+                daemons.push("unrelated");
+            }
+            let s = Sweep {
+                now,
+                procs: daemons.iter().zip(1..).map(|(n, pid)| (pid, 100 + pid, format!("/usr/libexec/{n}"), 1.0, 0.0)).collect(),
+                jetsam: Some((1..=daemons.len() as i64).map(|pid| (pid, 5.0, vec![0, 3])).collect()),
+                susp: Some(vec![]), front: None, fresh: None, start_of: HashMap::new(), status: false, verbose: false,
+            };
+            j.sweep(&mut Simulated { cfg: cfg.clone(), s, killed: vec![] }, false, false)
+        };
+        assert!(sweep(&mut j, 1000.0, true).is_empty());
+        assert!(sweep(&mut j, 1010.0, true).is_empty());
+        assert_eq!(sweep(&mut j, 1050.0, true), [105]);
+        drop(lock);
+        assert!(sweep(&mut j, 1052.0, false).is_empty());
+        assert_eq!(sweep(&mut j, 1084.0, false), [101, 102, 103, 104]);
+        std::fs::remove_dir_all(data).unwrap();
     }
 }

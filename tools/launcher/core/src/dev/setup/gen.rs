@@ -4,7 +4,8 @@
 //! with `current` pointing at it.
 use super::super::status::Piece;
 use super::super::{assets, data_dir, pins, stream, which};
-use super::pods::{sh, tempdir};
+use super::pods::tempdir;
+use crate::dev::sh;
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

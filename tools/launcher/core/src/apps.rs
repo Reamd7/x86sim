@@ -9,7 +9,7 @@ use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The bundle id in an .app's Info.plist (CFBundleIdentifier), XML or binary plist
 pub fn bundle_id(app: &Path) -> Option<String> {
@@ -79,31 +79,23 @@ pub struct Build {
 /// The LC_BUILD_VERSION of an app's executable (its arm64 slice)
 pub fn build_of(app: &Path) -> Option<Build> {
     let exe = plist::Value::from_file(app.join("Info.plist")).ok()?.as_dictionary()?.get("CFBundleExecutable")?.as_string().map(String::from)?;
-    let b = std::fs::read(app.join(exe)).ok()?;
-    let (o, n) = crate::macho::arm64_slice(&b)?;
-    let h = crate::macho::Header::parse(b.get(o..o + n)?)?;
+    let file = std::fs::File::open(app.join(exe)).ok()?;
+    let h = crate::macho::read_header(file).ok().flatten()?;
     Some(Build { platform: crate::macho::platform_name(h.platform?), minos: crate::macho::version(h.minos?), sdk: crate::macho::version(h.sdk?) })
 }
 
 /// Sends `line` to the device's host/openurl and waits for its answer line in the openurl log (the first new line
 /// `is_answer` takes). An answer that says failed / error is an error.
 fn line_request(data: &Path, line: &str, is_answer: impl Fn(&str) -> bool, timeout: u64) -> Result<String> {
-    let log = crate::openurl::log(data);
-    let start = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
+    let answers = crate::openurl::Answers::new(data);
     crate::openurl::enqueue(data, line)?;
-    let end = Instant::now() + Duration::from_secs(timeout);
-    while Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(500));
-        let Ok(b) = std::fs::read(&log) else { continue };
-        let new = String::from_utf8_lossy(b.get(start as usize..).unwrap_or_default());
-        if let Some(l) = new.lines().find(|l| is_answer(l)) {
-            if l.contains("failed") || l.contains("error") {
-                bail!("{l}");
-            }
-            return Ok(l.to_string());
-        }
+    let Some(l) = answers.wait(Duration::from_secs(timeout), |l| is_answer(l).then(|| l.to_string())) else {
+        bail!("no answer in {timeout} s (is the device booted? see {})", crate::openurl::log(data).display());
+    };
+    if l.contains("failed") || l.contains("error") {
+        bail!("{l}");
     }
-    bail!("no answer in {timeout} s (is the device booted? see {})", log.display())
+    Ok(l)
 }
 
 /// How an install / uninstall updates the app tier of the AOT cache (X86SIM_APP_AOT, cli/lib/config.sh)

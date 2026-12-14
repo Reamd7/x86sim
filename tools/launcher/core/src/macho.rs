@@ -425,6 +425,28 @@ fn unwind_entries(b: &[u8], base: u64, out: &mut Vec<u64>) {
     }
 }
 
+/// For callers that only need load commands, e.g. AOT planning on every boot.
+/// Don't copy the executable's code and data into memory to get its metadata.
+pub(crate) fn read_header(mut input: impl std::io::Read) -> std::io::Result<Option<Header>> {
+    use std::io::Read;
+    let mut data = Vec::with_capacity(4096);
+    if input.by_ref().take(32).read_to_end(&mut data)? == 32 && u32le(&data, 0) == MH_MAGIC_64 {
+        let size = u32le(&data, 20);
+        input.by_ref().take(size as u64).read_to_end(&mut data)?;
+        // Header::parse walks ncmds. Only rely on sizeofcmds if the walk agrees.
+        if let Some(mut cmds) = LoadCommands::new(&data) {
+            let complete = cmds.all(|c| c.size >= 8 && c.off.saturating_add(c.size) <= data.len());
+            if complete && cmds.left == 0 && cmds.off == data.len() {
+                return Ok(Header::parse(&data));
+            }
+        }
+    }
+    // Keep the existing slice selection for fat files and the full reader for
+    // unusual headers, including files with an understated sizeofcmds.
+    input.read_to_end(&mut data)?;
+    Ok(FileImage::parse(&data).map(|img| img.header))
+}
+
 /// A standalone Mach-O file's arm64 slice, addressed by its own vmaddrs.
 pub struct FileImage<'a> {
     pub slice: &'a [u8],
@@ -547,6 +569,25 @@ mod tests {
         assert_eq!((bare.count, bare.archs().count()), (None, 0));
         assert!(Fat::parse(&f[..3]).is_none());
         assert_eq!(arm64_slice(&f[..6]), None);
+    }
+
+    #[test]
+    fn metadata_stops_after_the_commands_and_keeps_fat_slice_selection() {
+        let mut image = thin(&[(0x32, 24)]);
+        image[20..24].copy_from_slice(&24u32.to_le_bytes());
+        image[40..44].copy_from_slice(&7u32.to_le_bytes());
+        image.resize(1 << 20, 0);
+        let mut reader = image.as_slice();
+        assert_eq!(read_header(&mut reader).unwrap().unwrap().platform, Some(7));
+        assert_eq!(image.len() - reader.len(), 32 + 24);
+
+        let mut wrapped = fat(false, &[(CPU_TYPE_ARM64, 0x1000, image.len() as u64)]);
+        wrapped.resize(0x1000, 0);
+        wrapped.extend(&image);
+        assert_eq!(read_header(wrapped.as_slice()).unwrap().unwrap().platform, Some(7));
+        image[20..24].copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(read_header(image.as_slice()).unwrap().unwrap().platform, Some(7));
+        assert!(read_header(&image[..12]).unwrap().is_none());
     }
 
     #[test]

@@ -88,32 +88,6 @@ fn launcher_removes_workdirs() -> bool {
     })
 }
 
-/// Removes a folder of this user's that has folders without permissions in it (overlayfs's work dir, made in the
-/// user's own namespace): each opened up (u+rwx) on the way down, then removed. Links are not followed; a folder of
-/// another user's in there fails it.
-fn remove_own_tree(p: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    fn open_up(p: &Path, uid: u32) -> std::io::Result<()> {
-        let m = p.symlink_metadata()?;
-        if !m.is_dir() {
-            return Ok(());
-        }
-        if m.uid() != uid {
-            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
-        }
-        if m.mode() & 0o700 != 0o700 {
-            std::fs::set_permissions(p, std::fs::Permissions::from_mode((m.mode() | 0o700) & 0o7777))?;
-        }
-        for e in std::fs::read_dir(p)? {
-            open_up(&e?.path(), uid)?;
-        }
-        Ok(())
-    }
-    // SAFETY: getuid has no preconditions
-    open_up(p, unsafe { libc::getuid() })?;
-    std::fs::remove_dir_all(p)
-}
-
 /// Removes the work folder as root through the setuid launcher. DPREFIX names the prefix the folder belongs to
 /// (gone already, or not: the launcher does not look at it).
 fn launcher_remove_workdir(w: &Path) -> Result<()> {
@@ -139,7 +113,7 @@ fn remove_workdir(w: &Path, privileged: bool) -> Result<()> {
     }
     anyhow::ensure!(safe_workdir(w), "refusing to remove {} as root: not a prefix work folder in {}", w.display(), scratch().display());
     // all of it the user's (an overlay of the user's own namespace): no root needed
-    if remove_own_tree(w).is_ok() || w.symlink_metadata().is_err() {
+    if instance::remove_own_tree(w).is_ok() || w.symlink_metadata().is_err() {
         return Ok(());
     }
     if launcher_removes_workdirs() {
@@ -326,21 +300,6 @@ mod tests {
         assert!(!safe_workdir(&sc.join("jc-24B8117.workdir")));
         // a missing folder is not one either (nothing to run pkexec for)
         assert!(!safe_workdir(&sc.join("a64prefix-does-not-exist-zz.workdir")));
-    }
-
-    #[test]
-    fn own_tree_without_permissions_goes() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = std::env::temp_dir().join(format!("x86sim-workdir-{}", std::process::id()));
-        // overlayfs's: <workdir>/private/work/work, mode 000, with a folder in it
-        let w = d.join("private/work/work");
-        std::fs::create_dir_all(w.join("x/y")).unwrap();
-        std::os::unix::fs::symlink("/", w.join("x/root")).unwrap();
-        std::fs::set_permissions(w.join("x"), std::fs::Permissions::from_mode(0o000)).unwrap();
-        std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o000)).unwrap();
-        assert!(std::fs::remove_dir_all(&d).is_err());
-        remove_own_tree(&d).unwrap();
-        assert!(d.symlink_metadata().is_err());
     }
 
     #[test]

@@ -296,7 +296,7 @@ pub fn shadow() -> Result<(PathBuf, PathBuf)> {
     let real = swift.canonicalize()?.parent().and_then(Path::parent).context("swift's toolchain")?.to_path_buf();
     let bundle = crate::dev::sdk_bundle();
     let rd = bundle.join("Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift");
-    let sdk = bundle.join("Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk");
+    let sdk = crate::dev::sdk_path(&bundle, "iPhoneOS");
     anyhow::ensure!(rd.is_dir(), "no SDK resource dir at {}", rd.display());
     anyhow::ensure!(sdk.is_dir(), "no iPhoneOS SDK at {}", sdk.display());
     anyhow::ensure!(real.join("bin/lldb").is_file(), "no lldb in {}/bin", real.display());

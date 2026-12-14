@@ -131,7 +131,7 @@ fn find_tool(names: &[&str]) -> Option<PathBuf> {
 }
 
 fn macos_sdk() -> Option<PathBuf> {
-    let sdks_dir = sdk_bundle().join("Developer/Platforms/MacOSX.platform/Developer/SDKs");
+    let sdks_dir = crate::dev::sdks_dir(&sdk_bundle(), "MacOSX");
     let direct = sdks_dir.join("MacOSX.sdk");
     if direct.is_dir() {
         return Some(direct);
@@ -431,7 +431,7 @@ fn resolve_sdk_name(name: &str) -> Option<PathBuf> {
     } else {
         return None;
     };
-    let sdks_dir = shims::bundle().join(format!("Developer/Platforms/{plat}.platform/Developer/SDKs"));
+    let sdks_dir = crate::dev::sdks_dir(&crate::dev::darwin_bundle(), plat);
     let direct = sdks_dir.join(format!("{plat}.sdk"));
     if direct.is_dir() {
         return Some(direct);

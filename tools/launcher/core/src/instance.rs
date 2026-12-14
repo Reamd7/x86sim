@@ -4,6 +4,7 @@
 //! run-a64<sfx> and its own ring. A running instance is found by facts, never by patterns: its launchd_sim's
 //! command line names the device dir; its tree, darlingserver ancestor and mtlvk make up the instance's processes.
 use crate::aot::{repo_root, scratch};
+use crate::boot::proc::ProcId;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -188,6 +189,41 @@ pub fn own_prefix(id: &str) -> PathBuf {
     scratch().join(format!("a64prefix{sep}{sfx}"))
 }
 
+/// Removes a folder of this user's, also one holding folders the user may not write: a Darling prefix's var/mobile,
+/// which the boot leaves read-only (#264), or overlayfs's mode-000 work folders of the userns mode (#296). What a plain
+/// removal leaves is opened up (u+rwx) on the way down, then removed. Links are not followed (a link's target is never
+/// opened up); a folder of another user's in there fails it.
+pub(crate) fn remove_own_tree(p: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    fn open_up(p: &Path, uid: u32) -> std::io::Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        if !p.symlink_metadata()?.is_dir() {
+            return Ok(());
+        }
+        // Pinned (O_PATH, not through a link) before the check: a folder swapped for a link meanwhile never has the
+        // link's target opened up. The mode is changed through the pinned descriptor's /proc link.
+        let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_DIRECTORY).open(p)?;
+        let m = f.metadata()?;
+        if m.uid() != uid {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        }
+        if m.mode() & 0o700 != 0o700 {
+            use std::os::fd::AsRawFd;
+            std::fs::set_permissions(format!("/proc/self/fd/{}", f.as_raw_fd()), std::fs::Permissions::from_mode((m.mode() | 0o700) & 0o7777))?;
+        }
+        for e in std::fs::read_dir(p)? {
+            open_up(&e?.path(), uid)?;
+        }
+        Ok(())
+    }
+    if std::fs::remove_dir_all(p).is_ok() || p.symlink_metadata().is_err() {
+        return Ok(());
+    }
+    // SAFETY: getuid has no preconditions
+    open_up(p, unsafe { libc::getuid() })?;
+    std::fs::remove_dir_all(p)
+}
+
 /// Has the Darling prefix of the phone in folder `id` set up anew at its next boot: its own prefix (never the default
 /// phone's, nor one a container runs in) is moved aside and removed; Darling makes a missing prefix at the next start
 /// (darling.c setupPrefix) and reuses the overlay's work folder beside it. A prefix whose first setup was cut short
@@ -205,7 +241,7 @@ pub fn reset_prefix(id: &str) -> Result<Option<PathBuf>> {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let aside = p.with_file_name(format!(".{name}.stale-{}-{nanos}", std::process::id()));
     std::fs::rename(&p, &aside).with_context(|| format!("moving {} aside", p.display()))?;
-    Ok(std::fs::remove_dir_all(&aside).err().map(|_| aside))
+    Ok(remove_own_tree(&aside).err().map(|_| aside))
 }
 
 /// Something of the phone in folder `dir` runs: a boot of it, its launchd_sim, or its own prefix's darlingserver
@@ -276,7 +312,7 @@ pub fn wait_launched(inst: &Instance, pid: u32, secs: u64) -> Result<()> {
         if crate::devlife::running(&inst.dir) {
             return Ok(());
         }
-        if crate::pool::proc_start(pid).is_none() {
+        if ProcId::of(pid).is_none() {
             std::thread::sleep(std::time::Duration::from_millis(300));
             if crate::devlife::running(&inst.dir) {
                 return Ok(());
@@ -295,12 +331,22 @@ pub fn wait_launched(inst: &Instance, pid: u32, secs: u64) -> Result<()> {
     }
 }
 
+/// The name a device folder's `name` file gives (`x86sim device create` / rename), None without one
+pub fn name_file(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join("name")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// A device's name: its `name` file, else one made from its folder's suffix ([`default_name`])
+fn device_name(dir: &Path, sfx: &str) -> String {
+    name_file(dir).unwrap_or_else(|| default_name(sfx))
+}
+
 pub fn load(dir: &Path) -> Instance {
     let id = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let sfx = id.strip_prefix("device-a64").unwrap_or("");
     let is_default = sfx.is_empty();
     let env = env_of(dir);
-    let name = std::fs::read_to_string(dir.join("name")).map(|s| s.trim().to_string()).ok().filter(|s| !s.is_empty()).unwrap_or_else(|| default_name(sfx));
+    let name = device_name(dir, sfx);
     let model_id = env.get("SIMULATOR_MODEL_IDENTIFIER").cloned().unwrap_or_default();
     // <device>/model names the device type (x86sim device create): models sharing an identifier (Apple TV 4K and its
     // "at 1080p" variant) are told apart by it
@@ -386,20 +432,56 @@ pub fn list() -> Vec<Instance> {
     v
 }
 
+/// The device folder `id` (device-a64-qa) in `var`, if it is one (has sim.env); never a lookup by name
+fn id_dir(var: &Path, id: &str) -> Option<PathBuf> {
+    if !id.starts_with("device-a64") || id.contains('/') {
+        return None;
+    }
+    let dir = var.join(id);
+    dir.join("sim.env").exists().then_some(dir)
+}
+
+/// Even a CLI command such as `limits` first checks whether its name opens a
+/// phone. Read just the names at this point. Only an ambiguous match needs
+/// the full list's ordering (default first, then name and device label).
+fn matching_dirs(var: &Path, k: &str) -> Vec<PathBuf> {
+    if let Some(dir) = id_dir(var, k) {
+        return vec![dir];
+    }
+    let mut names = Vec::new();
+    let mut suffixes = Vec::new();
+    for dir in crate::sim::device_dirs(var) {
+        let id = dir.file_name().unwrap().to_string_lossy();
+        let sfx = id.strip_prefix("device-a64").unwrap_or_default();
+        if device_name(&dir, sfx).eq_ignore_ascii_case(k) {
+            names.push(dir);
+        } else if sfx.strip_prefix('-').is_some_and(|s| s.eq_ignore_ascii_case(k)) {
+            suffixes.push(dir);
+        }
+    }
+    if names.is_empty() { suffixes } else { names }
+}
+
 /// A phone by folder (device-a64-qa), name ("QA", any case) or path.
 pub fn find(key: &str) -> Option<Instance> {
     let k = key.trim();
-    let all = list();
     let p = Path::new(k);
     if p.is_absolute() || k.contains('/') {
         let want = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        return all.into_iter().find(|i| std::fs::canonicalize(&i.dir).unwrap_or_else(|_| i.dir.clone()) == want);
+        return list().into_iter().find(|i| std::fs::canonicalize(&i.dir).unwrap_or_else(|_| i.dir.clone()) == want);
     }
-    all.iter()
-        .find(|i| i.id == k)
-        .or_else(|| all.iter().find(|i| i.name.eq_ignore_ascii_case(k)))
-        .or_else(|| all.iter().find(|i| i.id.strip_prefix("device-a64-").is_some_and(|s| s.eq_ignore_ascii_case(k))))
-        .cloned()
+    let var = repo_root().join("var");
+    match matching_dirs(&var, k).as_slice() {
+        [] => None,
+        [dir] => Some(load(dir)),
+        dirs => list().into_iter().find(|i| dirs.contains(&i.dir)),
+    }
+}
+
+/// A member recorded by folder id. A different device with that name is
+/// never a substitute for a missing member.
+pub(crate) fn by_id(id: &str) -> Option<Instance> {
+    id_dir(&repo_root().join("var"), id).map(|dir| load(&dir))
 }
 
 /// A device named on a command line (simctl's <device>): its folder or path, name (any case), the name's suffix
@@ -513,19 +595,38 @@ pub fn summaries_unprobed(sample_ms: u64) -> Vec<Summary> {
 }
 
 fn summaries_with(sample_ms: u64, probe: bool, keep: &dyn Fn(&Instance) -> bool) -> Vec<Summary> {
+    summaries_for(list().into_iter().filter(|i| keep(i)).collect(), sample_ms, probe, Poll::Full)
+}
+
+/// For a lease decision only state and health matter. Keep the full memory
+/// readings for anything displayed or used to size a pool.
+pub(crate) fn readiness(insts: Vec<Instance>, probe: bool) -> Vec<Summary> {
+    summaries_for(insts, 0, probe, Poll::Readiness)
+}
+
+pub(crate) fn report(insts: Vec<Instance>, snapshot: &Snapshot) -> Vec<Summary> {
+    summaries_for(insts, 0, true, Poll::Report(snapshot))
+}
+
+fn summaries_for(insts: Vec<Instance>, sample_ms: u64, probe: bool, poll: Poll<'_>) -> Vec<Summary> {
+    if insts.is_empty() {
+        return vec![];
+    }
     // one Monitor for the process: a fresh one forgot which phones had reached home, so a phone with a dark app open
     // (every watchOS app) was reported "starting" again by the MCP server's phones_list
     static MON: std::sync::Mutex<Option<Monitor>> = std::sync::Mutex::new(None);
-    let insts: Vec<Instance> = list().into_iter().filter(|i| keep(i)).collect();
     let mut guard = MON.lock().unwrap_or_else(|e| e.into_inner());
     let m = guard.get_or_insert_with(Monitor::default);
     // the shared snapshot only for what shows (a page's poll); a pool's action or decision scans afresh
     m.share = is_showing();
-    let mut st = m.poll(&insts);
+    let mut st = m.poll_inner(&insts, poll);
     if sample_ms > 0 {
         std::thread::sleep(std::time::Duration::from_millis(sample_ms));
         st = m.poll(&insts);
     }
+    // No shared monitor state is used by the probes. A slow phone in one
+    // pool must not keep another pool from starting its check.
+    drop(guard);
     // SpringBoard liveness of the phones at their home screen, in parallel (a stuck one costs one probe timeout)
     // and their input (health.rs), probed beside it
     type Probe = (crate::liveness::Liveness, crate::health::InputState);
@@ -538,10 +639,10 @@ fn summaries_with(sample_ms: u64, probe: bool, keep: &dyn Fn(&Instance) -> bool)
             .zip(&paused)
             .map(|((i, s), &frozen)| {
                 let boot = s.boot_time.filter(|_| probe && s.phase == Phase::Running && s.home && !frozen);
-                sc.spawn(move || boot.map(|b| (crate::liveness::check(i, b), crate::health::input(i))))
+                boot.map(|b| sc.spawn(move || (crate::liveness::check(i, b), crate::health::input(i))))
             })
             .collect();
-        hs.into_iter().map(|h| h.join().ok().flatten()).collect()
+        hs.into_iter().map(|h| h?.join().ok()).collect()
     });
     insts
         .iter()
@@ -760,7 +861,20 @@ pub fn share_scans(d: std::time::Duration) {
     SCAN_SHARE_MS.store(d.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
 }
 
-type Snapshot = (std::time::Instant, std::sync::Arc<HashMap<u32, ProcRow>>);
+pub(crate) type Snapshot = (std::time::Instant, std::sync::Arc<HashMap<u32, ProcRow>>);
+
+enum Poll<'a> {
+    Full,
+    Readiness,
+    Boot,
+    Report(&'a Snapshot),
+}
+
+/// One pool status response reports its members, stale boots and host limits
+/// from the same process walk. A subsequent call or admission scans afresh.
+pub(crate) fn report_snapshot() -> Snapshot {
+    snapshot(is_showing())
+}
 
 /// A /proc scan, the last one when sharing is on and it is younger than SCAN_SHARE_MS, and when it was taken
 fn snapshot(share: bool) -> Snapshot {
@@ -802,11 +916,15 @@ pub(crate) fn proc_table() -> std::sync::Arc<HashMap<u32, ProcRow>> {
 }
 
 fn scan() -> HashMap<u32, ProcRow> {
+    let pids = std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok());
+    scan_pids(pids)
+}
+
+fn scan_pids(pids: impl Iterator<Item = u32>) -> HashMap<u32, ProcRow> {
     let mut m = HashMap::new();
-    for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else { continue };
+    for pid in pids {
         let stat = read(&format!("/proc/{pid}/stat"));
-        let Some(rest) = stat.rsplit(')').next() else { continue };
+        let Some((_, rest)) = stat.rsplit_once(')') else { continue };
         let f: Vec<&str> = rest.split_whitespace().collect();
         let ppid = f.get(1).and_then(|x| x.parse().ok()).unwrap_or(0);
         let pgid = f.get(2).and_then(|x| x.parse().ok()).unwrap_or(0);
@@ -817,6 +935,45 @@ fn scan() -> HashMap<u32, ProcRow> {
         m.insert(pid, ProcRow { comm, ppid, pgid, cmd, ticks, start_ticks });
     }
     m
+}
+
+/// A scope is just a hint. A readiness check can use it only when it
+/// contains this device's launchd, its backboardd and the darlingserver it
+/// runs under (whose command line gives the boot's prefix, which stop uses).
+/// A stale scope, a partial join (container::join_scope) or an absent process
+/// must never make a healthy phone look stopped or hung, nor name another
+/// prefix. Memory and GPU reporting still use the host snapshot.
+fn scope_matches(rows: &HashMap<u32, ProcRow>, dirs: &[String]) -> bool {
+    let Some((&pid, _)) = rows.iter().find(|(_, r)| {
+        r.comm == "launchd_sim" && dirs.iter().any(|d| r.cmd.contains(&crate::devlife::launchd_marker(d)))
+    }) else { return false };
+    // the chain Monitor::poll walks up from launchd_sim, whole in the scope
+    let mut p = rows[&pid].ppid;
+    let mut dserver = false;
+    // (bounded: a table read while pids are reused may hold a loop)
+    for _ in 0..64 {
+        let Some(r) = rows.get(&p) else { break };
+        if r.comm == "darlingserver" {
+            dserver = true;
+            break;
+        }
+        p = r.ppid;
+    }
+    dserver && rows.values().any(|r| r.comm == "backboardd" && r.ppid == pid)
+}
+
+fn readiness_snapshot(insts: &[Instance]) -> Option<Snapshot> {
+    let now = std::time::Instant::now();
+    let mut rows = HashMap::new();
+    for inst in insts {
+        let unit = crate::oom::unit(&inst.state_dir)?;
+        let local = scan_pids(crate::oom::cgroup_pids(&crate::oom::cgroup_dir(&unit))?.into_iter());
+        if !scope_matches(&local, &inst.dir_forms()) {
+            return None;
+        }
+        rows.extend(local);
+    }
+    Some((now, std::sync::Arc::new(rows)))
 }
 
 fn btime() -> f64 {
@@ -924,7 +1081,7 @@ pub struct Monitor {
 impl Monitor {
     /// (CPU %, PSS MB) of `pid`: CPU since the last poll that saw it, PSS cached for PSS_EVERY (here, and for every
     /// process of this user in `shared`)
-    fn sample(&mut self, pid: u32, r: &ProcRow, now: std::time::Instant, hz: f64, bt: f64, shared: &mut SharedPss, every: f64) -> (f64, f64) {
+    fn sample(&mut self, pid: u32, r: &ProcRow, now: std::time::Instant, hz: f64, bt: f64, shared: Option<&mut SharedPss>, every: f64) -> (f64, f64) {
         let ticks = r.ticks;
         let cpu = match self.last.get(&pid) {
             // the same snapshot as the last poll (a shared one): its reading stands
@@ -933,6 +1090,7 @@ impl Monitor {
             _ => 0.0,
         };
         self.last.insert(pid, (ticks, now, cpu));
+        let Some(shared) = shared else { return (cpu, 0.0) };
         let t = unix_now();
         let young = t - (bt + r.start_ticks as f64 / hz) < PSS_MAX.as_secs_f64();
         let every = if young { PSS_EVERY.as_secs_f64() } else { every };
@@ -981,9 +1139,31 @@ impl Monitor {
     }
 
     pub fn poll(&mut self, insts: &[Instance]) -> Vec<Status> {
-        let (now, procs) = snapshot(self.share);
+        self.poll_inner(insts, Poll::Full)
+    }
+
+    /// Start, stop and restart use the current phase, state directory and
+    /// prefix. No action on one device needs to sample every guest's memory.
+    pub(crate) fn lifecycle(insts: &[Instance]) -> Vec<Status> {
+        Monitor::default().poll_inner(insts, Poll::Readiness)
+    }
+
+    /// A boot watchdog needs the complete process list, names and CPU
+    /// deltas, including processes outside the scope. It never needs PSS.
+    pub(crate) fn poll_boot(&mut self, inst: &Instance) -> Option<Status> {
+        self.poll_inner(std::slice::from_ref(inst), Poll::Boot).into_iter().next()
+    }
+
+    fn poll_inner(&mut self, insts: &[Instance], poll: Poll<'_>) -> Vec<Status> {
+        let measure = matches!(poll, Poll::Full | Poll::Report(_));
+        let (now, procs) = match poll {
+            Poll::Full => snapshot(self.share),
+            Poll::Boot => snapshot(false),
+            Poll::Readiness => readiness_snapshot(insts).unwrap_or_else(|| snapshot(false)),
+            Poll::Report(s) => s.clone(),
+        };
         let procs = &*procs;
-        let mut shared = SharedPss::load();
+        let mut shared = measure.then(SharedPss::load);
         let every = self.pss_every();
         let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
         let bt = btime();
@@ -996,7 +1176,7 @@ impl Monitor {
         let mut gpu_seen: HashMap<u32, (f64, f64)> = HashMap::new();
         for inst in insts {
             let forms = inst.dir_forms();
-            let markers: Vec<String> = forms.iter().map(|d| format!("/Volumes/SystemRoot{d}/data/var/run/launchd_bootstrap.plist")).collect();
+            let markers: Vec<String> = forms.iter().map(crate::devlife::launchd_marker).collect();
             let launchd = procs.iter().find(|(_, r)| r.comm == "launchd_sim" && markers.iter().any(|m| r.cmd.contains(m))).map(|(p, _)| *p);
             let mut pids = vec![];
             let mut prefix = inst.prefix.clone();
@@ -1033,7 +1213,7 @@ impl Monitor {
             // the GPU helper this boot renders through: the socket its darlingserver was given (its own state dir's, or a
             // shared one from another phone's), not its own state dir's mtlvk.pid, which names no helper while sharing
             // and a stale one after the phone that started it stopped
-            let gpu_pid = dserver.and_then(|d| {
+            let gpu_pid = dserver.filter(|_| measure).and_then(|d| {
                 let r = procs.get(&d)?;
                 // "-": its environment has none
                 let sock = self.fixed(d, r, || {
@@ -1066,7 +1246,11 @@ impl Monitor {
                     continue;
                 }
                 let Some(r) = procs.get(p) else { continue };
-                let (c, m) = self.sample(*p, r, now, hz, bt, &mut shared, every);
+                if matches!(poll, Poll::Readiness) {
+                    plist.push(Proc { pid: *p, comm: r.comm.clone(), ..Default::default() });
+                    continue;
+                }
+                let (c, m) = self.sample(*p, r, now, hz, bt, shared.as_mut(), every);
                 cpu += c;
                 pss += m;
                 // the kernel keeps 15 characters of a name ("TVSystemUIServi"): the full one from the command line
@@ -1090,7 +1274,8 @@ impl Monitor {
             // a helper shared by several phones is sampled once a poll
             let gpu = gpu_pid.and_then(|(g, sock)| {
                 let r = procs.get(&g)?;
-                let (c, m) = *gpu_seen.entry(g).or_insert_with(|| self.sample(g, r, now, hz, bt, &mut shared, every));
+                let readings = shared.as_mut()?;
+                let (c, m) = *gpu_seen.entry(g).or_insert_with(|| self.sample(g, r, now, hz, bt, Some(readings), every));
                 seen_pids.insert(g);
                 Some(GpuHelper { pid: g, pss_mb: m, cpu_pct: c, users: 0, device: crate::gpu::helper_of_socket(&sock), buffers: crate::gpu::buffers_of_socket(&sock) })
             });
@@ -1167,10 +1352,14 @@ impl Monitor {
                 g.users = users[&g.pid];
             }
         }
-        self.last.retain(|p, _| seen_pids.contains(p));
-        self.pss.retain(|p, _| seen_pids.contains(p));
+        if !matches!(poll, Poll::Readiness) {
+            self.last.retain(|p, _| seen_pids.contains(p));
+        }
+        if let Some(readings) = shared {
+            self.pss.retain(|p, _| seen_pids.contains(p));
+            readings.save(unix_now(), self.pss_every());
+        }
         self.fixed.retain(|(p, st), _| procs.get(p).is_some_and(|r| r.start_ticks == *st));
-        shared.save(unix_now(), self.pss_every());
         out
     }
 }
@@ -1230,7 +1419,7 @@ pub fn start_as(inst: &Instance, others: &[Status], wait_s: u64, who: &crate::qu
         anyhow::bail!("{} is unavailable: {why}", inst.name);
     }
     let partner = crate::pairs::together_partner(inst).filter(|p| {
-        let st = Monitor::default().poll(std::slice::from_ref(p));
+        let st = Monitor::lifecycle(std::slice::from_ref(p));
         st.first().is_none_or(|s| s.phase == Phase::Off) && p.runtime_present && p.unavailable.is_none() && crate::sim::is_device(&p.dir)
     });
     // the host limits: refused here with the reason (each boot checks again and takes its claim over). A pair that
@@ -1306,7 +1495,7 @@ pub fn stop(inst: &Instance, st: Option<&Status>) -> Result<()> {
     let _ = crate::queue::stopped(&inst.dir);
     let partner = crate::pairs::together_partner(inst).and_then(|p| {
         let _ = crate::queue::stopped(&p.dir);
-        let s = Monitor::default().poll(std::slice::from_ref(&p)).into_iter().next();
+        let s = Monitor::lifecycle(std::slice::from_ref(&p)).into_iter().next();
         s.filter(|s| s.phase != Phase::Off).map(|s| (p, s))
     });
     let other = partner.map(|(p, s)| {
@@ -1435,7 +1624,8 @@ pub fn delete_plan(inst: &Instance) -> Vec<PathBuf> {
         return v;
     }
     if inst.prefix == own_prefix(&inst.id) && inst.prefix.exists() {
-        v.push(inst.prefix.clone());
+        // Keep the device discoverable for a retry if removing its prefix fails.
+        v.insert(0, inst.prefix.clone());
     }
     let own_state = repo_root().join("var").join(format!("run-a64{sfx}"));
     if inst.state_dir == own_state && inst.state_dir.exists() {
@@ -1475,7 +1665,13 @@ pub fn delete(inst: &Instance, st: Option<&Status>) -> Result<()> {
     }
     // (a folder that is gone already: a phone that ran on after its folder went, `orphan`)
     for p in plan.iter().filter(|p| p.symlink_metadata().is_ok()) {
-        let r = if p.symlink_metadata().is_ok_and(|m| m.is_dir()) { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
+        let r = if !p.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            std::fs::remove_file(p)
+        } else if p == &inst.prefix && *p == own_prefix(&inst.id) {
+            remove_own_tree(p)
+        } else {
+            std::fs::remove_dir_all(p)
+        };
         r.with_context(|| format!("removing {}", p.display()))?;
     }
     // its watch / iPhone pairs go with it (as Xcode drops a deleted simulator's pairs)
@@ -1499,6 +1695,36 @@ pub fn needs_restart(inst: &Instance, st: Option<&Status>) -> bool {
 mod orphan_tests {
     use super::*;
 
+    #[test]
+    fn watching_a_boot_samples_cpu_without_memory() {
+        let mut mon = Monitor::default();
+        let t = std::time::Instant::now();
+        let mut r = ProcRow { comm: "lsd".into(), ppid: 1, cmd: String::new(), pgid: 0, ticks: 500, start_ticks: 0 };
+        assert_eq!(mon.sample(42, &r, t, 100.0, 0.0, None, 0.0), (0.0, 0.0));
+        r.ticks += 50;
+        assert_eq!(mon.sample(42, &r, t + std::time::Duration::from_secs(2), 100.0, 0.0, None, 0.0), (25.0, 0.0));
+        assert!(mon.pss.is_empty());
+    }
+
+    #[test]
+    fn readiness_requires_both_the_right_device_and_its_input_process() {
+        let row = |comm: &str, ppid, cmd: &str| ProcRow { comm: comm.into(), ppid, cmd: cmd.into(), pgid: 0, ticks: 0, start_ticks: 0 };
+        let dirs = ["/var/device-a64-qa".to_string(), "/real/var/device-a64-qa".to_string()];
+        let mut rows = HashMap::from([(123, row("launchd_sim", 10, "/Volumes/SystemRoot/real/var/device-a64-qa/data/var/run/launchd_bootstrap.plist"))]);
+        assert!(!scope_matches(&rows, &dirs));
+        rows.insert(124, row("backboardd", 456, ""));
+        assert!(!scope_matches(&rows, &dirs));
+        rows.insert(124, row("backboardd", 123, ""));
+        // its darlingserver outside the scope (a partial join): the prefix would be a guess
+        assert!(!scope_matches(&rows, &dirs));
+        rows.insert(10, row("mldr", 9, ""));
+        assert!(!scope_matches(&rows, &dirs));
+        rows.insert(9, row("darlingserver", 1, ""));
+        assert!(scope_matches(&rows, &dirs));
+        assert!(!scope_matches(&rows, &["/real/var/device-a64-q".into()]));
+        assert!(!scope_matches(&rows, &["/real/var/device-a64-other".into()]));
+    }
+
     /// #293: a member folder left half made (only data/: no sim.env) is no device the list shows, but stop / device
     /// delete find it by its folder or name; once it is a device again it is not one
     #[test]
@@ -1520,6 +1746,60 @@ mod orphan_tests {
         assert_eq!(orphan(&id, false), None);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(orphan(&id, false), None);
+    }
+
+    #[test]
+    fn prefix_reset_removes_the_read_only_mobile_directory() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let id = format!("device-a64-test-readonly-{}", std::process::id());
+        let prefix = own_prefix(&id);
+        std::fs::create_dir_all(prefix.parent().unwrap()).unwrap();
+        std::fs::create_dir(&prefix).unwrap();
+        let mobile = prefix.join("var/mobile");
+        std::fs::create_dir_all(mobile.join("Library")).unwrap();
+        symlink("/nonexistent", mobile.join("Media")).unwrap();
+        std::fs::set_permissions(&mobile, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert_eq!(reset_prefix(&id).unwrap(), None);
+        assert!(!prefix.exists());
+    }
+
+    #[test]
+    fn prefix_cleanup_does_not_change_link_targets() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let root = std::env::temp_dir().join(format!("x86sim-prefix-links-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let real = root.join("real");
+        let mobile = real.join("var/mobile");
+        std::fs::create_dir_all(&mobile).unwrap();
+        std::fs::write(mobile.join("keep"), b"test").unwrap();
+        std::fs::set_permissions(&mobile, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let prefix = root.join("prefix");
+        for part in ["", "var", "var/mobile"] {
+            let link = if part.is_empty() { prefix.clone() } else { prefix.join(part) };
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            symlink(real.join(part), link).unwrap();
+            remove_own_tree(&prefix).unwrap();
+            assert!(!prefix.exists());
+            assert_eq!(std::fs::metadata(&mobile).unwrap().permissions().mode() & 0o777, 0o555);
+            assert_eq!(std::fs::read(mobile.join("keep")).unwrap(), b"test");
+        }
+        std::fs::set_permissions(mobile, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// #296: overlayfs's work folder of the userns mode (<workdir>/private/work/work, mode 000, with a folder in it)
+    #[test]
+    fn own_tree_without_permissions_goes() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("x86sim-workdir-{}", std::process::id()));
+        let w = d.join("private/work/work");
+        std::fs::create_dir_all(w.join("x/y")).unwrap();
+        std::os::unix::fs::symlink("/", w.join("x/root")).unwrap();
+        std::fs::set_permissions(w.join("x"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(std::fs::remove_dir_all(&d).is_err());
+        remove_own_tree(&d).unwrap();
+        assert!(d.symlink_metadata().is_err());
     }
 
     #[test]
@@ -1586,6 +1866,37 @@ mod shared_pss_tests {
         assert_eq!(SharedPss::every_of(&text), 12.0);
         assert_eq!(SharedPss::every_of("# every 900\n"), PSS_MAX.as_secs_f64());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn lookup_prefers_folder_then_name_then_suffix() {
+        let var = std::env::temp_dir().join(format!("x86sim-lookup-{}", std::process::id()));
+        let make = |s: &str, name: &str| {
+            let dir = var.join(format!("device-a64-{s}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("sim.env"), "").unwrap();
+            std::fs::write(dir.join("name"), name).unwrap();
+            dir
+        };
+        let a = make("one", " QA\n");
+        let b = make("qa", "device-a64-one");
+        assert_eq!(matching_dirs(&var, "device-a64-one"), [a.clone()]);
+        assert_eq!(matching_dirs(&var, "qA"), [a]);
+        assert_eq!(matching_dirs(&var, "ONE"), [var.join("device-a64-one")]);
+        assert_eq!(matching_dirs(&var, "DEVICE-A64-ONE"), [b.clone()]);
+        make("other", "qa");
+        assert_eq!(matching_dirs(&var, "QA").len(), 2);
+        let unnamed = make("test-phone", "");
+        assert_eq!(matching_dirs(&var, "Test Phone"), [unnamed]);
+        std::fs::remove_file(b.join("sim.env")).unwrap();
+        assert!(matching_dirs(&var, "DEVICE-A64-ONE").is_empty());
+        assert!(matching_dirs(&var, "limits").is_empty());
+        // by_id's: the folder only, never a name
+        assert_eq!(id_dir(&var, "device-a64-one"), Some(var.join("device-a64-one")));
+        assert_eq!(id_dir(&var, "QA"), None);
+        assert_eq!(id_dir(&var, "device-a64-qa"), None);
+        assert_eq!(id_dir(&var, "device-a64-one/../device-a64-other"), None);
+        std::fs::remove_dir_all(var).unwrap();
     }
 
     /// #308: a page's poll may take the hub's shared /proc snapshot; outside one (an action) every scan is fresh

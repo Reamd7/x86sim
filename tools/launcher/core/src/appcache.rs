@@ -368,6 +368,15 @@ fn run_jobs(p: &Paths, base: &Config, jobs: &[(PathBuf, Queued)], workers: usize
     out
 }
 
+/// Maintenance can only build an app placed on this phone. A shared image
+/// can list many other phones' apps, especially after a pool reset. Avoid
+/// planning the whole runtime just to discover an empty list of local apps.
+fn has_local_app(placement: &Path, device: Option<&Path>) -> bool {
+    let Some(device) = device else { return false };
+    let data = device.join("data");
+    discover::read_placement(placement).iter().any(|pl| pl.key.starts_with("Containers/") && data.join(&pl.key).is_file())
+}
+
 /// Boot-time upkeep (the boot, once the phone is idle): skipped while another build / install holds the cache.
 pub fn maintain(p: &Paths, cfg: &Config) -> Result<String> {
     // jobs a drainer left (it was killed, the machine went down): a new one takes them
@@ -419,7 +428,7 @@ pub fn maintain(p: &Paths, cfg: &Config) -> Result<String> {
     }
     // this phone's app chunks that a failed install left out (or an app placed without an image): built now, into
     // the image of the current placement (its key does not change)
-    if cfg.device.is_some() && p.placement().exists() {
+    if has_local_app(&p.placement(), cfg.device.as_deref()) {
         let plan = aot::plan(p, cfg)?;
         let st = plan.status(p);
         let apps: Vec<String> = st.chunks.iter().filter(|c| c.kind == crate::discover::Kind::App && !matches!(c.state.as_str(), "up-to-date" | "failed")).map(|c| c.name.clone()).collect();
@@ -480,6 +489,16 @@ fn rm(path: &Path, c: &mut Collected) {
     }
 }
 
+/// `dir`'s files named `*.tmp.*` older than TMP_AGE: what a writer that died between create and rename left (a
+/// running writer's file is younger)
+fn rm_stale_tmp(dir: &Path, c: &mut Collected) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().contains(".tmp.") && e.metadata().is_ok_and(|m| m.is_file() && older(&m, TMP_AGE)) {
+            rm(&e.path(), c);
+        }
+    }
+}
+
 fn dir_size(p: &Path) -> u64 {
     let mut n = 0;
     if let Ok(rd) = std::fs::read_dir(p) {
@@ -525,6 +544,8 @@ pub fn collect_with(p: &Paths, cfg: &Config, thorough: bool, now: &HashSet<Strin
     for d in ["stage", "work", "evicted"] {
         rm(&p.aot.join(d), &mut c);
     }
+    // and the temporary file of a hot.bin writer that died before its rename (hot::cache_ranks, ~150 MB)
+    rm_stale_tmp(&p.aot, &mut c);
     // manifest: apps no longer placed (uninstalled, replaced, evicted from the table): their records and chunk files
     let mut man = p.load_manifest();
     let before = man.chunks.len();
@@ -725,6 +746,46 @@ fn stale_dirs(p: &Paths, c: &mut Collected) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upkeep_only_plans_apps_present_on_this_device() {
+        let dir = std::env::temp_dir().join(format!("x86sim-app-upkeep-{}", std::process::id()));
+        let table = dir.join("placement.txt");
+        let local = dir.join("phone");
+        let other = dir.join("other");
+        let rel = "Containers/Bundle/Application/ID/My App.app/My App";
+        let app = local.join("data").join(rel);
+        std::fs::create_dir_all(app.parent().unwrap()).unwrap();
+        std::fs::write(&app, "").unwrap();
+        assert!(!has_local_app(&table, Some(&local)));
+        std::fs::write(&table, "1000 800 10 1 System/Library/PrivateFrameworks/A\n").unwrap();
+        assert!(!has_local_app(&table, Some(&local)));
+        std::fs::write(&table, format!("2000 800 10 1 {rel}\n")).unwrap();
+        assert!(has_local_app(&table, Some(&local)));
+        assert!(!has_local_app(&table, Some(&other)));
+        assert!(!has_local_app(&table, None));
+        std::fs::remove_file(app).unwrap();
+        assert!(!has_local_app(&table, Some(&local)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn stale_temporary_files_go_and_live_ones_stay() {
+        let d = std::env::temp_dir().join(format!("x86sim-aot-tmp-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let old = SystemTime::now() - TMP_AGE - Duration::from_secs(60);
+        for n in ["hot.tmp.1.ab", "hot.bin", "hot.tmp.2.cd"] {
+            std::fs::write(d.join(n), "x").unwrap();
+        }
+        for n in ["hot.tmp.1.ab", "hot.bin"] {
+            std::fs::File::options().write(true).open(d.join(n)).unwrap().set_modified(old).unwrap();
+        }
+        let mut c = Collected::default();
+        rm_stale_tmp(&d, &mut c);
+        assert_eq!(c.files, 1);
+        assert!(!d.join("hot.tmp.1.ab").exists() && d.join("hot.bin").exists() && d.join("hot.tmp.2.cd").exists());
+        std::fs::remove_dir_all(d).unwrap();
+    }
 
     #[test]
     fn names_split_into_uuid_key_rest() {

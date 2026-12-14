@@ -835,7 +835,7 @@ mod tests {
         assert_eq!(camel("app"), "app");
         assert_eq!(lookup(PRODUCTS, &camel("static_framework")), Some("framework.static"));
         assert_eq!(lookup(PRODUCTS, "framework"), Some("framework"));
-        let fnm = |name: &str, pat: &str| fnmatch(pat).is_some_and(|r| r.is_match(name));
+        let fnm = crate::dev::glob::matches;
         assert!(fnm("A.xcassets", "[A-Z].xc*") && !fnm("a.xcassets", "[!a-z]*") && fnm("]x", "[]]x") && fnm("[x", "[x"));
         assert!(opaque("Res/A.xcassets") && !opaque("Res/Axcassets"));
         assert_eq!(relpath("/a/b/c", "/a/d"), "../b/c");

@@ -929,7 +929,7 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     }
     let boot_time = std::fs::metadata(&data)?.modified()?.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let (version, build) = system_version(&runtime, "ProductVersion").zip(system_version(&runtime, "ProductBuildVersion")).unwrap_or_else(|| ("27.0".into(), "24A434".into()));
-    let name = std::fs::read_to_string(dev.join("name")).map(|n| n.trim().to_string()).ok().filter(|n| !n.is_empty()).unwrap_or_else(|| "x86sim".into());
+    let name = crate::instance::name_file(&dev).unwrap_or_else(|| "x86sim".into());
     for (k, v) in [
         ("SIMULATOR_UDID", udid.clone()),
         ("SIMULATOR_DEVICE_NAME", name),

@@ -19,7 +19,9 @@ Its pages:
   (running, in no pool) and Offline (off, in no pool). A row has the device's state, model and OS, memory, CPU and GPU
   while it runs, Open, Start or Stop, and a ⋯ menu to restart, pause or resume, park or keep, open it in a window of
   its own, rename, clone, erase or remove it. Drop an .app, .ipa or .xcarchive on a running device's row to install
-  it. A device's page has its screen and buttons, its feature toggles, memory, CPU and processes, and its logs
+  it. **Running** keeps to the devices that are on; **Table** shows every device as one table instead of the groups
+  (state, model, memory, CPU, OS and uptime as the width allows; a pool's member keeps to Open there, its pool's
+  controls are in the list). Both are remembered in this browser. A device's page has its screen and buttons, its feature toggles, memory, CPU and processes, and its logs
   (copied or saved).
   Its Simulate section sets appearance, text size, Increase Contrast, fidelity and the hardware keyboard, and erases
   or clones the device. Location sets the simulated location (as `x86sim location`): a place (latitude, longitude, or a
@@ -137,7 +139,14 @@ same GPU share one GPU helper process (mtlvk). On an AMD GPU, give your user rea
 Every device has audio devices. `X86SIM_AUDIO=1` in `x86sim.env` (or the hub's environment) plays a device's
 output on PipeWire and records the host's microphone; without it nothing is played on the host and inputs read
 silence. The browser view plays a device's sound either way (below). How it works:
-[ARCHITECTURE.md](ARCHITECTURE.md#audio-simaudio).
+[ARCHITECTURE.md](ARCHITECTURE.md#audio-simaudio). With `X86SIM_AUDIO=1`, read at boot:
+
+- `X86SIM_AUDIO_VOLUME`: gain on the host, `0`..`1` (default `0.5`).
+- `X86SIM_AUDIO_MIC=0`: inputs read silence while output still plays (default: the host's default source).
+- `X86SIM_AUDIO_PLAYER=pw-cat|pacat`: the player program (default: `pw-cat` when it has `--raw`, else `pacat`).
+
+`X86SIM_AUDIO_LOG=1` (with or without `X86SIM_AUDIO`, at boot): the device's audio driver (libsimaudio) logs calls on its
+objects and unknown properties to each process's stderr.
 
 ### Apple TV screen size
 
@@ -195,6 +204,9 @@ x86sim pool status                            # who holds what, memory per devic
 x86sim pool prune                             # drop members that are no device any more (missing, broken)
 x86sim pool down --delete
 ```
+
+`X86SIM_POOL` names the pool when `--pool` is not given (default `pool`), for the `x86sim pool` commands and the MCP
+pool tools.
 
 - **Leases** end at their TTL (`--ttl`, default 30 min; `pool renew`) or when the holder process exits (`--pid`,
   `--hold-parent`; the MCP server holds with its own process, so a session that ends frees its devices). Any pool

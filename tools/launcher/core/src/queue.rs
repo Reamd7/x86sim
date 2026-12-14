@@ -13,6 +13,7 @@
 //! - Groups and priorities: X86SIM_GROUP names the processes that work together (default: each holder is its own),
 //!   X86SIM_PRIORITY or a call's own `priority` ranks them among themselves (background | normal | high). A priority
 //!   never moves one group ahead of another, so calling oneself important only matters to one's own team.
+use crate::boot::proc::ProcId;
 use crate::limits::{now, proc_start, state_dir, Lock};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -80,8 +81,13 @@ impl Who {
         PRIORITIES.iter().position(|p| *p == self.priority).unwrap_or(1)
     }
 
+    /// Its process (none without a pid, or without the start time to tell it from a reused pid)
+    fn proc(&self) -> Option<ProcId> {
+        ProcId::from_i64(self.pid?, self.start?)
+    }
+
     fn alive(&self) -> bool {
-        self.pid.is_none_or(|p| self.start.is_some() && proc_start(p) == self.start)
+        self.pid.is_none() || self.proc().is_some_and(ProcId::alive)
     }
 
     /// A background ask takes free room only: nothing is stopped for it
