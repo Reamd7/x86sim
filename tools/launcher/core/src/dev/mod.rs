@@ -127,6 +127,38 @@ pub fn sdk_bundle() -> PathBuf {
     swiftpm_dir().join("swift-sdks/darwin.artifactbundle")
 }
 
+/// A platform's dir in a Darwin SDK bundle: BUNDLE/Developer/Platforms/PLAT.platform (PLAT as Xcode names it:
+/// iPhoneSimulator, MacOSX)
+pub fn platform_dir(bundle: &Path, plat: &str) -> PathBuf {
+    bundle.join("Developer/Platforms").join(format!("{plat}.platform"))
+}
+
+/// The dir of a platform's SDKs in a Darwin SDK bundle (PLAT.sdk, PLAT<version>.sdk)
+pub fn sdks_dir(bundle: &Path, plat: &str) -> PathBuf {
+    platform_dir(bundle, plat).join("Developer/SDKs")
+}
+
+/// A platform's SDK in a Darwin SDK bundle: .../Developer/SDKs/PLAT.sdk
+pub fn sdk_path(bundle: &Path, plat: &str) -> PathBuf {
+    sdks_dir(bundle, plat).join(format!("{plat}.sdk"))
+}
+
+/// The Darwin SDK bundle a build and its tools use: the one it was handed ($SWEETPAD_DARWIN_SDK, $DARWIN_SDK_BUNDLE;
+/// the xcodebuild stand-in sets both for Swift Build), else the registered one (sdk_bundle())
+pub fn darwin_bundle() -> PathBuf {
+    ["SWEETPAD_DARWIN_SDK", "DARWIN_SDK_BUNDLE"].iter().find_map(|k| std::env::var_os(k).filter(|v| !v.is_empty())).map(PathBuf::from).unwrap_or_else(sdk_bundle)
+}
+
+/// darwin_bundle() when it is there; else why not, as a build says it
+pub fn darwin_bundle_dir() -> std::result::Result<PathBuf, String> {
+    let b = darwin_bundle();
+    if b.is_dir() {
+        Ok(b)
+    } else {
+        Err(format!("no Darwin SDK bundle at {} (x86sim dev setup sdk registers it in SwiftPM's swift-sdks)", b.display()))
+    }
+}
+
 /// The environment the toolchain runs with: x86Sim's own Swift (if installed) and ~/.local/bin (xtool, rcodesign,
 /// ipsw) first on PATH, XDG_CONFIG_HOME matching sdk_bundle()
 pub fn env() -> Vec<(String, String)> {
@@ -181,6 +213,18 @@ pub fn which(cmd: &str) -> Option<PathBuf> {
 pub(crate) fn output(prog: &Path, args: &[&str]) -> Option<String> {
     let o = command(prog).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).to_string())
+}
+
+/// Runs C, its output as it is: an error unless it succeeded
+pub(crate) fn sh(c: &mut Command) -> Result<()> {
+    let s = c.status().with_context(|| format!("running {:?}", c.get_program()))?;
+    anyhow::ensure!(s.success(), "{:?} failed ({s})", c.get_program());
+    Ok(())
+}
+
+/// Runs C, its output as it is: its exit code (1 when a signal ended it)
+pub(crate) fn exit_code(c: &mut Command) -> Result<i32> {
+    Ok(c.status().with_context(|| format!("running {}", c.get_program().to_string_lossy()))?.code().unwrap_or(1))
 }
 
 /// The installed Swift: (path, version) of the swift on env()'s PATH
@@ -835,6 +879,15 @@ pub fn mcp_call(name: &str, a: &serde_json::Value) -> Result<serde_json::Value> 
 mod tests {
     use super::Lines;
 
+    /// The SDK bundle's layout, as Xcode's Developer dir has it
+    #[test]
+    fn sdk_paths() {
+        let b = std::path::Path::new("/b");
+        assert_eq!(super::platform_dir(b, "iPhoneOS"), std::path::Path::new("/b/Developer/Platforms/iPhoneOS.platform"));
+        assert_eq!(super::sdks_dir(b, "MacOSX"), std::path::Path::new("/b/Developer/Platforms/MacOSX.platform/Developer/SDKs"));
+        assert_eq!(super::sdk_path(b, "XRSimulator"), std::path::Path::new("/b/Developer/Platforms/XRSimulator.platform/Developer/SDKs/XRSimulator.sdk"));
+    }
+
     fn split(out: &[u8]) -> Vec<String> {
         let mut v = vec![];
         let mut l = Lines::default();
@@ -865,5 +918,17 @@ mod tests {
         assert_eq!(v[101], "[Installing SDKs] 100%");
         assert_eq!(v.last().unwrap(), "[Cleaning up]");
         assert!(v.iter().all(|l| !l.contains('\r')));
+    }
+
+    /// A command that must succeed (sh) and one whose code is the answer (exit_code); a program that is not there is
+    /// an error naming it
+    #[test]
+    fn run_helpers() {
+        use std::process::Command;
+        assert!(super::sh(&mut Command::new("true")).is_ok());
+        assert!(super::sh(&mut Command::new("false")).unwrap_err().to_string().contains("\"false\" failed"));
+        assert_eq!(super::exit_code(Command::new("sh").args(["-c", "exit 3"])).unwrap(), 3);
+        let missing = super::exit_code(&mut Command::new("x86sim-no-such-program")).unwrap_err();
+        assert!(format!("{missing:#}").starts_with("running x86sim-no-such-program"), "{missing:#}");
     }
 }

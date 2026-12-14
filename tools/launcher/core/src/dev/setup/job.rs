@@ -29,10 +29,6 @@ pub struct Job {
     pub started: u64,
 }
 
-fn alive(pid: u32) -> bool {
-    pid > 0 && unsafe { libc::kill(pid as i32, 0) == 0 } && !std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.rsplit(')').next().is_some_and(|r| r.trim_start().starts_with('Z')))
-}
-
 /// The steps a job goes through (its "== " headings), for its progress
 fn job_steps(kind: &str) -> &'static [&'static str] {
     match kind {
@@ -75,7 +71,7 @@ pub fn job() -> Option<Job> {
         }
     }
     let last = text.lines().rev().map(|l| l.rsplit('\r').find(|s| !s.trim().is_empty()).unwrap_or("").trim().to_string()).find(|l| !l.is_empty()).unwrap_or_default();
-    let running = rc.is_none() && alive(pid);
+    let running = rc.is_none() && crate::boot::proc::Proc(pid).alive();
     let mut progress = if rc == Some(0) { 1.0 } else { seen as f32 / (steps.len() as f32 + 1.0) };
     // Download Xcode: the download's own percentage within its step ("download: 41.2% ...")
     if kind == "xcode" && rc.is_none() && seen == 2 {

@@ -16,44 +16,9 @@ pub type Ctx = [(&'static str, String)];
 static VAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$\(([^()]*(?:\([^()]*\)[^()]*)*)\)|\$\{([^{}]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)").unwrap());
 static COND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[(\w+)=([^\]]*)\]").unwrap());
 
-/// fnmatch: `*`, `?`, `[set]`, `[!set]` (ranges a-z), the rest literal
-pub fn fnmatch(name: &str, pat: &str) -> bool {
-    let (n, p): (Vec<char>, Vec<char>) = (name.chars().collect(), pat.chars().collect());
-    fn go(n: &[char], p: &[char]) -> bool {
-        match p.first() {
-            None => n.is_empty(),
-            Some('*') => (0..=n.len()).any(|i| go(&n[i..], &p[1..])),
-            Some('?') => !n.is_empty() && go(&n[1..], &p[1..]),
-            Some('[') => {
-                // the set runs to the next "]" (a "]" first in it is a member); none: a literal "["
-                let start = 1 + (p.get(1) == Some(&'!')) as usize;
-                let Some(end) = p.iter().skip(start + 1).position(|&c| c == ']').map(|e| e + start + 1) else {
-                    return n.first() == Some(&'[') && go(&n[1..], &p[1..]);
-                };
-                let Some(&c) = n.first() else { return false };
-                let set = &p[start..end];
-                let mut hit = false;
-                let mut i = 0;
-                while i < set.len() {
-                    if i + 2 < set.len() && set[i + 1] == '-' {
-                        hit |= (set[i]..=set[i + 2]).contains(&c);
-                        i += 3;
-                    } else {
-                        hit |= set[i] == c;
-                        i += 1;
-                    }
-                }
-                hit != (start == 2) && go(&n[1..], &p[end + 1..])
-            }
-            Some(&c) => n.first() == Some(&c) && go(&n[1..], &p[1..]),
-        }
-    }
-    go(&n, &p)
-}
-
 /// `[sdk=iphonesimulator*][arch=arm64]` against the build: every condition must match
 pub fn cond_match(cond: &str, ctx: &Ctx) -> bool {
-    COND.captures_iter(cond).all(|c| ctx.iter().find(|(k, _)| *k == &c[1]).is_some_and(|(_, have)| fnmatch(have, &c[2])))
+    COND.captures_iter(cond).all(|c| ctx.iter().find(|(k, _)| *k == &c[1]).is_some_and(|(_, have)| crate::dev::glob::matches(have, &c[2])))
 }
 
 /// A settings dictionary (the project's or a target's) as a level: conditional keys that match win over the plain one
@@ -250,8 +215,7 @@ mod tests {
         assert!(!cond_match("[sdk=iphoneos*]", &ctx));
         assert!(!cond_match("[variant=normal]", &ctx));
         assert!(cond_match("[arch=arm6?]", &ctx) && cond_match("[arch=*64]", &ctx) && !cond_match("[arch=x86*]", &ctx));
-        assert!(fnmatch("arm64", "arm6[0-9]") && !fnmatch("arm64", "arm6[!4]") && fnmatch("]", "[]]"));
-        assert!(fnmatch("a[b", "a[b") && fnmatch("x?z", "x?z") && fnmatch("", "*"));
+        assert!(cond_match("[config=D?bug]", &ctx) && !cond_match("[config=Release]", &ctx));
         let mut d = plist::Dictionary::new();
         d.insert("OTHER[sdk=iphonesimulator*]".into(), "sim".into());
         d.insert("OTHER".into(), "any".into());

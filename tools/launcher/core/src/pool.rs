@@ -36,6 +36,7 @@
 //!   watch is made and booted). A reset acts on both: apps uninstalls those installed on either during the lease,
 //!   restart boots both again, erase re-clones both (same folders, same UDIDs: the pair stays).
 use crate::aot::repo_root;
+use crate::boot::proc::ProcId;
 use crate::instance::{self, Instance};
 use crate::queue::{self, Hold, Who};
 use anyhow::{bail, Context, Result};
@@ -90,7 +91,7 @@ pub struct Member {
     pub lease: Option<Lease>,
     /// the reset worker's pid while resetting
     pub worker: Option<u32>,
-    /// its start time (proc_start): a pid reused by another process (another pool worker even) is not our worker
+    /// its start time (ProcId): a pid reused by another process (another pool worker even) is not our worker
     #[serde(default)]
     pub worker_start: Option<u64>,
     /// last event (reaped: holder gone, reset failed: ...)
@@ -139,7 +140,7 @@ fn check_name(pool: &str) -> Result<()> {
 
 /// How many pool devices the process `pid` holds now (every pool; an MCP session's process: share/mcphttp)
 pub fn leases_held_by(pid: u32) -> usize {
-    let start = proc_start(pid);
+    let start = ProcId::of(pid).map(|p| p.start);
     std::fs::read_dir(dir())
         .into_iter()
         .flatten()
@@ -150,36 +151,35 @@ pub fn leases_held_by(pid: u32) -> usize {
         .sum()
 }
 
-/// Start time of a process (clock ticks since boot), None if it is gone
-pub fn proc_start(pid: u32) -> Option<u64> {
-    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let f: Vec<&str> = s.rsplit(')').next()?.split_whitespace().collect();
-    // a zombie (exited, not yet waited for) is gone
-    if f.first() == Some(&"Z") || f.first() == Some(&"X") {
-        return None;
-    }
-    f.get(19)?.parse().ok()
+/// The member's reset worker (its pid, with the start time recorded)
+fn worker_proc(m: &Member) -> Option<ProcId> {
+    m.worker.zip(m.worker_start).map(|(pid, start)| ProcId { pid, start })
 }
 
-/// The member's reset worker still runs (its pid, with the start time recorded)
+/// The member's reset worker still runs
 fn worker_running(m: &Member) -> bool {
-    m.worker.and_then(proc_start).is_some_and(|s| m.worker_start == Some(s))
+    worker_proc(m).is_some_and(ProcId::alive)
 }
 
 fn holder_alive(l: &Lease) -> bool {
     match l.holder_pid {
         None => true,
-        Some(p) => proc_start(p).is_some_and(|s| l.holder_start.is_none_or(|h| h == s)),
+        Some(p) => ProcId::of(p).is_some_and(|id| l.holder_start.is_none_or(|h| h == id.start)),
     }
 }
 
-/// The pool's state under its lock: `f` reads and changes it; it is saved when `f` returns Ok.
+/// The pool's state under its lock: `f` reads and changes it; it is saved when `f` returns Ok and changed it.
 pub fn with_state<T>(pool: &str, f: impl FnOnce(&mut State) -> Result<T>) -> Result<T> {
     let lock = lock_pool(pool)?;
     let path = dir().join(format!("{pool}.json"));
-    let mut st: State = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| State { pool: pool.into(), ..Default::default() });
+    let saved = std::fs::read(&path).ok();
+    let mut st: State = saved.as_deref().and_then(|b| serde_json::from_slice(b).ok()).unwrap_or_else(|| State { pool: pool.into(), ..Default::default() });
     let r = f(&mut st)?;
-    crate::aot::write_json(&path, &st)?;
+    // A waiter checks repeatedly. Don't replace the state file just to
+    // publish the same bytes, but still reconcile the free holds below.
+    if saved.as_deref() != Some(serde_json::to_vec_pretty(&st)?.as_slice()) {
+        crate::aot::write_json(&path, &st)?;
+    }
     // a free member is the pool's own in the queue, parked: a boot that waits may have its room
     let free: Vec<String> = st.members.values().filter(|m| m.state == "free").map(|m| hold_key(&m.id)).collect();
     let _ = queue::with(|q| {
@@ -339,9 +339,10 @@ fn bring_up(id: &str, watch: Option<&str>) -> Result<()> {
     bring_up_as(id, watch, &Who::me("pool"), 0)
 }
 
-/// Live state of the pool's phones (state, home) by folder
+/// Measuring the cost of a new member needs the GPU helper's share across
+/// every running device. No SpringBoard or input probe is needed for this.
 fn live() -> BTreeMap<String, instance::Summary> {
-    instance::summaries(0).into_iter().map(|s| (s.id.clone(), s)).collect()
+    instance::summaries_unprobed(0).into_iter().map(|s| (s.id.clone(), s)).collect()
 }
 
 /// booted, at its home screen, and its SpringBoard answers (a hung phone is no use to a taker)
@@ -399,7 +400,7 @@ fn spawn_reset(st: &mut State, id: &str, mode: &str, why: &str) -> Result<()> {
     let mut child = cmd.spawn().context("starting the reset worker")?;
     m.state = "resetting".into();
     m.worker = Some(child.id());
-    m.worker_start = proc_start(child.id());
+    m.worker_start = ProcId::of(child.id()).map(|p| p.start);
     // a long-lived caller (the MCP server, the hub) waits for it, so it leaves no zombie
     std::thread::spawn(move || {
         let _ = child.wait();
@@ -446,17 +447,7 @@ fn reap(st: &mut State) {
                     end_lease(st, &id, &format!("lease of {} expired", l.holder), None);
                 }
             }
-            "resetting" if !worker_running(&m) => {
-                let mm = st.members.get_mut(&id).unwrap();
-                // a worker that ended (or was killed) mid re-clone, leaving no device: never free
-                let gone = std::iter::once(id.as_str()).chain(mm.watch.as_deref()).any(|d| !var_dir(d).join("sim.env").is_file());
-                mm.state = if gone { "broken" } else { "free" }.into();
-                if gone && !mm.note.contains("no device left") {
-                    mm.note += "; its reset ended with no device left (x86sim pool prune drops it, pool up N makes it again)";
-                }
-                mm.worker = None;
-                mm.worker_start = None;
-            }
+            "resetting" if !worker_running(&m) => settle_reset(st.members.get_mut(&id).unwrap()),
             _ => {}
         }
     }
@@ -488,16 +479,6 @@ fn measure(st: &State, lv: &BTreeMap<String, instance::Summary>) -> f64 {
     } else {
         v.iter().sum::<f64>() / v.len() as f64
     }
-}
-
-pub fn mem_available_mb() -> f64 {
-    std::fs::read_to_string("/proc/meminfo")
-        .unwrap_or_default()
-        .lines()
-        .find_map(|l| l.strip_prefix("MemAvailable:"))
-        .and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<f64>().ok())
-        .map(|k| k / 1024.0)
-        .unwrap_or(0.0)
 }
 
 // ---- KSM ----
@@ -613,7 +594,7 @@ fn side_pid(file: &str, name: &str) -> Option<u32> {
 fn sweep_side(name: &str) {
     for e in std::fs::read_dir(repo_root().join("var")).into_iter().flatten().flatten() {
         let f = e.file_name().to_string_lossy().into_owned();
-        if side_pid(&f, name).is_some_and(|p| proc_start(p).is_none()) {
+        if side_pid(&f, name).is_some_and(|p| ProcId::of(p).is_none()) {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
@@ -791,10 +772,8 @@ pub fn wait_home(id: &str, secs: u64) -> Result<()> {
     let mut restarted = false;
     let mut mon = instance::Monitor::default();
     loop {
-        let insts: Vec<Instance> = instance::list().into_iter().filter(|i| i.id == id).collect();
-        let inst = insts.first().context("device vanished")?.clone();
-        let sts = mon.poll(&insts);
-        if let Some(s) = sts.first() {
+        let inst = instance::by_id(id).context("device vanished")?;
+        if let Some(s) = mon.poll_boot(&inst).as_ref() {
             if s.phase == instance::Phase::Running && s.home && answers(&inst, s) {
                 return Ok(());
             }
@@ -820,7 +799,8 @@ pub fn wait_home(id: &str, secs: u64) -> Result<()> {
 }
 
 fn running(id: &str) -> bool {
-    live().get(id).is_some_and(|s| s.state != "off")
+    let Some(i) = instance::by_id(id) else { return false };
+    instance::readiness(vec![i], false).first().is_some_and(|s| s.state != "off")
 }
 
 /// Waits up to `secs` for a device to be off; whether it is
@@ -1035,7 +1015,7 @@ pub fn up(pool: &str, n: usize, o: &UpOpts, log: &mut dyn FnMut(&str)) -> Result
             log(&format!("stopping at {} of {n} devices: {e:#}", up.len()));
             break;
         }
-        let avail = mem_available_mb();
+        let avail = crate::limits::mem_available_mb();
         let reserve = if o.reserve_mb > 0.0 { o.reserve_mb } else { default_reserve_mb() };
         if avail - cost < reserve && !o.force {
             log(&format!(
@@ -1145,6 +1125,7 @@ pub struct Taken {
 /// one (reset, then handed over) or, when it waits, has a member that is off booted for it (through the host's own
 /// queue for a device slot, as the taker), unless `booted_only`.
 pub fn take(pool: &str, o: &TakeOpts) -> Result<Taken> {
+    check_name(pool)?;
     let reset = if o.reset.is_empty() { "apps".to_string() } else { o.reset.clone() };
     anyhow::ensure!(RESETS.contains(&reset.as_str()), "reset: one of {}", RESETS.join(", "));
     let ttl = if o.ttl_s == 0 { DEFAULT_TTL_S } else { o.ttl_s };
@@ -1154,11 +1135,12 @@ pub fn take(pool: &str, o: &TakeOpts) -> Result<Taken> {
     let t0 = Instant::now();
     let mut until = o.wait_s as f64;
     loop {
-        let lv = live();
+        let lv = live_of_pool(pool, None);
         // a phone made ready here while it is held: its watch (re)made, or booted because it was off
         let mut setup: Option<String> = None;
         let mut cancelled = false;
         let mut handed = false;
+        let mut resetting = vec![];
         // (one that is off: it is its taker's in the queue only once it is up, so its boot waits for a device slot as
         // any other does)
         let mut boots = false;
@@ -1175,6 +1157,7 @@ pub fn take(pool: &str, o: &TakeOpts) -> Result<Taken> {
                 cancelled = true;
                 return Ok(None);
             };
+            resetting.extend(st.members.values().filter(|m| m.state == "resetting").filter_map(worker_proc));
             let free = |m: &&Member| m.state == "free" && ready(lv.get(&m.id));
             let watch_ready = |m: &Member| m.watch.as_ref().is_some_and(|w| ready(lv.get(w)));
             let nfree = st.members.values().filter(free).count();
@@ -1206,6 +1189,8 @@ pub fn take(pool: &str, o: &TakeOpts) -> Result<Taken> {
                     if let Some(id) = st.members.values().find(parked).map(|m| m.id.clone()) {
                         let by = st.members[&id].lease.as_ref().map(|l| l.holder.clone()).unwrap_or_default();
                         end_lease(st, &id, &format!("parked by {by}: given to {}", who.holder), None);
+                        // its reset is this taker's to wait for
+                        resetting.extend(worker_proc(&st.members[&id]));
                         handed = true;
                         return Ok(None);
                     }
@@ -1224,7 +1209,7 @@ pub fn take(pool: &str, o: &TakeOpts) -> Result<Taken> {
             let l = Lease {
                 holder: who.holder.clone(),
                 holder_pid: o.holder_pid,
-                holder_start: o.holder_pid.and_then(proc_start),
+                holder_start: o.holder_pid.and_then(ProcId::of).map(|p| p.start),
                 taken: now(),
                 expires: now() + ttl,
                 reset: reset.clone(),
@@ -1317,7 +1302,9 @@ pub fn take(pool: &str, o: &TakeOpts) -> Result<Taken> {
             bail!("{}", none_free(pool, &status(pool)?, o.wait_s, t0.elapsed().as_secs(), o.booted_only));
         }
         crate::cancel::check()?;
-        std::thread::sleep(Duration::from_secs(2));
+        // a reset often finishes just after the check: woken by the workers' end (never while holding a pool or queue
+        // lock), else at the next queue heartbeat
+        crate::boot::proc::wait_any(&resetting, Duration::from_secs_f64((until - t0.elapsed().as_secs_f64()).clamp(0.0, 2.0)));
     }
 }
 
@@ -1403,29 +1390,45 @@ pub fn renew(pool: &str, phone: &str, ttl_s: u64) -> Result<u64> {
     })
 }
 
-/// The reset worker (`x86sim pool _reset`): runs detached, then the member is free again (reap sees the worker gone).
+/// The reset worker (`x86sim pool _reset`): runs detached, then frees the member itself (reap does it for a worker that
+/// was killed).
 /// A member with a paired watch: the watch is reset the same way. A reset that fails says why in the member's note;
 /// one that left the phone (or its watch) no device (a re-clone that failed) marks it broken: never handed out, and
 /// `pool prune` / `pool up` deal with it.
 pub fn reset_worker(pool: &str, id: &str, mode: &str, apps_at_take: &[String], watch_apps_at_take: &[String]) -> Result<()> {
     let r = reset_member(pool, id, mode, apps_at_take, watch_apps_at_take);
-    if let Err(e) = &r {
-        let me = std::process::id();
-        with_state(pool, |st| {
-            let Some(m) = st.members.get_mut(id).filter(|m| m.state == "resetting" && m.worker == Some(me)) else { return Ok(()) };
-            let gone = std::iter::once(id).chain(m.watch.as_deref()).any(|d| !var_dir(d).join("sim.env").is_file());
-            m.note = format!("{}; reset {mode} failed: {e:#}", m.note);
-            if gone {
-                m.state = "broken".into();
-                m.lease = None;
-                m.worker = None;
-                m.worker_start = None;
-                m.note += "; no device left (x86sim pool prune drops it, pool up N makes it again)";
-            }
-            Ok(())
-        })?;
-    }
+    // settled here, under the lock a take waits on (reap does it for a worker that was killed)
+    with_state(pool, |st| {
+        if let Some(m) = st.members.get_mut(id) {
+            finish_reset(m, std::process::id(), r.as_ref().err().map(|e| format!("reset {mode} failed: {e:#}")));
+        }
+        Ok(())
+    })?;
     r
+}
+
+/// The reset worker's end: settles the member it still resets (not a later lease, nor another worker's reset), with why
+/// it failed in its note
+fn finish_reset(m: &mut Member, worker: u32, failed: Option<String>) {
+    if m.state != "resetting" || m.worker != Some(worker) {
+        return;
+    }
+    if let Some(why) = failed {
+        m.note = format!("{}; {why}", m.note);
+    }
+    settle_reset(m);
+}
+
+/// A member whose reset ended (its worker's end, or reap's for a worker that was killed): free, or broken when the
+/// reset left it (or its watch) no device, e.g. a re-clone cut short: never handed out
+fn settle_reset(m: &mut Member) {
+    let gone = std::iter::once(m.id.as_str()).chain(m.watch.as_deref()).any(|id| !var_dir(id).join("sim.env").is_file());
+    m.state = if gone { "broken" } else { "free" }.into();
+    if gone && !m.note.contains("no device left") {
+        m.note += "; its reset ended with no device left (x86sim pool prune drops it, pool up N makes it again)";
+    }
+    m.worker = None;
+    m.worker_start = None;
 }
 
 /// #317: sweep uncleaned XCTest attachments (`com.apple.testmanagerd/tmp/Attachments/*`) and stale install staging
@@ -1493,9 +1496,9 @@ fn tidy(d: &Instance, tpl: Option<&Instance>, say: &dyn Fn(&str)) {
     if d.platform != "ios" {
         return;
     }
-    if running(&d.id) && d.orientation().is_some_and(|o| o != "portrait") {
+    if let Some(was) = d.orientation().filter(|o| o != "portrait" && running(&d.id)) {
         crate::hid::Hid::new(&d.sock).orientation("portrait");
-        say(&format!("{}: orientation portrait (was {})", d.name, d.orientation().unwrap_or_default()));
+        say(&format!("{}: orientation portrait (was {was})", d.name));
     }
     let ui = |dir: &Path, args: &[&str]| crate::devctl::run_captured(dir, "ui", &args.iter().map(|a| a.to_string()).collect::<Vec<_>>(), &|| false);
     let want = tpl.and_then(|t| ui(&t.dir, &["appearance"]).ok()).filter(|v| v == "light" || v == "dark").unwrap_or_else(|| "light".into());
@@ -1516,14 +1519,18 @@ fn reset_member(pool: &str, id: &str, mode: &str, apps_at_take: &[String], watch
     let _s = tracing::info_span!("reset", component = "pool", device = %inst.name, mode).entered();
     let say = |s: &str| tracing::info!("{s}");
     // a phone whose SpringBoard stopped answering is restarted whatever the mode: uninstalling and Home need it
-    let hung = instance::summaries(0).into_iter().any(|s| s.id == id && s.hung);
+    // One observation for the reset. Only an apps reset needs a liveness
+    // probe: restart and erase already replace the boot, clean waits for off.
+    let phone = if mode == "clean" { None } else { instance::readiness(vec![inst.clone()], mode == "apps").pop() };
+    let mut up = phone.as_ref().is_some_and(|s| s.state != "off");
+    let hung = phone.is_some_and(|s| s.hung);
     if hung {
         say("SpringBoard does not answer: restarting");
     }
     let mode = if hung && mode == "apps" { "restart" } else { mode };
     // a reset of a running phone keeps its device slot while it is off (erase); one that is off already (its room went
     // to a waiter) has none and waits for one as any boot does
-    if running(id) && mode != "clean" {
+    if up {
         let me = std::process::id() as i64;
         queue::hold(&inst.dir, Hold { pool: pool.into(), ttl: 0.0, expires: 0.0, ..Hold::new(Who::pool(pool, Some(me)), 0) })?;
     }
@@ -1571,15 +1578,18 @@ fn reset_member(pool: &str, id: &str, mode: &str, apps_at_take: &[String], watch
             tidy(&inst, template.as_ref(), &say);
         }
         "apps" => {
-            let off = !running(id) || watch.as_ref().is_some_and(|w| !running(&w.id));
+            let mut watch_up = watch.as_ref().is_some_and(|w| running(&w.id));
+            let off = !up || (watch.is_some() && !watch_up);
             if off && (new_on(&inst, apps_at_take) || watch.as_ref().is_some_and(|w| new_on(w, watch_apps_at_take))) {
                 say("off: apps left; booting instead");
                 bring_up(id, watch.as_ref().map(|w| w.id.as_str()))?;
+                up = true;
+                watch_up = watch.is_some();
             }
-            if running(id) {
+            if up {
                 uninstall_new(&inst, apps_at_take);
             }
-            if let Some(w) = watch.as_ref().filter(|w| running(&w.id)) {
+            if let Some(w) = watch.as_ref().filter(|_| watch_up) {
                 uninstall_new(w, watch_apps_at_take);
             }
             tidy(&inst, template.as_ref(), &say);
@@ -1682,16 +1692,18 @@ pub struct PoolStatus {
     pub reflink: bool,
 }
 
-/// The live state of this pool's phones and their watches only (#294): `live()` reads every phone on the host (each
-/// process's memory, each SpringBoard probed), ~7 s of kernel time per call with 27 phones up, even for a pool with
-/// none. The members are read from the state file without its lock; one added meanwhile shows at the next call.
-fn live_of_pool(pool: &str) -> BTreeMap<String, instance::Summary> {
+/// Only this pool's members and paired watches. A take makes this check on
+/// every pass through the queue, without reading memory or waking other pools.
+/// The lock still decides the lease. Members added meanwhile appear next time.
+fn live_of_pool(pool: &str, report: Option<&instance::Snapshot>) -> BTreeMap<String, instance::Summary> {
     let st: Option<State> = std::fs::read(dir().join(format!("{pool}.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok());
-    let ids: std::collections::HashSet<String> = st.iter().flat_map(|st| st.members.values()).flat_map(|m| std::iter::once(m.id.clone()).chain(m.watch.clone())).collect();
-    if ids.is_empty() {
-        return BTreeMap::new();
-    }
-    instance::summaries_where(0, &|i| ids.contains(&i.id)).into_iter().map(|s| (s.id.clone(), s)).collect()
+    let ids: std::collections::BTreeSet<&str> = st.iter().flat_map(|st| st.members.values()).flat_map(|m| std::iter::once(m.id.as_str()).chain(m.watch.as_deref())).collect();
+    let members = ids.into_iter().filter_map(instance::by_id).collect();
+    let live = match report {
+        Some(snapshot) => instance::report(members, snapshot),
+        None => instance::readiness(members, true),
+    };
+    live.into_iter().map(|s| (s.id.clone(), s)).collect()
 }
 
 /// How long `status` may take: it answers an error after this rather than hang (#294: CI pollers waited 15-37 min)
@@ -1716,7 +1728,8 @@ pub fn status(pool: &str) -> Result<PoolStatus> {
 }
 
 fn status_now(pool: &str) -> Result<PoolStatus> {
-    let lv = live_of_pool(pool);
+    let report = instance::report_snapshot();
+    let lv = live_of_pool(pool, Some(&report));
     let st = with_state(pool, |st| {
         reap(st);
         recycle_hung(st, &lv);
@@ -1726,7 +1739,7 @@ fn status_now(pool: &str) -> Result<PoolStatus> {
     let t = now() as i64;
     let holds = queue::with(|q| q.holds.clone()).unwrap_or_default();
     let hold = |m: &Member| holds.get(&hold_key(&m.id)).filter(|_| m.lease.as_ref().is_some_and(|l| l.held));
-    let boots = crate::boot::boots_seen();
+    let boots = if lv.values().any(|s| s.state != "off") { crate::boot::boots_in(&report.1) } else { Vec::new() };
     // a running member started by another x86Sim version, or from files an update removed (#296)
     let stale = |m: &Member| lv.get(&m.id).filter(|s| s.state != "off").and_then(|s| crate::update::stale_phone(&boots, &s.path));
     let members: Vec<MemberStatus> = st
@@ -1766,8 +1779,8 @@ fn status_now(pool: &str) -> Result<PoolStatus> {
         })
         .collect();
     let cost = if st.cost_mb > 0.0 { st.cost_mb } else { DEFAULT_COST_MB };
-    let avail = mem_available_mb();
-    let lim = crate::limits::status_now().ok();
+    let avail = crate::limits::mem_available_mb();
+    let lim = crate::limits::status_with(Some(&report.1)).ok();
     let (floor, slots) = lim.as_ref().and_then(|l| serde_json::to_value(l).ok()).as_ref().map(crate::limits::headroom).unwrap_or((0.0, None));
     let by_mem = ((avail - floor.max(DEFAULT_RESERVE_MB)) / cost).floor().max(0.0) as usize;
     Ok(PoolStatus {
@@ -1962,9 +1975,9 @@ mod tests {
     #[test]
     fn dead_and_reused_holders() {
         let me = std::process::id();
-        let l = Lease { holder_pid: Some(me), holder_start: proc_start(me), ..Default::default() };
+        let l = Lease { holder_pid: Some(me), holder_start: ProcId::of(me).map(|p| p.start), ..Default::default() };
         assert!(holder_alive(&l));
-        let reused = Lease { holder_pid: Some(me), holder_start: proc_start(me).map(|s| s + 1), ..Default::default() };
+        let reused = Lease { holder_pid: Some(me), holder_start: ProcId::of(me).map(|p| p.start + 1), ..Default::default() };
         assert!(!holder_alive(&reused));
         let gone = Lease { holder_pid: Some(0x3fff_fff0), holder_start: Some(1), ..Default::default() };
         assert!(!holder_alive(&gone));
@@ -1975,9 +1988,9 @@ mod tests {
     fn workers_by_pid_and_start_time() {
         let me = std::process::id();
         let m = |pid: Option<u32>, start: Option<u64>| Member { worker: pid, worker_start: start, ..Default::default() };
-        assert!(worker_running(&m(Some(me), proc_start(me))));
+        assert!(worker_running(&m(Some(me), ProcId::of(me).map(|p| p.start))));
         // the pid reused by another process (here: this test, under another start time) is not our worker
-        assert!(!worker_running(&m(Some(me), proc_start(me).map(|s| s + 1))));
+        assert!(!worker_running(&m(Some(me), ProcId::of(me).map(|p| p.start + 1))));
         assert!(!worker_running(&m(Some(0x3fff_fff0), Some(1))));
         assert!(!worker_running(&m(None, None)));
     }
@@ -2085,6 +2098,26 @@ mod tests {
         assert!(!ready(Some(&s(Some(true), Some("down: nothing listens on the input socket")))));
         assert!(!ready(Some(&instance::Summary { hung: true, ..s(Some(true), Some("ready")) })));
         assert!(!ready(None));
+    }
+
+    /// a reset worker's late completion frees only the member it still resets (not a new lease, not another worker's
+    /// reset); one that left no device marks it broken
+    #[test]
+    fn stale_reset_completion_never_frees_a_later_lease_or_a_new_worker() {
+        let mut m = Member { id: "device-a64-gone-fixture".into(), state: "leased".into(), ..Default::default() };
+        finish_reset(&mut m, 42, None);
+        assert_eq!(m.state, "leased");
+        m.state = "resetting".into();
+        m.worker = Some(43);
+        m.worker_start = Some(100);
+        finish_reset(&mut m, 42, Some("reset apps failed: x".into()));
+        assert_eq!(m.state, "resetting");
+        assert_eq!(m.note, "");
+        finish_reset(&mut m, 43, Some("reset apps failed: x".into()));
+        assert_eq!(m.state, "broken");
+        assert!(m.note.starts_with("; reset apps failed: x; its reset ended with no device left"), "{}", m.note);
+        assert_eq!(m.worker, None);
+        assert_eq!(m.worker_start, None);
     }
 
     /// a member whose re-clone failed, or whose folder is gone or half made, is no device: pool prune's

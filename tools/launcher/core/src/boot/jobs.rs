@@ -455,7 +455,7 @@ pub struct Features {
 pub fn features(dev: &Path) -> Features {
     let defs = &crate::features::defs().features;
     let prof = crate::features::load(dev);
-    let mut on: std::collections::HashMap<&str, bool> = defs.iter().map(|f| (f.id.as_str(), prof.features.get(&f.id).copied().unwrap_or(f.default))).collect();
+    let mut on: std::collections::HashMap<&str, bool> = defs.iter().map(|f| (f.id.as_str(), prof.enabled(&f.id))).collect();
     // RAM 15: with the wallpaper off SpringBoard shows the poster's saved snapshot (RuntimeSnapshot-<hardware id>-home),
     // which PosterKit keys by the screen. A phone made from another model's data (every new phone copies the main
     // phone's) has none for its own screen and its home was black. Such a boot runs the wallpaper's jobs once:

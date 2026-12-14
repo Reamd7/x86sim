@@ -1,0 +1,2 @@
+# Environment knobs that were read but not documented when tests/ci/env_knobs.py came in:
+# documentation debt. Document one and remove its line; never add one here.

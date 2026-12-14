@@ -98,7 +98,7 @@ pub fn sim_sdk(platform: &str) -> Option<PathBuf> {
         "xros" => "XRSimulator",
         _ => "iPhoneSimulator",
     };
-    [sdk_bundle().join(format!("Developer/Platforms/{name}.platform/Developer/SDKs/{name}.sdk")), repo_root().join(format!("sdks/{name}.sdk"))]
+    [crate::dev::sdk_path(&sdk_bundle(), name), repo_root().join(format!("sdks/{name}.sdk"))]
         .into_iter()
         .find(|d| d.join("SDKSettings.json").is_file())
         .map(|d| realpath(&d))
