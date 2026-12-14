@@ -180,14 +180,15 @@ static int shim_signature_entitlements(const char* path, uint8_t* buf, size_t si
 	cmds = malloc(sizeofcmds);
 	if (!cmds || pread(fd, cmds, sizeofcmds, base + 32) != (ssize_t) sizeofcmds)
 		goto out;
-	for (uint32_t i = 0, at = 0; i < ncmds && at + 16 <= sizeofcmds; i++) {
+	// at <= sizeofcmds throughout (a cmdsize past the end stops the walk), so the subtraction cannot wrap
+	for (uint32_t i = 0, at = 0; i < ncmds && sizeofcmds - at >= 16; i++) {
 		uint32_t* lc = (uint32_t*) (cmds + at);
 		if (lc[0] == 0x1d /* LC_CODE_SIGNATURE */) {
 			csoff = lc[2];
 			cssize = lc[3];
 			break;
 		}
-		if (lc[1] < 8)
+		if (lc[1] < 8 || lc[1] > sizeofcmds - at)
 			break;
 		at += lc[1];
 	}
@@ -247,12 +248,12 @@ DYLD_INTERPOSE(shim_sim_load_entitlements_blob, _sim_load_entitlements_blob)
 // for another uid to that user's session (xpc_connection_set_target_user_session_uid). There is none here: the
 // connection was invalidated at once ("Error getting app group containers for X: XPC_INVALID_REPLY"). In Apple's
 // simulator the client's uid is cfprefsd's own, so in cfprefsd the query asks for cfprefsd's own uid (0) here too.
-// X86SIM_PREFS_GROUPS=0: off.
 static uintptr_t shim_prefs_group_lookup;   // _CFCreateContainerURLForSecurityApplicationIdentifierGroupIdentifierAndUser
 static uintptr_t shim_prefs_group_site;     // the return address of the euid call before it, once seen
 static bool shim_prefs_is_group_site(uintptr_t ret)
 {
-	if (ret == shim_prefs_group_site)
+	// cfprefsd asks from many threads at once: the site is published with an atomic store
+	if (ret == __atomic_load_n(&shim_prefs_group_site, __ATOMIC_RELAXED))
 		return true;
 	const uint32_t* code = (const uint32_t*) ret;
 	for (int i = 0; i < 8; i++) {
@@ -261,7 +262,7 @@ static bool shim_prefs_is_group_site(uintptr_t ret)
 		int64_t off = (int64_t) ((int32_t) (code[i] << 6) >> 6) * 4;
 		if ((uintptr_t) &code[i] + off != shim_prefs_group_lookup)
 			return false;   // the first bl after the call is the lookup, or this is another site
-		shim_prefs_group_site = ret;
+		__atomic_store_n(&shim_prefs_group_site, ret, __ATOMIC_RELAXED);
 		write(2, "simshim: cfprefsd app group lookup site\n", 40);
 		return true;
 	}
@@ -283,8 +284,7 @@ static void shim_container_query_set_uid(void* query, uid_t uid)
 DYLD_INTERPOSE(shim_container_query_set_uid, container_query_set_uid)
 __attribute__((constructor)) static void shim_prefs_init(void)
 {
-	const char* e = getenv("X86SIM_PREFS_GROUPS");
-	if (strcmp(getprogname(), "cfprefsd") || (e && *e == '0'))
+	if (strcmp(getprogname(), "cfprefsd"))
 		return;
 	shim_prefs_group_lookup = (uintptr_t) dlsym(RTLD_DEFAULT, "_CFCreateContainerURLForSecurityApplicationIdentifierGroupIdentifierAndUser");
 }
