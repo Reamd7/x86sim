@@ -26,7 +26,9 @@ const USAGE: &str = "usage: mtlvk [SOCKET]      serve phones on SOCKET (default:
        mtlvk selftest      memfd import, clear, blits on this GPU; no Darling needed
        mtlvk selftest-compute [METALLIB]
                            kernels of METALLIB (default: the probe library in tests/metal/shaders/probe_metallib.h)
-       mtlvk --list-gpus   every Vulkan device as JSON: name, type, driver, the id MTLVK_DEVICE_ID takes (gpus.rs)";
+       mtlvk --list-gpus   every Vulkan device as JSON: name, type, driver, the id MTLVK_DEVICE_ID takes, and each item
+                           of the runtime's floor it lacks (gpus.rs)
+       mtlvk --floor       the same devices in words: each item of the floor one lacks, a line each";
 
 extern "C" fn on_usr1(_: libc::c_int) {
     conn::STATS_REQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -51,10 +53,8 @@ pub fn open_device() -> Result<(Device, gpus::Gpu), String> {
     let instance = Instance::new(&[]).map_err(|e| format!("Vulkan instance: {e}"))?;
     let mut physical = instance.physical_devices().map_err(|e| format!("physical devices: {e}"))?;
     let mut all = gpus::describe(instance.raw().1, &physical);
-    for (p, g) in physical.iter().zip(&all) {
-        if let Err(e) = p.check() {
-            eprintln!("mtlvk: a Vulkan device below the runtime's floor: {} ({}): {e:?}", g.name, g.kind);
-        }
+    for g in all.iter().filter(|g| !g.usable) {
+        eprintln!("mtlvk: a Vulkan device below the runtime's floor: {} ({}): it lacks {}", g.name, g.kind, g.missing.join("; "));
     }
     let want = gpus::want();
     let Some((pick, note)) = gpus::pick(&all, &want) else {
@@ -274,7 +274,12 @@ fn main() {
     // SAFETY: the handler only bumps an atomic.
     unsafe { libc::signal(libc::SIGUSR1, on_usr1 as extern "C" fn(libc::c_int) as libc::sighandler_t) };
     let arg = std::env::args().nth(1);
-    if let Some(a) = arg.as_deref().filter(|a| a.starts_with('-') && *a != "--list-gpus") {
+    let listing = match arg.as_deref() {
+        Some("--list-gpus" | "list-gpus") => Some(gpus::list as fn() -> Result<(), String>),
+        Some("--floor" | "floor") => Some(gpus::floor as fn() -> Result<(), String>),
+        _ => None,
+    };
+    if let Some(a) = arg.as_deref().filter(|a| a.starts_with('-') && listing.is_none()) {
         if matches!(a, "-h" | "--help") {
             println!("{USAGE}");
             std::process::exit(0);
@@ -282,8 +287,8 @@ fn main() {
         eprintln!("mtlvk: unknown option {a}\n{USAGE}");
         std::process::exit(2);
     }
-    if matches!(arg.as_deref(), Some("--list-gpus" | "list-gpus")) {
-        std::process::exit(match gpus::list() {
+    if let Some(run) = listing {
+        std::process::exit(match run() {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("mtlvk: {e}");

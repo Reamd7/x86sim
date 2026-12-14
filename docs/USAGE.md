@@ -407,7 +407,8 @@ x86Sim runs on Windows inside WSL 2, as on any other Linux. Two things differ:
 - **Open the hub in a Windows browser.** The hub is a web page: start its server with `x86sim serve --bg` and open
   `http://127.0.0.1:7380` in Windows (WSL 2 passes localhost through).
 - **Devices render on the CPU**, with the lavapipe that comes with x86Sim. The default GPU setting, `auto`, picks it
-  by itself.
+  by itself. WSL 2's own Vulkan driver, Mesa's Dozen (on Windows' Direct3D 12), is below what x86Sim's GPU helper
+  needs; `x86sim gpu floor` lists what each Vulkan device lacks.
 
 ## NixOS and containers
 
