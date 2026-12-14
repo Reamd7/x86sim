@@ -1312,34 +1312,10 @@ pub fn take(pool: &str, o: &TakeOpts) -> Result<Taken> {
             bail!("{}", none_free(pool, &status(pool)?, o.wait_s, t0.elapsed().as_secs(), o.booted_only));
         }
         crate::cancel::check()?;
-        wait_for_reset(&resetting, Duration::from_secs_f64((until - t0.elapsed().as_secs_f64()).clamp(0.0, 2.0)));
+        // a reset often finishes just after the check: woken by the workers' end (never while holding a pool or queue
+        // lock), else at the next queue heartbeat
+        crate::boot::proc::wait_any(&resetting, Duration::from_secs_f64((until - t0.elapsed().as_secs_f64()).clamp(0.0, 2.0)));
     }
-}
-
-/// A reset often finishes just after a take checks. Wait on the actual
-/// workers (never while holding a pool or queue lock), up to the next queue
-/// heartbeat. An older kernel without pidfds keeps the timed retry.
-fn wait_for_reset(workers: &[ProcId], timeout: Duration) {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    let mut fds = vec![];
-    for &w in workers {
-        // SAFETY: pidfd_open takes a pid and flags. On success it returns a
-        // fresh descriptor, owned here until poll has returned.
-        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, w.pid, 0) } as i32;
-        if fd >= 0 {
-            fds.push(unsafe { OwnedFd::from_raw_fd(fd) });
-        }
-        if !w.alive() {
-            return;
-        }
-    }
-    if fds.is_empty() {
-        std::thread::sleep(timeout);
-        return;
-    }
-    let mut pollfds: Vec<_> = fds.iter().map(|fd| libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 }).collect();
-    // SAFETY: pollfds is writable for the stated number of elements.
-    unsafe { libc::poll(pollfds.as_mut_ptr(), pollfds.len() as libc::nfds_t, timeout.as_millis().min(i32::MAX as u128) as i32) };
 }
 
 /// Why a take got no device: the members' states, who holds the leased ones, and what would give one. A pool never

@@ -77,13 +77,10 @@ impl Proc {
         self.file("environ").split(|&b| b == 0).find_map(|kv| kv.strip_prefix(k.as_bytes()).map(|v| String::from_utf8_lossy(v).into_owned()))
     }
 
-    /// Scope joins look for a handful of exact variables in thousands of
-    /// processes. Avoid allocating and decoding every unrelated variable.
-    pub(super) fn has_env(&self, want: &[String], buf: &mut Vec<u8>) -> bool {
-        use std::io::Read;
-        buf.clear();
-        let Ok(mut f) = std::fs::File::open(format!("/proc/{}/environ", self.0)) else { return false };
-        f.read_to_end(buf).is_ok() && env_matches(buf, want)
+    /// Its environment has one of `want` (whole `K=V` entries), without decoding the rest: scope joins ask it of every
+    /// process on the host
+    pub(super) fn has_env(&self, want: &[String]) -> bool {
+        env_matches(&self.file("environ"), want)
     }
 
     pub fn alive(&self) -> bool {
@@ -149,28 +146,61 @@ pub fn kill(pid: u32, sig: i32) {
     unsafe { libc::kill(pid as i32, sig) };
 }
 
-/// Pin the process before checking its identity. A stale pidfile or a pid
-/// reused between reading /proc and sending the signal must not select a
-/// different helper. Older kernels can still check the process start time.
-pub(super) fn end_if(p: &Proc, matches: impl FnOnce(&Proc) -> bool) {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    if p.0 <= 1 || p.0 == std::process::id() || p.0 > i32::MAX as u32 {
+/// A pidfd of `pid` (pidfd_open): it keeps naming that process after its pid is reused, and polls readable once the
+/// process ends. Err(ENOSYS) on a kernel before 5.3.
+pub fn pidfd(pid: u32) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    let pid = libc::pid_t::try_from(pid).map_err(|_| std::io::Error::from_raw_os_error(libc::ESRCH))?;
+    // SAFETY: pidfd_open takes a pid and no flags; a successful call returns a new descriptor, owned from here on
+    match unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } {
+        -1 => Err(std::io::Error::last_os_error()),
+        fd => Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) }),
+    }
+}
+
+/// Waits up to `timeout` for any of `procs` to end (not at all when one has already); a kernel without pidfds sleeps
+/// the whole `timeout`
+pub fn wait_any(procs: &[ProcId], timeout: std::time::Duration) {
+    use std::os::fd::AsRawFd;
+    let mut fds = vec![];
+    for &p in procs {
+        // (opened first: a process that ends after this check still wakes the poll)
+        fds.extend(pidfd(p.pid).ok());
+        if !p.alive() {
+            return;
+        }
+    }
+    if fds.is_empty() {
+        std::thread::sleep(timeout);
         return;
     }
-    // SAFETY: pidfd_open takes a positive PID and no flags. A successful
-    // call returns a new descriptor, owned here until after the signal.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, p.0, 0) } as i32;
-    if fd >= 0 {
-        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-        if matches(p) {
-            // SAFETY: the pidfd still refers to the original task. No siginfo or flags.
-            unsafe { libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), libc::SIGTERM, std::ptr::null::<libc::siginfo_t>(), 0) };
+    let mut pollfds: Vec<_> = fds.iter().map(|fd| libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 }).collect();
+    // SAFETY: pollfds is writable for the stated number of elements.
+    unsafe { libc::poll(pollfds.as_mut_ptr(), pollfds.len() as libc::nfds_t, timeout.as_millis().min(i32::MAX as u128) as i32) };
+}
+
+/// Sends SIGTERM to `p` if `matches` says it is the process meant. It is pinned (a pidfd) before the check, so a stale
+/// pidfile or a pid reused between reading /proc and the signal never selects another process; a kernel without pidfds
+/// checks its start time instead.
+pub(super) fn end_if(p: &Proc, matches: impl FnOnce(&Proc) -> bool) {
+    use std::os::fd::AsRawFd;
+    if p.0 <= 1 || p.0 == std::process::id() {
+        return;
+    }
+    match pidfd(p.0) {
+        Ok(fd) => {
+            if matches(p) {
+                // SAFETY: the pidfd still refers to the original task. No siginfo or flags.
+                unsafe { libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), libc::SIGTERM, std::ptr::null::<libc::siginfo_t>(), 0) };
+            }
         }
-    } else if std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOSYS) {
-        let Some(id) = ProcId::of(p.0) else { return };
-        if matches(p) && id.alive() {
-            kill(p.0, libc::SIGTERM);
+        Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => {
+            let Some(id) = ProcId::of(p.0) else { return };
+            if matches(p) && id.alive() {
+                kill(p.0, libc::SIGTERM);
+            }
         }
+        Err(_) => {}
     }
 }
 
@@ -288,6 +318,23 @@ mod tests {
         }
         assert!(!id.alive(), "a zombie is gone");
         child.wait().unwrap();
+    }
+
+    /// a take waiting for a pool member's reset wakes when the worker ends, not at the end of its wait
+    #[test]
+    fn wait_any_wakes_when_a_process_ends() {
+        use std::time::{Duration, Instant};
+        let mut child = Command::new("sleep").arg("0.2").spawn().unwrap();
+        let id = ProcId::of(child.id()).unwrap();
+        let t0 = Instant::now();
+        wait_any(&[id], Duration::from_secs(30));
+        assert!(t0.elapsed() < Duration::from_secs(20), "{:?}", t0.elapsed());
+        child.wait().unwrap();
+        // one that is gone already (a reused pid is another process): at once
+        let t0 = Instant::now();
+        wait_any(&[ProcId { start: id.start + 1, ..ProcId::of(std::process::id()).unwrap() }], Duration::from_secs(30));
+        assert!(t0.elapsed() < Duration::from_secs(20));
+        assert!(pidfd(u32::MAX).is_err());
     }
 
     #[test]
