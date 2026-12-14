@@ -19,11 +19,14 @@
 //! and the xcodebuild stand-in read it. Default: Debug, iphonesimulator, DIR = build/xcbuild next to the workspace.
 mod flags;
 mod gen;
-pub(crate) use gen::py_json;
+pub(crate) use gen::{py_json, script_env};
 pub mod path;
 mod project;
 mod settings;
 mod steps;
+#[cfg(test)]
+pub(crate) use steps::run as run_step;
+pub(crate) use steps::Step;
 mod xcconfig;
 
 use crate::dev::pbxproj::str as pbxproj_str;
