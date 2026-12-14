@@ -504,7 +504,7 @@ impl Boot {
         if prefetch && self.cfg.var("A64_PREFETCH_EARLY_CAPPED") != "1" && hot[0].exists() {
             let early = hot.remove(0);
             std::thread::spawn(move || {
-                if let Some(n) = crate::services::prefetch::read_ordered(&early.to_string_lossy()) {
+                if let Some(n) = crate::services::prefetch::warm_early(&early.to_string_lossy()) {
                     info!(component = "prefetch", "read {} MB", n >> 20);
                 }
             });
