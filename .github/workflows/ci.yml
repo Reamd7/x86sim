@@ -48,3 +48,19 @@ jobs:
             tools/launcher/web/target
           key: web-${{ runner.os }}-${{ hashFiles('tools/launcher/web/Cargo.lock', 'tools/launcher/web/rust-toolchain.toml', 'build/web.sh') }}
       - run: build/web.sh --check
+  arm64jit-tests:
+    # libarm64jit's header-only parts with ASan and UBSan (tests/arm64/fastdispatch: the FastDispatch trim on both
+    # paths; tests/arm64/liveprofile: the .live profile): clang only, no build, no phone. The scripts write their
+    # binaries under X86SIM_SCRATCH, which must exist.
+    if: github.event.action != 'labeled' || github.event.label.name == 'appimage'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          X86SIM_SCRATCH: ${{ runner.temp }}/x86sim
+        run: |
+          mkdir -p "$X86SIM_SCRATCH"
+          clang++ --version
+          tests/arm64/fastdispatch/run.sh
+          tests/arm64/liveprofile/run.sh
