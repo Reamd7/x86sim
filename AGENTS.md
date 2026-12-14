@@ -58,9 +58,11 @@
 ## Credit AI agents
 
 - Every commit made with an AI agent's help ends its message with a `Co-Authored-By:` trailer naming the agent and
-  model actually used, e.g. `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. One trailer per agent that
-  wrote part of it; a commit no agent touched has none.
-- Every pull request made with an AI agent's help says so at the end of its description, naming the agent (e.g.
+  model actually used, e.g. `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. One trailer per model that
+  wrote code or made design decisions in it (git takes any number); helpers that only searched, read files or
+  collected output need none. An orchestrating agent adds the trailers of the models it ran; work carried over by
+  hand from another tool gets its trailer from whoever carried it. A commit no agent touched has none.
+- Every pull request made with an AI agent's help says so at the end of its description, naming the agent or models (e.g.
   "🤖 Generated with [Claude Code](https://claude.com/claude-code)").
 - This applies to contributors' pull requests too. One whose commits or description lack the credit is labelled
   `waiting: author` and not merged until the commits are amended (`git commit --amend` / `git rebase -i`, adding the
