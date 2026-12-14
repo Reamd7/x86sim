@@ -4,7 +4,7 @@
 //! <Platform>.platform, thinned to arm64 in the scratch dir) and libsimswt (Swift Testing's events).
 use super::{dv, file_name, scratch, Platform, PLATFORMS};
 use crate::exit::fail;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use plist::{Dictionary, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -83,13 +83,9 @@ fn dict_of(pairs: &[(&str, Value)]) -> Dictionary {
     pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
 }
 
-pub fn read_plist(p: &Path) -> Result<Dictionary> {
-    plist::Value::from_file(p).with_context(|| p.display().to_string())?.into_dictionary().ok_or_else(|| anyhow::anyhow!("{}: not a dictionary", p.display()))
-}
-
 /// (products root, targets in run order) of an .xctestrun
 pub fn load_xctestrun(path: &Path, products: Option<&Path>) -> Result<(PathBuf, Vec<Spec>)> {
-    let d = read_plist(path)?;
+    let d = crate::mksimdevice::load_dict(path)?;
     let root = crate::devlife::realpath(&products.map(PathBuf::from).unwrap_or_else(|| std::path::absolute(path).unwrap_or(path.into()).parent().map(PathBuf::from).unwrap_or_default()));
     let meta = d.get("__xctestrun_metadata__").and_then(Value::as_dictionary);
     let v2 = meta.and_then(|m| m.get("FormatVersion")).and_then(Value::as_signed_integer).unwrap_or(1) >= 2 || d.contains_key("TestConfigurations");
@@ -130,14 +126,11 @@ pub fn load_xctestrun(path: &Path, products: Option<&Path>) -> Result<(PathBuf, 
 }
 
 pub fn bundle_id(app: &Path) -> Result<String> {
-    read_plist(&app.join("Info.plist"))
-        .ok()
-        .and_then(|d| d.get("CFBundleIdentifier")?.as_string().map(String::from))
-        .ok_or_else(|| anyhow::anyhow!("{}: no CFBundleIdentifier in its Info.plist", app.display()))
+    crate::apps::bundle_id(app).ok_or_else(|| anyhow::anyhow!("{}: no CFBundleIdentifier in its Info.plist", app.display()))
 }
 
 fn bundle_module(b: &Path) -> String {
-    read_plist(&b.join("Info.plist")).ok().and_then(|d| d.get("CFBundleExecutable")?.as_string().map(String::from)).unwrap_or_else(|| stem(b))
+    crate::mksimdevice::load_dict(&b.join("Info.plist")).ok().and_then(|d| d.get("CFBundleExecutable")?.as_string().map(String::from)).unwrap_or_else(|| stem(b))
 }
 
 fn stem(p: &Path) -> String {
@@ -749,7 +742,7 @@ fn bundle_info(name: &str, old: &Path) -> Dictionary {
         ("CFBundleShortVersionString", "1.0".into()),
         ("CFBundleSupportedPlatforms", Value::Array(vec!["iPhoneSimulator".into()])),
     ]);
-    if let Ok(o) = read_plist(old) {
+    if let Ok(o) = crate::mksimdevice::load_dict(old) {
         info.extend(o);
         info.insert("CFBundleExecutable".into(), name.into());
     }

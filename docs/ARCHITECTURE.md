@@ -40,7 +40,7 @@ small programs in this repo: some run **inside Darling** as simulator binaries (
    systemd scope -> x86sim ctl boot inner -> darling shell        cfprefsd, lsd, runningboardd, ..., apps)
                                                                -> our jobs: metalhostd, iosurfaced, netconfig,
                                                                   fpsim2host, openurl, fseventsd, nisimhost, mmhost,
-                                                                  indigohid, pairsimhost
+                                                                  indigohid, pairsimhost, bluetoothsim
                                                         every arm64 process: mldr -> arm64host -> libarm64jit.so (ELF)
                                                                              DYLD_INSERT libsimshim (host/simshim/arm64),
                                                                              libsimaudio; libsimax / libsimnet on demand
@@ -190,7 +190,8 @@ every change to what a key holds.
 `<device>/runtime`, `A64_RUNTIME` overrides; `x86sim ctl boot --stop` stops it). It is one process, named
 `x86sim-boot`, that outlives whoever started it. It:
 
-1. starts this boot's mtlvk when `X86SIM_METAL` is not `0` (own socket and pidfile in the state dir, one per GPU
+1. starts this boot's mtlvk when `X86SIM_METAL` is not `0` (own socket and pidfile in the state dir's socket dir,
+   `x86sim-st-<hash>` in the run dir, where every socket of a phone is, short whatever the root; one per GPU
    choice: `mtlvk<key>.sock`, see [METAL.md](METAL.md#gpu-selection)), or shares a running one (`A64_MTLVK_SOCKET`);
    an mtlvk other phones render through is never stopped, and a stop starts none;
 2. picks the job list (`A64_JOBS=min|slim|std|full`, default `std`; `boot/jobs.rs`, each job's reason in a comment), applies the
@@ -204,7 +205,7 @@ every change to what a key holds.
 5. watches the phone: it restarts its mtlvk if it goes, checks the AOT image once the phone is idle, records the
    page-cache ranges for the next boot's prefetch (core `services/prefetch.rs`: the next boot reads the early ones in
    first-touch order, less what is in the page cache already), and restarts a boot that stalls before home (core
-   bootwatch.rs).
+   bootwatch.rs; on a loaded host its clocks run at a tenth, so a boot waiting on disk or CPU is not a stall).
 
 Darling's own macOS launchd jobs that the simulator never needs at load start on demand (usernoted, the macOS
 locationd, launchservicesd, securityd, aslmanager, diskarbitrationd) or not at all (eventmonitor, settingsd);
@@ -409,7 +410,7 @@ surfaces are shared anonymous memory (memfds in darlingserver) handed out as `xp
 
 The simulator resolves names through the host's mDNSResponder socket (`/var/run/mDNSResponder`).
 `x86sim ctl mdnsresponder` (core `services/mdns.rs`, real DNS through its own stub resolver, `services/dns.rs`) implements the dnssd_ipc protocol on Linux at
-`$ST/mDNSResponder` (one server per boot, started by the boot), linked into the container's `/var/run`
+`mDNSResponder` in the state dir's socket dir (one server per boot, started by the boot), linked into the container's `/var/run`
 (`X86SIM_MDNS=0`: none). Bonjour works on the device itself: services registered through it are found by Browse and
 Resolve, so apps on one device can advertise and connect; and, as the Mac's daemon does for Apple's simulator, Browse,
 Resolve, QueryRecord and GetAddrInfo of `.local` also ask the host's network by multicast DNS (services/mdnsnet.rs:
@@ -433,7 +434,7 @@ id, openat/mkdirat/... on behalf of extensions, package lookup, directory entrie
 and coreaudiod would, and streams PCM over `simaudio.sock` to `x86sim ctl simaudio`, which the boot starts on
 every boot. With `X86SIM_AUDIO=1` it plays the output on PipeWire and records the host's microphone (`pw-cat -a`; with
 PipeWire before 1.4, whose pw-cat has no raw mode, `pacat`/`parec --raw` through pipewire-pulse); otherwise input
-streams get silence. Either way it offers the output streams on a tap, `simaudio-tap.sock` in the state dir, where
+streams get silence. Either way it offers the output streams on a tap, `simaudio-tap.sock` next to `simaudio.sock`, where
 `x86sim serve` (`tools/launcher/core/src/share/audio.rs`) mixes them for a browser (Opus or PCM on the page's
 WebSocket) and feeds a browser's microphone back to the input streams. `X86SIM_AUDIO_SOCKET=none` leaves the devices
 without a socket (the output drops the PCM on its clock, the input reads silence); the devices are always there, as the
@@ -552,7 +553,7 @@ JIT/AOT caches) are in `$X86SIM_SCRATCH`.
 | frames | backboardd (simfb) | ring in the user's runtime directory, linked as `$SIMFB_RING_LINUX` | the hub, fb2png, framecheck |
 | input | the hub, simtouch | `<device>/data/simhid.sock` (text lines) | host/indigohid -> backboardd (Apple's SimulatorHID, or x86Sim's drop-in for it, host/simhid) |
 | Metal | every Metal client | XPC `com.apple.metal.simulator[.<proc>]` | metalhostd |
-| Metal | metalhostd (vkmtl) | Unix socket `mtlvk<key>.sock` (state dir, or a shared one) + memfds | mtlvk (Vulkan) |
+| Metal | metalhostd (vkmtl) | Unix socket `mtlvk<key>.sock` (the state dir's socket dir, or a shared one) + memfds | mtlvk (Vulkan) |
 | screen as text | libsimax in each UIKit process | a Unix socket per process ([SIMAX.md](protocols/SIMAX.md)) | launcher core (ax.rs): MCP, CLI |
 | network capture | libsimnet, libsimshim in the app | files in `<device>/data/x86sim-net/` | launcher core (net.rs) |
 | debugger, profiler | lldb, `x86sim profile` | `/run/user/<uid>/x86sim-dbg-<UDID>-<pid>.sock` | libarm64jit (gdbstub.cpp, prof.cpp) |

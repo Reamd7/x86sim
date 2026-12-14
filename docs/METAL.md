@@ -91,8 +91,9 @@ Cross-process IOSurfaces (`com.apple.IOSurface.Remote`, host/iosurfaced/iosurfac
 ## Gating
 
 `x86sim ctl mksimdevice` (core mksimdevice.rs) adds the `com.x86sim.metalhostd` job only when `X86SIM_METAL` is set and not `0`.
-`x86sim ctl boot` (core `boot/mtlvk.rs`) starts this boot's mtlvk on `mtlvk<key>.sock` in its state dir (log
-`mtlvk<key>.log`; the key names the GPU choice, see [GPU selection](#gpu-selection)), or shares a
+`x86sim ctl boot` (core `boot/mtlvk.rs`) starts this boot's mtlvk on `mtlvk<key>.sock` in its socket dir (log
+`mtlvk<key>.log` beside it; the socket dir is `x86sim-st-<hash of the state dir>` in the run dir, short whatever the
+root, #455; the key names the GPU choice, see [GPU selection](#gpu-selection)), or shares a
 running one (`A64_MTLVK_SOCKET`), and waits up to 5 s for the socket. If mtlvk does not come up, it boots with
 `X86SIM_METAL=0`:
 - `X86SIM_METAL=1`: `com.apple.metal.simulator.mtlprobe` only (the test client).
@@ -192,7 +193,7 @@ and the one a running device renders on.
   falls back to mtlvk's own pick; the boot's log names the device used and warns when `cpu` got a GPU.
 - **One mtlvk per GPU choice**: the boot derives a key from the choice (`boot::mtlvk::key`: none for auto, `-cpu`,
   `-i<n>` for an index, else `-` and the first 8 hex digits of the UUID) and runs that choice's mtlvk at
-  `<state dir>/mtlvk<key>.{sock,pid,log}`. Devices that want the same GPU share one mtlvk (it keeps an object table per
+  `<socket dir>/mtlvk<key>.{sock,pid,log}`. Devices that want the same GPU share one mtlvk (it keeps an object table per
   connection); a device switched to another GPU gets another mtlvk and never reuses or stops the one other devices
   still render through. mtlvk writes the device it chose next to its socket (`mtlvk<key>.gpu`), which is how a
   start finds a helper on the same GPU and how a running device's GPU is shown (`phones_list`'s `gpu_name`, the

@@ -3,7 +3,7 @@
 //! Requests go to host/openurl in the device (crate::openurl), which does what CoreSimulatorBridge does on a Mac.
 //! The commands that answer as Apple's simctl does fail as it does: its message and exit status ([`sim_error`]).
 use crate::appstate::linux_path;
-use crate::boot::proc::ProcId;
+use crate::boot::proc::{Proc, ProcId};
 use crate::exit::fail;
 use crate::instance::Instance;
 use anyhow::{Context, Result};
@@ -61,10 +61,6 @@ impl Dev {
     pub fn running(&self) -> bool {
         crate::devlife::running(&self.dir)
     }
-}
-
-fn proc_pids() -> impl Iterator<Item = u32> {
-    std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok())
 }
 
 /// The pid inside Darling's pid namespace of a Linux process (the last NSpid of its status)
@@ -188,7 +184,7 @@ impl Guest {
                 return Some(found);
             }
         }
-        proc_pids().find_map(candidate)
+        Proc::all().find_map(|p| candidate(p.0))
     }
 }
 
@@ -866,7 +862,9 @@ impl Default for Record {
 
 /// An MP4 from the frame ring (simctl io recordVideo): constant frame rate, the newest frame repeated while nothing
 /// changes; until `stop()` or `secs`. ffmpeg runs in a session of its own and finishes the file after its input
-/// closes, whatever ends the recording. `say`: the progress lines. Answers the frames written.
+/// closes, whatever ends the recording. `say`: the progress lines. Answers the frames written. The caller ignores
+/// SIGPIPE: an ffmpeg that gives up (an encoder that fails) closes its input, and the next frame must fail the write
+/// rather than end the process before it can say the recording failed.
 pub fn record(ring: &Path, out: &Path, o: &Record, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<u64> {
     let (sw, hw) = match o.codec.as_str() {
         "h264" => ("libx264", "h264_nvenc"),
@@ -882,14 +880,16 @@ pub fn record(ring: &Path, out: &Path, o: &Record, stop: &dyn Fn() -> bool, say:
     // a one-frame encode at the recording's size and pixel format: what the encoder must manage for this file
     let works = |enc: &str| {
         let size = format!("color=c=black:s={cw}x{ch}");
-        ffmpeg(&["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", &size, "-frames:v", "1", "-c:v", enc, "-pix_fmt", "yuv420p", "-f", "null", "-"])
-            .is_ok_and(|o| o.status.success())
+        let mut probe = std::process::Command::new("ffmpeg");
+        probe.args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", &size, "-frames:v", "1", "-c:v", enc, "-pix_fmt", "yuv420p", "-f", "null", "-"]);
+        crate::devlife::output_within(&mut probe, Duration::from_secs(10)).is_some_and(|o| o.status.success())
     };
-    let forced = std::env::var("X86SIM_RECORD_ENCODER").ok().filter(|e| !e.is_empty());
+    // X86SIM_RECORD_ENCODER (cli/lib/config.sh): ffmpeg's encoder, no probe
+    let forced = crate::config::get("X86SIM_RECORD_ENCODER");
     let enc = forced.as_deref().unwrap_or_else(|| pick_encoder(&String::from_utf8_lossy(&encoders.stdout), hw, sw, &works));
     let mut cmd = std::process::Command::new("ffmpeg");
     cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", &format!("{}x{h}", stride / 4), "-r", &o.fps.to_string()])
-        .args(["-i", "-", "-vf", &format!("crop={cw}:{ch}:0:0"), "-c:v", enc, "-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+        .args(["-i", "-", "-vf", &format!("crop={cw}:{ch}:0:0,setparams=color_primaries=bt709:color_trc=bt709:colorspace=smpte170m:range=tv"), "-c:v", enc, "-pix_fmt", "yuv420p", "-movflags", "+faststart"])
         .arg(out)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null());
@@ -904,10 +904,6 @@ pub fn record(ring: &Path, out: &Path, o: &Record, stop: &dyn Fn() -> bool, say:
     }
     let mut ff = cmd.spawn().context("x86sim io recordVideo: ffmpeg")?;
     say(&format!("x86sim: recording {} (Ctrl-C to stop)", out.display()));
-    // an ffmpeg that gives up (an encoder that fails) closes its input: the next frame must fail the write, not end
-    // this process by SIGPIPE (the CLI keeps its default action) before it can say the recording failed
-    // SAFETY: signal() with SIG_IGN; the previous action is put back below
-    let sigpipe = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
     let mut stdin = ff.stdin.take();
     let (mut frame, mut seq, mut n) = (f.bgra, f.seq, 0u64);
     // ffmpeg closed its input (it gave up: an encoder that fails), as opposed to stop() before the first frame
@@ -936,8 +932,6 @@ pub fn record(ring: &Path, out: &Path, o: &Record, stop: &dyn Fn() -> bool, say:
         }
     }
     drop(stdin);
-    // SAFETY: restores the action signal() returned above
-    unsafe { libc::signal(libc::SIGPIPE, sigpipe) };
     let status = ff.wait().context("x86sim io recordVideo: ffmpeg")?;
     // a failed encode leaves an empty file: say so instead of "wrote" (#371)
     let size = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
@@ -993,24 +987,22 @@ pub fn spawn_exit(st: Option<i32>) -> i32 {
     }
 }
 
-/// simctl spawn: a program file here is copied into the device's tmp and run; otherwise `prog` is the runtime's (a
-/// path in its root, or a name in its PATH, e.g. `spawn log stream`). Its wait status (run_in_device).
+/// simctl spawn: a program file here runs in place, through the phone's view of the host (`/Volumes/SystemRoot<path>`),
+/// so the libraries next to it load as on a Mac (#445); otherwise `prog` is the runtime's (a path in its root, or a
+/// name in its PATH, e.g. `spawn log stream`). An argument that is a host path (one here, not in the runtime) is
+/// passed through that view too, as a Mac's simulator sees the Mac's files. Its wait status (run_in_device).
 pub fn spawn(dev: &Dev, prog: &str, args: &[String], env: &Map<String, Value>, timeout: f64, out: &mut dyn FnMut(&[u8]), err: &mut dyn FnMut(&str)) -> Result<Option<i32>> {
+    let root = dev.sim_env("SIMULATOR_ROOT").unwrap_or_default();
+    let host = |a: &str| a.starts_with('/') && !a.starts_with(DVIEW) && Path::new(a).exists() && !Path::new(&format!("{}{a}", root.strip_prefix(DVIEW).unwrap_or(&root))).exists();
+    let args: &[String] = &args.iter().map(|a| if host(a) { format!("{DVIEW}{a}") } else { a.clone() }).collect::<Vec<_>>();
     if !Path::new(prog).is_file() {
         let envf = dev.dir.join("sim.env");
         std::fs::metadata(&envf).with_context(|| format!("x86sim spawn: {}", envf.display()))?;
-        let root = dev.sim_env("SIMULATOR_ROOT").unwrap_or_default();
         let path = runtime_program(&root, prog).ok_or_else(|| fail(2, format!("x86sim spawn: no {prog} here or in the simulator")))?;
         return run_in_device(dev, &path, args, env, timeout, out, err);
     }
-    let rel = format!("tmp/x86sim-spawn-{}-{}", rand_hex(8), Path::new(prog).file_name().unwrap_or_default().to_string_lossy());
-    let local = dev.data().join(&rel);
-    std::fs::copy(prog, &local).with_context(|| format!("x86sim spawn: {prog}"))?;
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o755));
-    let r = run_in_device(dev, &rel, args, env, timeout, out, err);
-    let _ = std::fs::remove_file(&local);
-    r
+    let host = std::fs::canonicalize(prog).with_context(|| format!("x86sim spawn: {prog}"))?;
+    run_in_device(dev, &format!("{DVIEW}{}", host.display()), args, env, timeout, out, err)
 }
 
 /// simctl's answer for a command that needs the device booted, when it is not: SimError 405, exit 149
@@ -1071,22 +1063,17 @@ pub fn file_url(path: &str) -> String {
     format!("file://{enc}/")
 }
 
-/// A property list file's top dictionary (XML or binary)
-pub fn plist_dict(p: &Path) -> Option<plist::Dictionary> {
-    plist::Value::from_file(p).ok()?.into_dictionary()
-}
-
 /// The app's English InfoPlist strings (InfoPlist~<device>.strings first, as the bundle loader picks them)
 pub fn bundle_strings(app: &Path, suffix: &str) -> plist::Dictionary {
     let names = [format!("InfoPlist~{suffix}.strings"), "InfoPlist.strings".to_string()];
-    ["en.lproj", "English.lproj", "Base.lproj"].iter().flat_map(|lp| names.iter().map(move |n| app.join(lp).join(n))).find_map(|p| plist_dict(&p)).unwrap_or_default()
+    ["en.lproj", "English.lproj", "Base.lproj"].iter().flat_map(|lp| names.iter().map(move |n| app.join(lp).join(n))).find_map(|p| crate::mksimdevice::read_dict(&p)).unwrap_or_default()
 }
 
 /// simctl appinfo's dictionary for an app, from host/openurl's LSApplicationProxy answer and the bundle's files
 /// (CFBundleName, SBAppTags, App Clip). Paths are this computer's, as get_app_container prints them.
 pub fn appinfo_dict(dev: &Dev, info: &Value) -> Value {
     let path = linux_path(info["Path"].as_str().unwrap_or(""));
-    let plist = plist_dict(&Path::new(&path).join("Info.plist")).unwrap_or_default();
+    let plist = crate::mksimdevice::read_dict(&Path::new(&path).join("Info.plist")).unwrap_or_default();
     let suffix = dev.sim_env("SIMULATOR_LEGACY_ASSET_SUFFIX").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "iphone".into());
     let loc = bundle_strings(Path::new(&path), &suffix);
     let s = |d: &plist::Dictionary, k: &str| d.get(k).and_then(|v| v.as_string()).filter(|v| !v.is_empty()).map(String::from);
@@ -1151,7 +1138,7 @@ pub fn install_app_data(dev: &Dev, pkg: &str) -> Result<()> {
         );
         return Err(bad(&why, "Provide a path to a valid app data package.", "Failed to install the requested app data package"));
     }
-    let bid = plist_dict(&infop).and_then(|p| p.get("CFBundleIdentifier")?.as_string().map(String::from)).unwrap_or_default();
+    let bid = crate::mksimdevice::read_dict(&infop).and_then(|p| p.get("CFBundleIdentifier")?.as_string().map(String::from)).unwrap_or_default();
     let r = if bid.is_empty() { json!({}) } else { request(dev, "container", json!({"bundle": bid}), 60)? };
     if !ok(&r) {
         let why = "The app data package corresponds to an app that isn't currently installed.";
@@ -1215,7 +1202,7 @@ fn copy_tree(s: &Path, t: &Path) -> std::io::Result<()> {
 /// Ends the device's cfprefsd processes (TERM, by pid; launchd starts them on demand, clients reconnect)
 fn restart_cfprefsd(dev: &Dev) {
     let mark = format!("{DVIEW}{}/data", crate::devlife::realpath(&dev.dir).display());
-    for p in proc_pids() {
+    for p in Proc::all().map(|p| p.0) {
         let comm = std::fs::read_to_string(format!("/proc/{p}/comm")).unwrap_or_default();
         let cl = std::fs::read(format!("/proc/{p}/cmdline")).unwrap_or_default();
         let env = std::fs::read(format!("/proc/{p}/environ")).unwrap_or_default();

@@ -649,7 +649,7 @@ fn build_package(a: &Args) -> Result<i32> {
     .into_iter()
     .map(|(k, v): (&str, plist::Value)| (k.to_string(), v))
     .collect();
-    steps::write_plist(&fw.join("Info.plist"), info)?;
+    crate::mksimdevice::write_binary(&fw.join("Info.plist"), info)?;
     let dsym = bin.join(format!("lib{name}.dylib.dSYM"));
     if dsym.is_dir() {
         steps::copy_tree(&dsym, &products.join(format!("{name}.framework.dSYM")))?;

@@ -169,7 +169,7 @@ pub fn shim_path(dir: &str, name: &str) -> Option<PathBuf> {
         None => (dir.to_string(), name),
     };
     let t = TOOLS.iter().find(|t| file_name(t.name) == file && t.places.iter().any(|p| matches!(p, Place::Shims(d) if *d == sub)))?;
-    let d = dev_home().join("shims").join(&sub);
+    let d = wrapper_home(dev_home()).join("shims").join(&sub);
     write_wrapper(&d, t.name).ok()?;
     Some(d.join(file))
 }
@@ -222,13 +222,13 @@ pub const PLATFORMS: &[&str] = &["iPhoneOS", "MacOSX", "AppleTVOS", "WatchOS", "
 /// The directories a place stands for (SdkPlatforms: the platforms the SDK bundle has)
 pub fn dirs(p: Place) -> Vec<PathBuf> {
     match p {
-        Place::Bin => vec![dev_home().join("bin")],
+        Place::Bin => vec![wrapper_home(dev_home()).join("bin")],
         Place::SdkDeveloper => vec![sdk_bundle().join("Developer/usr/bin")],
         Place::SdkPlatforms => {
             let b = sdk_bundle().join("Developer/Platforms");
             PLATFORMS.iter().map(|p| b.join(format!("{p}.platform"))).filter(|d| d.is_dir()).map(|d| d.join("Developer/usr/bin")).collect()
         }
-        Place::Shims(n) => vec![dev_home().join("shims").join(n)],
+        Place::Shims(n) => vec![wrapper_home(dev_home()).join("shims").join(n)],
         Place::Dir(f) => vec![f()],
     }
 }
@@ -241,6 +241,22 @@ pub fn exe() -> PathBuf {
         p
     } else {
         crate::aot::bin()
+    }
+}
+
+/// Whether this x86sim keeps the user's wrappers (#456): an installed one, or the one they run already (or none that
+/// still exists). Another checkout's (a worktree's) leaves them alone and uses its own.
+pub fn owns_wrappers() -> bool {
+    let w = std::fs::read_to_string(dev_home().join("bin/xcrun")).unwrap_or_default();
+    crate::setup::appimage().is_some() || w.split('"').nth(1).is_none_or(|t| Path::new(t) == exe() || !Path::new(t).exists())
+}
+
+/// Where wrappers shared by every x86sim go (`shared`), or this checkout's var/dev-wrappers when it does not own them
+pub fn wrapper_home(shared: PathBuf) -> PathBuf {
+    if owns_wrappers() {
+        shared
+    } else {
+        crate::aot::repo_root().join("var/dev-wrappers")
     }
 }
 
@@ -273,27 +289,29 @@ pub fn write_file(dir: &Path, file: &str, text: &str) -> Result<bool> {
 /// used), the SDK bundle's places when it has a Developer dir, a fixed dir once its setup made it (`pod`, the no-Xcode
 /// shims), the no-Xcode mode's commands and the Developer dir `xcode-select -p` made
 fn targets() -> Vec<(bool, PathBuf, String, String)> {
-    let sdk = sdk_bundle().join("Developer").is_dir();
+    // (the shared places only for the x86sim that owns them)
+    let own = owns_wrappers();
+    let sdk = own && sdk_bundle().join("Developer").is_dir();
     let mut v = vec![];
     for t in TOOLS {
         for &pl in t.places {
             let keep = match pl {
                 Place::SdkDeveloper | Place::SdkPlatforms => sdk,
-                Place::Dir(f) => f().is_dir(),
+                Place::Dir(f) => own && f().is_dir(),
                 Place::Bin | Place::Shims(_) => true,
             };
             let req = !matches!(pl, Place::Bin | Place::Shims(_));
             v.extend(dirs(pl).into_iter().filter(|_| keep).map(|d| (req, d, file_name(t.name).to_string(), wrapper(t.name))));
         }
     }
-    if super::nosdk::home().is_dir() {
+    if own && super::nosdk::home().is_dir() {
         v.extend(super::nosdk::WRAPPERS.iter().map(|(f, cmd)| {
             let p = super::nosdk::home().join(f);
             (true, p.parent().unwrap().to_path_buf(), p.file_name().unwrap().to_string_lossy().into_owned(), wrapper(&format!("nosdk {cmd}")))
         }));
     }
     let dev = xb::helpers::developer_dir().join("usr/bin");
-    if dev.is_dir() {
+    if own && dev.is_dir() {
         v.extend(["xcodebuild", "xcode-select"].map(|t| (true, dev.clone(), t.to_string(), wrapper(t))));
     }
     v

@@ -77,7 +77,7 @@ x86sim device create --model "iPhone 17 Pro" work
 x86sim runtime list all                       # runtimes in Apple's catalogue
 x86sim runtime delete 24K150 --dry-run        # what deleting a version frees (--all: its caches too)
 x86sim device delete work --stop              # the device's folder, state, prefix and frame ring
-x86sim device prune --dry-run                 # LaunchAngels folders left by devices deleted by hand
+x86sim device prune --dry-run                 # LaunchAngels and work folders left by devices deleted by hand
 x86sim gpu work list                          # the host's GPUs and the one this device renders on
 x86sim gpu work set amd                       # auto | cpu | a GPU by name, id or list index; at the next start
 
@@ -117,6 +117,8 @@ x86sim io recordVideo --secs 10 out.mp4       # NVENC if it works, else x264; X8
 x86sim record start out.mp4                   # in the background; record stop finishes the file
 x86sim audio record --secs 5 out.wav          # what the phone plays, as a WAV: peak, RMS, where there was sound
 x86sim audio record start out.wav             # in the background; audio record stop finishes the WAV
+x86sim bluetooth add heart.json               # a virtual Bluetooth LE peripheral apps can scan, connect to and read
+x86sim bluetooth notify HeartSim 2A37 0050    # a notification to the apps subscribed to that characteristic
 x86sim account status                         # the Apple Account sign-in (Xcode downloads, signing)
 ```
 
@@ -161,6 +163,17 @@ To record while you make the sound, as `x86sim record` does for the screen: `x86
 S]` returns at once (it stops by itself after S seconds, default 300), then play the sound, then `x86sim audio record
 stop` finishes the WAV and answers the same object (`audio record status`: is it recording, for how long). Apple's
 simulator has no audio recording.
+
+### Bluetooth
+
+Apple's simulators have no Bluetooth (`CBCentralManager.state` is `.unsupported`), and neither has a device here until
+its `bluetooth` feature is on (off by default; the hub's features, `x86sim aot features set bluetooth on`). `x86sim
+bluetooth [PHONE] add FILE.json` turns it on (from the device's next start) and adds a virtual Bluetooth LE peripheral
+described in JSON: apps' `CBCentralManager` scan, connect, discover, read, write and subscribe to it, and an app's
+`CBPeripheralManager` advertises to the phone's other apps. `remove NAME` disconnects it, `notify NAME CHARACTERISTIC
+VALUE [--text]` sends a notification, `on` / `off` set `.poweredOn` / `.poweredOff`, `list` shows the peripherals and
+who is connected, `log [--follow]` what apps did (JSON lines), `clear` empties that log. iOS only. The peripheral format
+and how it works: [protocols/BLUETOOTH.md](protocols/BLUETOOTH.md).
 
 ### Apple TV screen size
 
@@ -250,8 +263,9 @@ pool tools.
   thread, silent for 3 checks in a row over 10 s or more) shows `hung` in `pool status` and `"hung": true` in MCP
   `phones_list`; it is not handed out, and a free one is restarted (an `apps` reset of a hung device restarts it).
 - **Input**: a device counts as booted only once its input answers too (host/indigohid's socket with backboardd's
-  SimulatorHID registered, Apple's or x86Sim's own; `x86sim wait home` waits for it as well). The boot watch restarts a device whose input
-  has not come up 60 s after its home screen (`A64_INPUT_WAIT`), once per 10 minutes.
+  SimulatorHID registered, Apple's or x86Sim's own; `x86sim wait home` waits for it as well) and its app list
+  (host/openurl's listapps) answers once: `x86sim wait home|app` and the pool's waits return only then. The boot
+  watch restarts a device whose input has not come up 60 s after its home screen (`A64_INPUT_WAIT`), once per 10 minutes.
 - **Fast creation**: members are clones of `<pool>-template`, a device of the pool's model booted once and stopped,
   copied with `cp --reflink=auto` (instant and sharing disk on btrfs / XFS) and given their own paths and UDID. A
   copy is made beside the device folders (`var/.device-a64-<member>.clone-*`) and moved into place whole, so one cut

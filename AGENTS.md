@@ -140,6 +140,7 @@ Paths are relative to `tools/launcher/core/src` (written "core/") unless they st
 | Spawn / kill by PID | `boot::proc::spawn_detached`, `proc::kill(pid, sig)`; `cancel::output(cmd)` (a cancellable `output()`); `devlife::run_within` / `output_within` (with a time limit); under dev/: `dev::sh` (must succeed), `dev::exit_code`, `dev::stream` (output to `say`), `dev::output` | `pkill`, pattern kills, another `run(cmd)` helper |
 | A phone's cgroup / scope | `oom::unit(state_dir)` → `oom::cgroup_dir(unit)`; a process's phone scope: `oom::phone_scope(Proc::cgroup())`; the pids of a scope (recursive): `oom::cgroup_pids`; scope creation: `boot::container::scope`; freeze: `pause.rs` | A new `scope_pids` |
 | Device lookup | `instance::find(key)` (folder, name in any case, or path), `instance::by_id(id)` (folder only), `instance::list()`; `sim::device_dirs(var)` / `sim::devices()`; `sim::is_device`; `instance::pick` (also suffix or UDID); `simdevice::find(arg, scan)` (simctl's `<device>`, incl. `booted`); `mksimdevice::udid(dev)` | Another `var/device-*` scan or name → dir map |
+| A phone's launchd_sim | `devlife::launchd_pid(dir)` (verified against the home marker's pid, else a /proc scan); `devlife::running`; a phone's process tree: `appstate::phone_pids` | Another `launchd_bootstrap.plist` cmdline scan |
 | A device's settings | `instance::load_settings` / `save_settings` (BootSettings); `features.rs` (`features.json`; presets `apply_preset`); `jitconf.rs` (`translator.conf`); `simctl::Dev::sim_env(key)` | Reading `sim.env` by hand |
 | Config and knobs | `config::get("X86SIM_…")`; inside the boot, its config's `var(k)` (the boot's knobs, `A64_*` and `X86SIM_*`, are listed in boot/mod.rs's module doc) | Parsing `x86sim.env` in Rust; a new env switch for something a command already does (e.g. `x86sim aot features preset lean`, `pool up --preset`) |
 | Boot steps | `boot/mod.rs` (start/stop), `boot/prep.rs` (what is written before the container starts), `boot/jobs.rs` (launchd jobs per platform/profile), `boot/container.rs`, `boot/mtlvk.rs`, `bootwatch.rs` (stall guard); `instance::start_as` / `sim::start` from callers | Starting Darling directly |
@@ -147,11 +148,11 @@ Paths are relative to `tools/launcher/core/src` (written "core/") unless they st
 | Limits, queue | `limits.rs` (`limits()`, gates, `Lock`), `queue.rs` (`Who`, `with`, hold/release), docs/LIMITS.md | A second lock or claims file |
 | Pool | `pool.rs` (`dir()`, `with_state`, `wait_home`, leases; private `wait_stopped` / `wait_gone` / `wait_for_reset`: extend these) | Polling pool JSON from elsewhere |
 | AOT / prefetch | `aot.rs` (image, `Paths`, `Config`, `repo_root()`, `scratch()`, `bin()`), `appcache.rs` (app tier: `enqueue`, `pending`, `spawn_drainer`), `services/prefetch.rs`, `key.rs`, `discover.rs`, `placement.rs`; the hub's automatic runs wait on `share/hub/aot.rs` `busy_reason` (pool busy + appcache queue) | A second "wait until idle" check |
-| simctl / app state | `simctl.rs` (`Dev`, `request`, `spawn`, `plist_dict`), `apps.rs` (install/launch, `bundle_id`), `appstate.rs` (`x86sim app-state`), `devctl.rs` (ui, status bar, erase, clone), `simdevice.rs` (device-level), `openurl.rs` | Talking to host/openurl yourself |
+| simctl / app state | `simctl.rs` (`Dev`, `request`, `spawn`), `apps.rs` (install/launch, `bundle_id` of a bundle's Info.plist), `appstate.rs` (`x86sim app-state`), `devctl.rs` (ui, status bar, erase, clone), `simdevice.rs` (device-level), `openurl.rs` | Talking to host/openurl yourself |
 | Dev toolchain paths | `dev::sdk_bundle()` (registered bundle), `dev::darwin_bundle()` (the one a build uses; `darwin_bundle_dir()`: it, or the error a build gives), `dev::platform_dir` / `sdks_dir` / `sdk_path(bundle, plat)` (a platform's dir, SDKs, `<P>.sdk` in it), `dev::dev_home()`, `dev::data_dir(name)`, `dev::work_dir()`, `dev::tempdir(parent, prefix)` (a dir removed when dropped), `dev::env()`, `dev::which`; `dev/shims.rs` (`toolchain()`, `real_swift[c]`, `shim_dir`, Mac-tool shims); `dev/tools.rs` (`TOOLS`, `write_wrapper[s]`, `shim_path`, `exe()`); `dev/xcrun.rs` | Hard-coded `swift-sdks/darwin.artifactbundle` or toolchain paths |
 | An app's JavaScript | `dev/build/js.rs`: its lock file and package manager (`package_manager`), workspace membership, the Node and package manager it pins (`Js::of`, `node_pin`, `pm_pin`), `node_modules` (install), `node_module(dir, file)` (Node's walk-up lookup) | A `node_modules/...` path joined by hand |
 | Globs | `dev/glob.rs`: `fnmatch(pat) -> Regex`, `path_matches(glob, parts)` (`**`) | A new matcher |
-| JSON / plist | `json::print`, `json::value` (outputs with a `schema` field); `simctl::plist_dict`; `rwi::bplist_*`; `mksimdevice::{write_xml, write_binary, read_dict}` | Ad-hoc `to_string_pretty` for a documented output |
+| JSON / plist | `json::print`, `json::value` (outputs with a `schema` field); plist files: `mksimdevice::{read_dict, load_dict, write_xml, write_binary, xml, sorted}` (keys sorted, as plistlib); `rwi::bplist_*` | Ad-hoc `to_string_pretty` for a documented output; another `plist::Value::from_file(..).into_dictionary()` helper |
 | Logging | `log::init(component)`, `log::component`, `log::to_file`, then `tracing` macros; `logs.rs` for a phone's live log tail | `eprintln!` debug output, a log macro of your own |
 | Paths, temp files | `aot::repo_root()`, `aot::scratch()` (never /tmp), `rundir::run_dir()` (sockets, rings), `limits::state_dir()` | `env::temp_dir()`, `/tmp` |
 | Metal knobs | `X86SIM_METAL`, `X86SIM_METAL_RETARGET`, `_FBFETCH`, `_ERRLOG`, `MTLVK_DEVICE` are keys in config.sh. Guest env is set in `mksimdevice.rs` (metalhostd job), the mtlvk helper in `boot/mtlvk.rs`, the binary path in `gpu::mtlvk_bin()`, the GPU choice in `gpu.rs`. docs/METAL.md "Gating", "GPU selection" | A new path for GPU env |
@@ -187,8 +188,11 @@ Paths are relative to `tools/launcher/core/src` (written "core/") unless they st
 - **A fix in Darling, dynarmic or metal2vulkan behaviour:** make it in `external/<repo>` on its `x86sim` branch, not
   as a wrapper here. If you need a temporary workaround here, add a WORKAROUNDS.md row.
 - **A guest binary:** build it with `build/mac-build-arm64-shims.sh <name>` on Linux and commit that output.
-- **Running a command:** check `cancel::output` and `devlife::run_within` before writing another `run(cmd)`.
+- **Running a command:** check `cancel::output` and `devlife::run_within` (and its `output_within_input`, `wait_within`) before
+  writing another `run(cmd)` or a `try_wait` loop with a deadline.
 - **A temp or work dir:** check `aot::scratch()`. For sockets, check `rundir::run_dir()`.
+- **Reading a file as it grows (a log, a reply):** check `logs::complete_lines` (whole lines, a partial one kept) and
+  `openurl::Answers` (a reply in the openurl log).
 
 ## 8. Reviewing pull requests
 

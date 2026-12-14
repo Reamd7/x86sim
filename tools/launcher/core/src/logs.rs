@@ -52,6 +52,26 @@ fn tag(p: &std::path::Path) -> String {
     }
 }
 
+/// A file read as it grows, one appended `chunk` at a time: the whole lines it completes (each with its '\n'; `tail`, a
+/// partial line from the last read, first) and its own partial last line kept in `tail` for the next. Borrowed when
+/// `tail` was empty: a read of a whole run's console is not copied (nor drained line by line, which was quadratic).
+pub(crate) fn complete_lines<'a>(tail: &mut Vec<u8>, chunk: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+    use std::borrow::Cow;
+    let Some(end) = chunk.iter().rposition(|&c| c == b'\n') else {
+        tail.extend_from_slice(chunk);
+        return Cow::Borrowed(&[]);
+    };
+    let (lines, rest) = chunk.split_at(end + 1);
+    let complete = if tail.is_empty() {
+        Cow::Borrowed(lines)
+    } else {
+        tail.extend_from_slice(lines);
+        Cow::Owned(std::mem::take(tail))
+    };
+    tail.extend_from_slice(rest);
+    complete
+}
+
 impl Tail {
     pub fn new(srcs: Vec<Src>) -> Tail {
         Tail { srcs, offs: HashMap::new(), lines: VecDeque::new(), cap: 6000, generation: 0, since: None, next_seq: 0 }
@@ -136,4 +156,25 @@ pub fn split_time(text: &str) -> (Option<&str>, &str) {
         return (Some(&text[11..19.min(end)]), text[end..].trim_start());
     }
     (None, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streamed_lines_preserve_partial_utf8_crlf_blank_lines_and_order() {
+        let bytes = "start\r\n\n☀\nend\nunfinished".as_bytes();
+        for size in 1..=bytes.len() {
+            let (mut tail, mut seen) = (vec![], vec![]);
+            for chunk in bytes.chunks(size) {
+                let lines = complete_lines(&mut tail, chunk);
+                seen.extend(lines.split_inclusive(|&c| c == b'\n').map(<[u8]>::to_vec));
+            }
+            assert_eq!(seen, ["start\r\n", "\n", "☀\n", "end\n"].map(|s| s.as_bytes().to_vec()));
+            assert_eq!(tail, b"unfinished");
+        }
+        let bulk = b"event\n".repeat(50_000);
+        assert!(matches!(complete_lines(&mut vec![], &bulk), std::borrow::Cow::Borrowed(_)));
+    }
 }

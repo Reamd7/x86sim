@@ -102,6 +102,14 @@ pub fn run_dir() -> &'static Path {
     })
 }
 
+/// The sockets of the phone of state dir `st` (mtlvk's, simaudio's and its tap, mDNS, the FoundationModels relay):
+/// `x86sim-st-<hash of st's real path>` in the run dir, short whatever the root (#455, #501: a worktree's state dir was
+/// past sun_path). Made by the boot.
+pub fn sockets(st: &Path) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    run_dir().join(format!("x86sim-st-{:08x}", crate::key::fnv32(crate::devlife::realpath(st).as_os_str().as_bytes())))
+}
+
 /// A ring file's name for a phone: device-a64 -> x86sim-a64-simfb.ring, device-a64-b -> x86sim-a64-b-simfb.ring
 pub fn ring_name(id: &str) -> String {
     format!("x86sim-{}-simfb.ring", id.strip_prefix("device-").unwrap_or(id))

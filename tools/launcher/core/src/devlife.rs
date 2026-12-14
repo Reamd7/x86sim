@@ -201,7 +201,28 @@ pub fn data_procs(dev: &Path) -> usize {
 /// running at the limit, killed (by its pid).
 pub fn run_within(cmd: &mut std::process::Command, limit: std::time::Duration) -> std::io::Result<Option<std::process::Output>> {
     use std::process::Stdio;
-    let mut c = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    wait_within(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?, limit)
+}
+
+/// [`run_within`], None also when it did not start
+pub fn output_within(cmd: &mut std::process::Command, limit: std::time::Duration) -> Option<std::process::Output> {
+    run_within(cmd, limit).ok().flatten()
+}
+
+/// [`output_within`] with `input` written to the command's stdin (then closed)
+pub fn output_within_input(cmd: &mut std::process::Command, input: &[u8], limit: std::time::Duration) -> Option<std::process::Output> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut c = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
+    let (mut sin, data) = (c.stdin.take()?, input.to_vec());
+    // a writer of its own: a command that answers before it read all of its input must not block us
+    std::thread::spawn(move || sin.write_all(&data));
+    wait_within(c, limit).ok().flatten()
+}
+
+/// Waits for a started command at most `limit`, reading its stdout / stderr (where piped) meanwhile, so a command with
+/// more output than a pipe holds does not stall. Ok(None): still running at the limit, killed (by its pid).
+pub fn wait_within(mut c: std::process::Child, limit: std::time::Duration) -> std::io::Result<Option<std::process::Output>> {
     let (o, e) = (crate::cancel::drain(c.stdout.take()), crate::cancel::drain(c.stderr.take()));
     let t0 = std::time::Instant::now();
     loop {
@@ -217,14 +238,33 @@ pub fn run_within(cmd: &mut std::process::Command, limit: std::time::Duration) -
     }
 }
 
-/// [`run_within`], None also when it did not start
-pub fn output_within(cmd: &mut std::process::Command, limit: std::time::Duration) -> Option<std::process::Output> {
-    run_within(cmd, limit).ok().flatten()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commands_within_a_time_limit() {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+        // more output than a pipe holds (64 KiB) on both streams: read meanwhile, not after the exit
+        let big = run_within(Command::new("sh").args(["-c", "head -c 300000 /dev/zero; head -c 200000 /dev/zero >&2"]), Duration::from_secs(20)).unwrap().unwrap();
+        assert!(big.status.success());
+        assert_eq!((big.stdout.len(), big.stderr.len()), (300_000, 200_000));
+        // input on stdin, larger than a pipe too
+        let input = b"line\n".repeat(40_000);
+        let o = output_within_input(&mut Command::new("cat"), &input, Duration::from_secs(20)).unwrap();
+        assert_eq!(o.stdout, input);
+        // still running at the limit: killed, None
+        let t0 = Instant::now();
+        assert!(output_within(Command::new("sleep").arg("30"), Duration::from_millis(200)).is_none());
+        assert!(t0.elapsed() < Duration::from_secs(10));
+        // a command started by the caller (its stdin fed there)
+        let c = Command::new("sh").args(["-c", "echo out; echo err >&2; exit 3"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let o = wait_within(c, Duration::from_secs(20)).unwrap().unwrap();
+        assert_eq!((o.status.code(), &o.stdout[..], &o.stderr[..]), (Some(3), &b"out\n"[..], &b"err\n"[..]));
+        // a program that is not there
+        assert!(run_within(&mut Command::new("/nonexistent/x86sim-test"), Duration::from_secs(1)).is_err());
+    }
 
     #[test]
     fn a_verified_marker_skips_the_scan_but_a_stale_or_absent_one_cannot_hide_a_boot() {

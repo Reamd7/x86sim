@@ -5,7 +5,8 @@ Devices
                        can a phone run on this machine, what is missing: processor, kernel, memory, disk, Vulkan and
                        the GPU a phone gets, Darling (no-root mode or setuid), systemd user manager, runtimes and their
                        pre-translated image, each device (booted, SpringBoard answering); exit 1 when something fails
-  wait [home|app] [s]  wait for the home screen (or an app page) on the framebuffer
+  wait [home|app] [s]  wait for the home screen (or an app page) on the framebuffer, then for its input (home) and
+                       one answer of its app list
   device models|list   arm64 device models (iPhone, iPad, Apple TV, Apple Watch) / devices (var/device-a64*)
   device create --model "iPhone 17 Pro" [name]
                        new arm64 device of that model (var/device-a64-<name>); boot it with A64_DEVICE=<dir>. An Apple TV
@@ -17,9 +18,10 @@ Devices
                        folder; with an older Darling, --privileged does through pkexec (else it is reported; exit 3).
                        path: the folder of a device named by its name, folder, path or UDID
   device prune [--dry-run] [--json]
-                       remove the LaunchAngels folders (runtime/System/Library/LaunchAngels/.x86sim-<device>) of
-                       devices that are gone; never one of a device that exists or runs. Also stops phones that run
-                       with no device (their folder gone or half made)
+                       remove the LaunchAngels folders (runtime/System/Library/LaunchAngels/.x86sim-<hash>-<device>)
+                       of devices that are gone; never one of a device that exists or runs. Also removes the prefix
+                       work folders (<scratch>/a64prefix-<name>.workdir) whose prefix is gone, root-owned ones through
+                       Darling's launcher (no password), and stops phones that run with no device
   runtime list [ios|tvos|watchos|all] | url B | fetch B
                        27.x simulator runtimes from Apple (no Mac / Apple ID): fetch downloads build B into runtimes/
   runtime delete B [--all] [--stop] [--yes] [--dry-run] [--json]
@@ -205,6 +207,13 @@ Apps (as xcrun simctl install/uninstall/launch)
                        LLDB on the app: attach to it running, or --launch it stopped before dyld; breakpoints, step,
                        bt all, variables (C / Objective-C; Swift values need swift-lldb), registers, memory
                        (--start / --cmd / --stop: the MCP server's session)
+  bluetooth [PHONE] add FILE.json | remove NAME | list | notify NAME CHARACTERISTIC VALUE [--text] | on | off
+                       | log [--follow] | clear
+                       Bluetooth LE with virtual peripherals (JSON: name, advertisement, RSSI, services, characteristics
+                       with properties, values and notify streams; docs/protocols/BLUETOOTH.md): apps' CBCentralManager
+                       scans, connects, discovers, reads, writes and subscribes, an app's CBPeripheralManager advertises
+                       to the others (host/bluetoothsim stands in for bluetoothd); notify sends a value to subscribed
+                       apps, remove disconnects, log shows what apps did (JSON lines)
   audio [PHONE] record [--secs N] [--json] OUT.wav | record start OUT.wav [--max S] | record stop | record status
                        what the phone plays for N s (default 10, at most 3600; Ctrl-C ends it early; simaudio's tap,
                        every output stream mixed) as a 48 kHz stereo WAV, with peak / RMS and the stretches that had
@@ -247,7 +256,9 @@ Apps (as xcrun simctl install/uninstall/launch)
   xcresulttool ARGS...  Apple's xcresulttool (as xcrun xcresulttool; from your Xcode.xip, run in a booted device: no Mac)
   spawn [--env K=V] [--timeout S] PROGRAM [args...]
                        run a simulator binary in the device (as simctl spawn): its output, its exit status. PROGRAM:
-                       a file here, or the runtime's (a path in it, or a name in its PATH: spawn log stream)
+                       a file here (run in place through /Volumes/SystemRoot: the dylibs next to it load), or the
+                       runtime's (a path in it, or a name in its PATH: spawn log stream). Host-path arguments (not
+                       in the runtime) go through /Volumes/SystemRoot too
   appinfo DEVICE BUNDLEID
                        the installed app's information as simctl prints it (bundle, containers, names, versions, type)
   install_app_data DEVICE PATH.xcappdata

@@ -33,7 +33,7 @@ cli/        x86sim front end (a link to the x86sim binary); cli/libexec: repos.s
 host/       simulator-side code (Mach-O, run inside Darling): simhost (x86_64), arm64host, and arm64 builds under
             host/<name>/arm64 (iOS), arm64-tvos, arm64-watchos, arm64-xros of simfb, indigohid, simhid, simaudio, simax (the
             accessibility reader), simnet (network capture), iosurfaced, metalhostd (+ vkmtl), fpsim2host, fseventsd,
-            netconfig, nisimhost, openurl, mmhost, pairsimhost, coremlc, ideagent (XCTest's IDE session), simswt
+            netconfig, nisimhost, bluetoothsim, openurl, mmhost, pairsimhost, coremlc, ideagent (XCTest's IDE session), simswt
             (Swift Testing's events), xcrt, simshim/{compat,diag}
 linux/      native Linux pieces: arm64jit (the JIT host library), mtlvk (Rust, Metal on Vulkan)
 tests/      sample apps and sdkcov (tests/apps), arm64 JIT tests (tests/arm64), Metal (tests/metal: mtlprobe +
@@ -94,6 +94,9 @@ phone) from the hub's Setup page; see [docs/RELEASE.md](RELEASE.md). From source
    In a git worktree without `external/darling` checked out, point the build at the main checkout's Darling build:
    `X86SIM_DARLING_BUILD=<main checkout>/external/darling/build linux/arm64jit/install.sh` (arm64host takes Darling's
    headers from the tree that build dir was configured from).
+   The dev tools' wrappers (`~/.local/share/x86sim-dev/{bin,shims}`, the SDK bundle's, `xcode-select -p`'s) belong to
+   the x86sim they run: an installed one, or the checkout they point at. Another checkout's x86sim (a worktree's)
+   writes its own into `<checkout>/var/dev-wrappers` and leaves them alone (#456).
    **Testing a JIT build without touching the shared prefix:** install it into a copy of the prefix and boot through
    that copy in a user namespace of its own. The setuid launcher always loads from the prefix it was built for, so a
    copy needs `DARLING_ROOTLESS=1`:
@@ -304,8 +307,6 @@ does. Setting one by hand breaks what sets it or does nothing useful. User setti
 - **Read where nothing passes them in** (x86Sim's own jobs get a fixed environment): `X86SIM_VKMTL_DUMP_DIR`,
   `X86SIM_VKMTL_KEEP_ON_LOSS` (metalhostd), `X86SIM_FP_HOSTVERSION` (fpsim2host), `X86SIM_FSE_DEBUG` (fseventsd; the
   file `$HOME/tmp/x86sim-fseventsd.debug` does the same), `X86SIM_FMRELAY_NO_SIM2HOST` (the relay's Mac end).
-- **Set, with no reader**: `X86SIM_PRIVATE_SHM` (the boot), `X86SIM_METAL_IN_SIM` (mksimdevice), `X86SIM_BOOT_SECS`
-  (config.sh), `X86SIM_FDDBG` (`tests/arm64/run.sh`).
 
 ## Counting a port round
 

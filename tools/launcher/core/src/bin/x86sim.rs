@@ -184,6 +184,7 @@ fn leading(c: &str, a: &[String]) -> bool {
         "documents" | "docs" => not(&["list", "ls", "add", "remove", "rm"]),
         "net" => not(&["capture", "log", "ls", "show", "request", "clear", "mock", "mocks"]),
         "profile" | "debug" => n >= 2 && not(&[]),
+        "bluetooth" => not(&["add", "remove", "rm", "list", "ls", "notify", "on", "off", "log", "clear"]),
         "audio" => not(&["record"]),
         "test" | "xctest" => n >= 2 && not(&["fetch-platform"]) && !f.ends_with(".xctestrun"),
         "start" | "stop" | "restart" | "pause" | "resume" => not(&[]),
@@ -305,6 +306,7 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
         }
         "xcresulttool" => ctl(ctl::xcrt::main, a),
         "debug" => ctl(ctl::debug::main, a),
+        "bluetooth" => ctl(ctl::bluetooth::main, a),
         "audio" => ctl(ctl::audiorec::main, a),
         c if SIMCTL.contains(&c) => ctl(ctl::simctl::main, with(c, a)),
         "limits" => match a.first().map(String::as_str) {
@@ -499,6 +501,7 @@ mod tests {
         let l = |c: &str, a: &[&str]| leading(c, &a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert!(l("launch", &["qa", "com.foo"]) && !l("launch", &["com.foo"]) && l("listapps", &["qa"]));
         assert!(l("gpu", &["qa"]) && !l("gpu", &["list"]) && !l("gpu", &["--json"]));
+        assert!(l("bluetooth", &["qa", "list"]) && !l("bluetooth", &["list"]) && !l("bluetooth", &["notify", "HR", "2A37", "01"]) && !l("bluetooth", &[]));
         assert!(l("audio", &["qa", "record", "o.wav"]) && !l("audio", &["record", "o.wav"]));
         assert!(!l("compare", &["base.png", "--json"]) && l("compare", &["qa", "base.png"]));
         assert!(!l("test", &["a.xctestrun", "--json"]) && !l("test", &["--spm"]) && l("test", &["qa", "--spm"]));

@@ -773,10 +773,13 @@ fn discard(id: &str, log: &mut dyn FnMut(&str)) -> Result<()> {
 
 // ---- boot helpers ----
 
-/// At its home screen, it answers: its input is up (or it has none by design) and its SpringBoard is not silent
-fn answers(inst: &Instance, s: &instance::Status) -> bool {
+/// At its home screen, it answers: its input is up (or it has none by design), its SpringBoard is not silent and its
+/// app list answers within `max` (#443)
+fn answers(inst: &Instance, s: &instance::Status, max: Duration) -> bool {
     let input = crate::health::input(inst);
-    (input.ready() || matches!(input, crate::health::InputState::None(_))) && s.boot_time.is_none_or(|b| crate::liveness::check(inst, b).responsive != Some(false))
+    (input.ready() || matches!(input, crate::health::InputState::None(_)))
+        && s.boot_time.is_none_or(|b| crate::liveness::check(inst, b).responsive != Some(false))
+        && crate::health::apps_answer(inst, max)
 }
 
 /// Waits until the phone is running, at its home screen and answering (restarting a stalled first boot once). A boot
@@ -790,7 +793,7 @@ pub fn wait_home(id: &str, secs: u64, log: &mut dyn FnMut(&str)) -> Result<()> {
     loop {
         let inst = instance::by_id(id).context("device vanished")?;
         if let Some(s) = mon.poll_boot(&inst).as_ref() {
-            if s.phase == instance::Phase::Running && s.home && answers(&inst, s) {
+            if s.phase == instance::Phase::Running && s.home && answers(&inst, s, Duration::from_secs(secs.saturating_sub(t0.elapsed().as_secs()).max(30))) {
                 return Ok(());
             }
             if s.phase == instance::Phase::Off {

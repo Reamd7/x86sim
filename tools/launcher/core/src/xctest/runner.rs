@@ -600,7 +600,7 @@ impl<'c> Runner<'c> {
         }
         let mut sc = Scheme::default();
         for x in &paths {
-            let info = super::targets::read_plist(&x.join("Info.plist")).unwrap_or_default();
+            let info = crate::mksimdevice::load_dict(&x.join("Info.plist")).unwrap_or_default();
             let exe = info.get("CFBundleExecutable").and_then(|v| v.as_string()).map(String::from).unwrap_or_else(|| x.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
             if !sc.image_names.contains(&exe) {
                 sc.image_names.push(exe);
@@ -910,7 +910,7 @@ impl<'c> Runner<'c> {
             if !b.is_empty() {
                 pos += b.len() as u64;
                 raw.write(&b);
-                let lines = parser::complete_lines(&mut buf, &b);
+                let lines = crate::logs::complete_lines(&mut buf, &b);
                 for l in lines.split_inclusive(|&c| c == b'\n') {
                     // (XCTest in an IDE session marks its output for the IDE; Xcode's console has none of the marks)
                     let mut s = String::from_utf8_lossy(&l[..l.len() - 1]).trim_end_matches('\r').replace("XCTestOutputBarrier", "");
@@ -1092,6 +1092,8 @@ impl<'c> Runner<'c> {
             .then(|| Recorder { ring: crate::simctl::device_ring(&self.d), folder: self.work.join(format!("rec-{stem}")), cur: None, done: vec![] });
         if let Some(rc) = &rec {
             let _ = std::fs::create_dir_all(&rc.folder);
+            // SAFETY: signal() with SIG_IGN, for the rest of the run (simctl::record)
+            unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
         }
         let log = self.out.join(format!("{stem}.log"));
         res.log = Some(log.display().to_string());

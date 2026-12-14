@@ -157,6 +157,9 @@ the file with its peak and RMS level and the stretches with sound ([audio-record
 location, permissions, keychain), `screen_compare` checks the screen against a baseline PNG (tolerance, threshold,
 masks, a diff image), and `sim_saved` saves a device's state and makes devices from it ([TESTING.md](TESTING.md#test-setup-environment-screen-compare-saved-devices)).
 
+Bluetooth LE peripherals have no MCP tool: `x86sim bluetooth` ([USAGE.md](USAGE.md#bluetooth)) adds them, sends
+notifications and logs what apps did as JSON lines.
+
 There is no MCP tool for the Apple Account sign-in: agents never get the user's credentials. `x86sim account` and the
 hub's Settings do that ([BUILDING-APPS.md](BUILDING-APPS.md#apple-account)).
 

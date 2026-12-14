@@ -203,11 +203,7 @@ fn host_version() -> String {
 /// launchctl print's text of the host job running the device (Apple: user/<uid>/com.apple.CoreSimulator.SimDevice.
 /// <UDID>): here the Linux process running its launchd_sim
 fn host_launchd_state(d: &Instance) -> Option<String> {
-    let want = format!("/Volumes/SystemRoot{}/data/var/run/launchd_bootstrap.plist", crate::devlife::realpath(&d.dir).display());
-    let pid = std::fs::read_dir("/proc").ok()?.flatten().find_map(|e| {
-        let ok = std::fs::read_to_string(e.path().join("comm")).ok()?.trim() == "launchd_sim" && String::from_utf8_lossy(&std::fs::read(e.path().join("cmdline")).ok()?).contains(&want);
-        ok.then(|| e.file_name().to_string_lossy().into_owned())
-    })?;
+    let pid = crate::devlife::launchd_pid(&d.dir)?;
     let argv: Vec<String> = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?.split(|b| *b == 0).filter(|x| !x.is_empty()).map(|x| format!("\t\t{}", String::from_utf8_lossy(x))).collect();
     let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
     let uid = unsafe { libc::getuid() };

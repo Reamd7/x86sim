@@ -147,11 +147,6 @@ pub fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
     std::fs::set_permissions(dst, std::fs::Permissions::from_mode(mode)).with_context(|| at(src, dst))
 }
 
-/// A binary plist, keys sorted
-pub fn write_plist(p: &Path, d: plist::Dictionary) -> Result<()> {
-    crate::dev::build::xtool::sorted(plist::Value::Dictionary(d)).to_file_binary(p).with_context(|| p.display().to_string())
-}
-
 /// The failure a step left next to its file, for the end of a failed build
 pub fn failed_note(file: &Path) -> std::path::PathBuf {
     file.with_extension("failed")
@@ -375,7 +370,7 @@ fn run_step(f: StepFile) -> Result<i32> {
                 }
             }
             mkdirs(path::dirname(&dst))?;
-            write_plist(Path::new(&dst), info)?;
+            crate::mksimdevice::write_binary(Path::new(&dst), info)?;
             if !pkginfo.is_empty() {
                 std::fs::write(&pkginfo, "APPL????")?;
             }

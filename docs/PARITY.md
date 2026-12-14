@@ -86,6 +86,7 @@ performance metrics); repetitions, retries, time limits, test plan configuration
 | Recording what a device plays | `x86sim audio record [start\|stop\|status]`, MCP `sim_record_audio`: a WAV of every output stream mixed, with peak / RMS and where there was sound | better: Apple's simulator has no audio recording (`simctl io` records video only) | an app's 1 s 440 Hz AVAudioEngine tone on iOS 27.2, recorded with the CLI and MCP (blocking, and start / tap / stop): the WAV's levels and frequency checked with ffmpeg (2026-12-14) |
 | Microphone | simaudio's microphone | same, or better than a Mac without an input device | sdkcov P12 |
 | Cameras | none | same (Apple's simulator has none) | sdkcov |
+| Bluetooth LE | off by default, as Apple's (`CBManager` `.unsupported`); with the device feature `bluetooth`, virtual peripherals from JSON (`x86sim bluetooth`, host/bluetoothsim): scan, connect, GATT reads, writes, notifications, and apps' `CBPeripheralManager` (iOS) | better: Apple's simulator has no Bluetooth | off: sdkcov CoreBluetooth (= Apple); on: a probe app scanning, connecting, reading and getting notifications |
 | Accelerometer, gyroscope, Apple Pencil input | none | gap for Pencil input (unverified on Apple's side); motion sensors: unverified on Apple's side | PencilKit canvas checked with a finger stroke |
 | External displays, CarPlay | one built-in display | gap (Simulator.app: I/O > External Displays) | |
 | Networking, DNS | Linux's network | same | regression apps, sdkcov |
