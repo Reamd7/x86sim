@@ -75,6 +75,13 @@ mod tests {
         // a type given as a list ("boolean" or "string") takes either
         assert_eq!(b(json!([{"tool": "screenshot", "marks": "actionable"}, {"tool": "screenshot", "marks": true}])), None);
     }
+
+    #[test]
+    fn record_audio_arguments() {
+        assert!(all_tools().as_array().unwrap().iter().any(|x| x["name"] == "sim_record_audio"));
+        assert_eq!(unknown_args("sim_record_audio", &json!({"phone": "qa", "action": "stop"})), None);
+        assert!(unknown_args("sim_record_audio", &json!({"phone": "qa", "codec": "h264"})).unwrap().contains("no argument \"codec\""));
+    }
 }
 
 fn tools() -> Value {

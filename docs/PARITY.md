@@ -83,6 +83,7 @@ performance metrics); repetitions, retries, time limits, test plan configuration
 | Language, region, time zone | `locale`, `timezone` | same (time zone applies at the next boot; a new language restarts SpringBoard as on Apple's simulator, and `locale` returns once the new one takes launches) | on phones |
 | Keychain | `keychain reset` | close: no `add-cert` / `add-root-cert` | reset checked with a probe app |
 | Audio output | every device has audio devices; heard on Linux (PipeWire) with `X86SIM_AUDIO=1` and in the browser view (`x86sim serve`) | close | sdkcov audio checks with `X86SIM_AUDIO=1`; the browser view's sound (a 440 Hz tone from AudioDemo) on iPad, Apple TV, Apple Watch and Vision Pro (2026-11-24) |
+| Recording what a device plays | `x86sim audio record [start\|stop\|status]`, MCP `sim_record_audio`: a WAV of every output stream mixed, with peak / RMS and where there was sound | better: Apple's simulator has no audio recording (`simctl io` records video only) | an app's 1 s 440 Hz AVAudioEngine tone on iOS 27.2, recorded with the CLI and MCP (blocking, and start / tap / stop): the WAV's levels and frequency checked with ffmpeg (2026-12-14) |
 | Microphone | simaudio's microphone | same, or better than a Mac without an input device | sdkcov P12 |
 | Cameras | none | same (Apple's simulator has none) | sdkcov |
 | Accelerometer, gyroscope, Apple Pencil input | none | gap for Pencil input (unverified on Apple's side); motion sensors: unverified on Apple's side | PencilKit canvas checked with a finger stroke |
