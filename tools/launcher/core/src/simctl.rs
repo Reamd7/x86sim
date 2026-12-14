@@ -589,7 +589,7 @@ pub fn log_stream(
     let mut live = match device {
         Some(q) => {
             need_booted(dev)?;
-            Some(InDevice::start(dev, &runtime_log(dev)?, &q.args(false), &Map::new())?)
+            Some(InDevice::start(dev, &runtime_log(dev)?, &q.args(false), &Map::new(), true)?)
         }
         None => None,
     };
@@ -709,7 +709,7 @@ fn runtime_log(dev: &Dev) -> Result<String> {
 /// errors to `err`, until it ends or `stop()` (then SIGINT, as Ctrl-C). Its wait status; None when stopped.
 pub fn device_log(dev: &Dev, args: &[String], out: &mut dyn FnMut(&[u8]), err: &mut dyn FnMut(&str), stop: &dyn Fn() -> bool) -> Result<Option<i32>> {
     need_booted(dev)?;
-    let mut p = InDevice::start(dev, &runtime_log(dev)?, args, &Map::new())?;
+    let mut p = InDevice::start(dev, &runtime_log(dev)?, args, &Map::new(), true)?;
     loop {
         if let Some(st) = p.poll(out, err) {
             return Ok(Some(st));
@@ -722,28 +722,33 @@ pub fn device_log(dev: &Dev, args: &[String], out: &mut dyn FnMut(&[u8]), err: &
     }
 }
 
-/// A program the device runs for us (openurl's spawn), its stdout and stderr each to a file of its own in the data dir
-/// and its wait status to "<stdout>.exit" once it ends. The files go with this.
+/// A program the device runs for us (host/openurl posix_spawns it; path: in the device, or relative to its data dir),
+/// its stdout to a file in the data dir, its stderr to a file of its own (`own_err`) or with stdout, and its wait status
+/// to "<stdout>.exit" once it ends. The files go with this.
 pub struct InDevice {
     pub pid: i64,
     out: PathBuf,
-    err: PathBuf,
+    err: Option<PathBuf>,
     exit: PathBuf,
     pos: [u64; 2],
     errpart: Vec<u8>,
 }
 
 impl InDevice {
-    pub fn start(dev: &Dev, path: &str, args: &[String], env: &Map<String, Value>) -> Result<InDevice> {
+    pub fn start(dev: &Dev, path: &str, args: &[String], env: &Map<String, Value>, own_err: bool) -> Result<InDevice> {
         let o = format!("tmp/x86sim-spawn-{}", rand_hex(8));
-        let (out, err) = (format!("{o}.out"), format!("{o}.err"));
-        let r = check(request(dev, "spawn", json!({"path": path, "args": args, "env": env, "stdout": out, "stderr": err}), 60)?, "spawn")?;
+        let (out, err) = (format!("{o}.out"), own_err.then(|| format!("{o}.err")));
+        let mut q = json!({"path": path, "args": args, "env": env, "stdout": out});
+        if let Some(e) = &err {
+            q["stderr"] = json!(e);
+        }
+        let r = check(request(dev, "spawn", q, 60)?, "spawn")?;
         let data = dev.data();
         Ok(InDevice {
             pid: r["pid"].as_i64().unwrap_or(0),
             exit: data.join(format!("{out}.exit")),
             out: data.join(out),
-            err: data.join(err),
+            err: err.map(|e| data.join(e)),
             pos: [0, 0],
             errpart: vec![],
         })
@@ -759,7 +764,9 @@ impl InDevice {
         if !b.is_empty() {
             out(&b);
         }
-        self.errpart.extend(read_on(&self.err, &mut self.pos[1]));
+        if let Some(e) = &self.err {
+            self.errpart.extend(read_on(e, &mut self.pos[1]));
+        }
         if ended && !self.errpart.is_empty() && !self.errpart.ends_with(b"\n") {
             self.errpart.push(b'\n');
         }
@@ -793,7 +800,7 @@ impl InDevice {
 
 impl Drop for InDevice {
     fn drop(&mut self) {
-        for p in [&self.out, &self.err, &self.exit] {
+        for p in [Some(&self.out), self.err.as_ref(), Some(&self.exit)].into_iter().flatten() {
             let _ = std::fs::remove_file(p);
         }
     }
@@ -953,36 +960,21 @@ pub fn runtime_program(root: &str, prog: &str) -> Option<String> {
     cands.into_iter().find(|c| !format!("{c}/").contains("/../") && Path::new(&format!("{host}{c}")).is_file()).map(|c| format!("{root}{c}"))
 }
 
-/// Runs a program in the device (host/openurl posix_spawns it; path: in the device, or relative to its data dir), its
-/// stdout + stderr passed to `out` as they come. Its wait status; None when it outlived `timeout` (a line on `err`).
+/// Runs a program in the device (InDevice), its stdout + stderr passed to `out` as they come. Its wait status; None
+/// when it outlived `timeout` (a line on `err`; it is left running, as before).
 pub fn run_in_device(dev: &Dev, path: &str, args: &[String], env: &Map<String, Value>, timeout: f64, out: &mut dyn FnMut(&[u8]), err: &mut dyn FnMut(&str)) -> Result<Option<i32>> {
-    let o = format!("tmp/x86sim-spawn-{}.out", rand_hex(8));
-    let r = check(request(dev, "spawn", json!({"path": path, "args": args, "env": env, "stdout": o}), 60)?, "spawn")?;
-    let (outf, exitf) = (dev.data().join(&o), dev.data().join(format!("{o}.exit")));
-    let mut pos = 0u64;
+    let mut p = InDevice::start(dev, path, args, env, false)?;
     let end = Instant::now() + Duration::from_secs_f64(timeout.max(0.0));
-    let st = loop {
-        let done = exitf.exists();
-        if let Ok(mut f) = std::fs::File::open(&outf) {
-            let mut b = vec![];
-            let _ = f.seek(SeekFrom::Start(pos)).and_then(|_| f.read_to_end(&mut b));
-            pos += b.len() as u64;
-            if !b.is_empty() {
-                out(&b);
-            }
-        }
-        if done {
-            break Some(std::fs::read_to_string(&exitf).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0));
+    loop {
+        if let Some(st) = p.poll(out, err) {
+            return Ok(Some(st));
         }
         if Instant::now() > end {
-            err(&format!("x86sim spawn: still running after {} s (pid {})", timeout as i64, r["pid"]));
-            break None;
+            err(&format!("x86sim spawn: still running after {} s (pid {})", timeout as i64, p.pid));
+            return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(200));
-    };
-    let _ = std::fs::remove_file(&outf);
-    let _ = std::fs::remove_file(&exitf);
-    Ok(st)
+    }
 }
 
 /// The exit status a wait status gives (a signal: 128 + it); 1 for a program still running
@@ -1423,7 +1415,7 @@ mod tests {
     fn in_device_output() {
         let d = tmp("indevice");
         let (out, err, exit) = (d.join("p.out"), d.join("p.err"), d.join("p.out.exit"));
-        let mut p = InDevice { pid: 7, out: out.clone(), err: err.clone(), exit: exit.clone(), pos: [0, 0], errpart: vec![] };
+        let mut p = InDevice { pid: 7, out: out.clone(), err: Some(err.clone()), exit: exit.clone(), pos: [0, 0], errpart: vec![] };
         let (mut o, mut e) = (Vec::<u8>::new(), Vec::<String>::new());
         assert_eq!(p.poll(&mut |b| o.extend_from_slice(b), &mut |l| e.push(l.into())), None);
         std::fs::write(&out, "line 1\nhalf").unwrap();
