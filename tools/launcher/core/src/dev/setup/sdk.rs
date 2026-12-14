@@ -288,7 +288,7 @@ pub fn build_and_register(src: &Source, say: Say) -> Result<PathBuf> {
     }
     let cache = cache_dir();
     std::fs::create_dir_all(&cache)?;
-    let tmp = super::pods::tempdir(&cache, ".build")?;
+    let tmp = crate::dev::tempdir(&cache, ".build")?;
     let mut c = tc_command(xtool());
     c.args(["sdk", "build"]).arg(from).arg(&tmp.0);
     anyhow::ensure!(stream(c, say)? == 0, "xtool sdk build failed");
