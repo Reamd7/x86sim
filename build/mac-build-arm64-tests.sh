@@ -18,12 +18,17 @@ xcrun -sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.0 -O
 xcrun -sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.0 -O1 -fobjc-arc -framework Foundation -o "$O/threxit.sim" "$S/threxit.m"
 xcrun -sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.0 -O1 -fobjc-arc -framework Foundation -o "$O/plist.sim" "$S/plist.m"
 xcrun -sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.0 -O1 -fobjc-arc -framework Foundation -o "$O/crashsig.sim" "$S/crashsig.m"
+# host/ideagent's attachment fields: a deferred XCTest attachment is read without undefined-key exceptions
+xcrun -sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.0 -O1 -fobjc-arc -Wno-deprecated-declarations -framework Foundation -o "$O/ideagent-attachments.sim" "$S/ideagent-attachments.m"
 # GitHub issue #264: open_dprotected_np & co. with a bad path (EFAULT, not a fault in the thunk), openat_dprotected_np
 xcrun -sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.0 -O1 -fobjc-arc -framework Foundation -o "$O/dprotfault.sim" "$S/dprotfault.m"
 # GitHub issue #264: a program's own XNU system calls (svc #0x80, x16 = number; Unity's indirect form)
 $SIM -O1 -o "$O/rawsvc.sim" "$S/rawsvc.c"
 # probes that had no line here (built by hand from their headers' commands)
 for t in threadstack deadname forkstress sigmaskprobe fcntlprobe setattrprobe gheapzero dualbind; do $SIM -O1 -o "$O/$t.sim" "$S/$t.c"; done
+# GitHub issue #231: a hooking library that rewrites every image's symbol pointers, with libsimshim inserted (the same
+# source builds for tvOS and watchOS: -sdk appletvsimulator / watchsimulator)
+$SIM -o "$O/shimrebind.sim" "$S/shimrebind.c"
 # GitHub issue #231: a stop-the-world GC over many threads, and the library its dyld workers dlopen / dlclose
 $SIM -o "$O/gcsuspend.sim" "$S/gcsuspend.c"
 $SIM -dynamiclib -install_name @rpath/gcsuspend-lib.dylib -o "$O/gcsuspend-lib.dylib" "$S/gcsuspend-lib.c"
@@ -33,6 +38,8 @@ $SIM -o "$O/getstaterun.sim" "$S/getstaterun.c"
 $SIM -Wall -o "$O/dyldscan.sim" "$S/dyldscan.c"
 # and its install race: a memory entry of a 16K unit holding 4K pages of other mappings leaves those alone
 $SIM -Wall -o "$O/memshare.sim" "$S/memshare.c"
+# GitHub issue #439: a memory entry over a ring whose data pages are remapped onto a mirror shares the data pages
+$SIM -Wall -o "$O/ringshare.sim" "$S/ringshare.c"
 # and a null-dereference handler that edits the context while a GC suspends and reads the faulting threads
 $SIM -Wall -o "$O/sigctxgc.sim" "$S/sigctxgc.c"
 xcrun -sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.0 -mcpu=apple-m1 -O1 -o "$O/fp16x.sim" "$S/fp16x.c"

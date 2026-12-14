@@ -3,11 +3,21 @@
 # build/linux-bin first in PATH, where xcrun/codesign/lipo/plutil map to Linux clang + ld64.lld and the SDKs in sdks/.
 #   SDK_IOS / SDK_MAC   the Apple SDKs (make sdks: build/sdk/, or copied from Xcode; never committed)
 #   SIMCC / SIMCC_ARM64 arm64 iOS simulator (min 17.0); MACCC macOS x86_64 (min 10.15, simhost)
+# Sourced by hand (`. build/linux-env.sh`) it finds its own checkout (bash, or the checkout of the current folder);
+# an error then returns instead of closing the interactive shell. The compiler variables hold several words: in zsh
+# use them as ${=SIMCC_ARM64} (or setopt sh_word_split).
+if [ -z "${X:-}${X86SIM_ROOT:-}" ]; then
+	case ${BASH_SOURCE:-$0} in
+	*/build/linux-env.sh) X86SIM_ROOT=$(cd "$(dirname "${BASH_SOURCE:-$0}")/.." && pwd) ;;
+	*) X86SIM_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) ;;
+	esac
+fi
 X=${X:-$X86SIM_ROOT}
+_linux_env_fail() { echo "linux build: $*" >&2; case $- in *i*) return 1 ;; esac; exit 1; }
 SDK_IOS=${SDK_IOS:-$X/sdks/iPhoneSimulator.sdk}
 SDK_MAC=${SDK_MAC:-$X/sdks/MacOSX.sdk}
-[ -d "$SDK_IOS" ] && [ -d "$SDK_MAC" ] || { echo "linux build: missing $SDK_IOS or $SDK_MAC: make sdks (docs/DEVELOPMENT.md)" >&2; exit 1; }
-command -v ld64.lld >/dev/null || { echo "linux build: ld64.lld not found (lld package)" >&2; exit 1; }
+[ -d "$SDK_IOS" ] && [ -d "$SDK_MAC" ] || { _linux_env_fail "missing $SDK_IOS or $SDK_MAC: make sdks (docs/DEVELOPMENT.md)"; return 1; }
+command -v ld64.lld >/dev/null || { _linux_env_fail "ld64.lld not found (lld package)"; return 1; }
 export SDK_IOS SDK_MAC X86SIM_ROOT
 PATH="$X/build/linux-bin:$PATH"; export PATH
 # Apple clang 21 keeps incompatible-pointer-types a warning; upstream clang made it an error

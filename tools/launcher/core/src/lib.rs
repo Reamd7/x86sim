@@ -88,6 +88,8 @@ pub mod macho;
 /// Screenshots that point at elements: marks (outlines with refs), one element cropped
 pub mod marks;
 pub mod mksimdevice;
+/// CoreMotion's sensors for apps (host/simmotion): constant samples and recordings apps read
+pub mod motion;
 /// Network capture of native apps (host/simnet): records, capture on / off, mocks
 pub mod net;
 /// Text in pixels: OCR of frames (snapshot ocr=true, views with no elements)

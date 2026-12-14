@@ -40,13 +40,12 @@ fn die<T>(msg: impl std::fmt::Display) -> Result<T> {
     Err(Exit(1, format!("error: {msg}")).into())
 }
 
-/// The Darwin SDK bundle ($DARWIN_SDK_BUNDLE, else SwiftPM's)
+/// The Darwin SDK bundle (dev::darwin_bundle()); exit 1 without it
 fn sdk_bundle() -> Result<String> {
-    let b = super::shims::bundle();
-    if !b.is_dir() {
-        return die("no darwin SDK bundle (x86sim dev setup registers it in ~/.config/swiftpm/swift-sdks)");
+    match super::darwin_bundle_dir() {
+        Ok(b) => Ok(b.to_string_lossy().into_owned()),
+        Err(why) => die(why),
     }
-    Ok(b.to_string_lossy().into_owned())
 }
 
 /// sdk name -> (platform dir name, triple os, triple environment, deployment target setting)
@@ -190,8 +189,9 @@ impl Build {
             return die(format!("unknown sdk {} ({})", a.sdk, SDKS.iter().map(|x| x.0).collect::<Vec<_>>().join(", ")));
         };
         let bundle = sdk_bundle()?;
-        let platform_dir = path::join(&bundle, &format!("Developer/Platforms/{platform}.platform"));
-        let sdkroot = path::join(&platform_dir, &format!("Developer/SDKs/{platform}.sdk"));
+        let s = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
+        let platform_dir = s(super::platform_dir(Path::new(&bundle), platform));
+        let sdkroot = s(super::sdk_path(Path::new(&bundle), platform));
         if !Path::new(&sdkroot).is_dir() {
             return die(format!("the darwin SDK has no {platform} SDK ({sdkroot})"));
         }
@@ -202,7 +202,14 @@ impl Build {
             .unwrap_or_else(|| "27.0".into());
         let toolchain = path::join(&bundle, "Developer/Toolchains/XcodeDefault.xctoolchain");
         let tc = super::shims::toolchain().to_string_lossy().into_owned();
-        let ar = [Path::new(&tc).join("llvm-ar")].into_iter().find(|p| p.is_file()).or_else(|| super::shims::on_path("llvm-ar")).map_or("ar".into(), |p| p.to_string_lossy().into_owned());
+        // llvm-ar (GNU ar has no --format=darwin): the Swift toolchain's, else that of the Swift `x86sim dev setup swift`
+        // installs (the `swift` first on PATH may be one without it, a distribution's), else any on PATH
+        let ar = [Path::new(&tc).join("llvm-ar"), super::dev_home().join("swift/usr/bin/llvm-ar")]
+            .into_iter()
+            .find(|p| p.is_file())
+            .or_else(|| super::shims::on_path("llvm-ar"))
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let mut shims: Vec<String> = super::shims::path_dirs().iter().map(|d| d.to_string_lossy().into_owned()).collect();
         shims.push(path::join(&platform_dir, "Developer/usr/bin"));
         let mut b = Build {
@@ -213,7 +220,8 @@ impl Build {
             dt_key,
             clang: path::join(&tc, "clang"),
             swiftc: path::join(&tc, "swiftc"),
-            ld: path::join(&bundle, "toolset/bin/ld64.lld"),
+            // x86Sim's wrapper of the bundle's ld64.lld (shims::ld64_xcbuild), the bundle's own when it can't be written
+            ld: super::tools::shim_path("xcbuild", "ld64.lld").map_or_else(|| path::join(&bundle, "toolset/bin/ld64.lld"), |p| p.to_string_lossy().into_owned()),
             bundle,
             platform_dir,
             ctx: vec![("sdk", format!("{}{sdk_version}", a.sdk)), ("arch", "arm64".into()), ("config", a.configuration.clone()), ("variant", "normal".into())],
@@ -547,7 +555,7 @@ const COMMON: &str = "ACTION=build;ARCHS={arch};ARCHS_STANDARD={arch};ARCHS_STAN
     DERIVED_FILES_DIR=$(DERIVED_FILE_DIR);DERIVED_SOURCES_DIR=$(DERIVED_FILE_DIR);OBJECT_FILE_DIR=$(TARGET_TEMP_DIR)/Objects;\
     OBJECT_FILE_DIR_normal=$(OBJECT_FILE_DIR)-normal;MODULE_CACHE_DIR={dd}/ModuleCache.noindex;SHARED_DERIVED_FILE_DIR=$(BUILT_PRODUCTS_DIR)/DerivedSources;\
     DWARF_DSYM_FOLDER_PATH=$(CONFIGURATION_BUILD_DIR);DWARF_DSYM_FILE_NAME=$(FULL_PRODUCT_NAME).dSYM;\
-    SWIFT_OBJC_INTERFACE_HEADER_NAME=$(SWIFT_MODULE_NAME)-Swift.h;OTHER_CPLUSPLUSFLAGS=$(OTHER_CFLAGS);USE_HEADERMAP=YES;HEADERMAP_USES_VFS=$(DEFINES_MODULE);CLANG_CXX_LIBRARY=libc++;\
+    SWIFT_OBJC_INTERFACE_HEADER_NAME=$(SWIFT_MODULE_NAME)-Swift.h;OTHER_CPLUSPLUSFLAGS=$(OTHER_CFLAGS);USE_HEADERMAP=YES;HEADERMAP_USES_VFS=$(DEFINES_MODULE);DEAD_CODE_STRIPPING=YES;CLANG_CXX_LIBRARY=libc++;\
     ENABLE_BITCODE=NO;TARGETED_DEVICE_FAMILY=1;CODE_SIGNING_ALLOWED={signing};CODE_SIGNING_REQUIRED=NO;CODE_SIGN_IDENTITY=;EXPANDED_CODE_SIGN_IDENTITY=;\
     INSTALL_PATH=;SKIP_INSTALL=NO;PODS_PARALLEL_CODE_SIGN=NO;DEBUG_INFORMATION_FORMAT=dwarf;GCC_GENERATE_DEBUGGING_SYMBOLS=YES;XCODE_VERSION_MAJOR=2700;\
     XCODE_VERSION_ACTUAL=2700;XCODE_PRODUCT_BUILD_VERSION=27A0;MAC_OS_X_VERSION_MAJOR=260000;USER={user};HOME={home};\
@@ -641,7 +649,7 @@ fn build_package(a: &Args) -> Result<i32> {
     .into_iter()
     .map(|(k, v): (&str, plist::Value)| (k.to_string(), v))
     .collect();
-    steps::write_plist(&fw.join("Info.plist"), info)?;
+    crate::mksimdevice::write_binary(&fw.join("Info.plist"), info)?;
     let dsym = bin.join(format!("lib{name}.dylib.dSYM"));
     if dsym.is_dir() {
         steps::copy_tree(&dsym, &products.join(format!("{name}.framework.dSYM")))?;

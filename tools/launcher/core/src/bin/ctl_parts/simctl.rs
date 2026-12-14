@@ -104,16 +104,27 @@ enum Cmd {
         #[arg(required = true)]
         files: Vec<String>,
     },
-    /// stream: the os_log of the device's processes as it comes (--app: relaunched with its os_log to a file)
+    /// stream: the device's os_log as it comes, as its own `log stream` prints it (--app: the app relaunched with its
+    /// os_log formatted into a file by libsimshim); show: what logd stored (`log show`, the last 10 minutes)
     Log {
-        #[arg(value_parser = ["stream"])]
-        stream: String,
+        #[arg(value_parser = ["stream", "show"])]
+        what: String,
         #[arg(long)]
         app: Option<String>,
+        /// a process name or pid
         #[arg(long)]
         process: Option<String>,
+        /// only messages containing this text
         #[arg(long = "match")]
         matching: Option<String>,
+        /// the lowest message type shown
+        #[arg(long, value_parser = ["default", "info", "debug"])]
+        level: Option<String>,
+        #[arg(long, value_parser = ["default", "compact", "json", "ndjson", "syslog"])]
+        style: Option<String>,
+        /// show: how far back (30s, 5m, 2h, 1d, boot; default 10m)
+        #[arg(long)]
+        last: Option<String>,
     },
     Io {
         #[command(subcommand)]
@@ -174,6 +185,7 @@ pub fn main(a: Vec<String>) -> Result<i32> {
             }
             let i = x86sim_core::apps::install_at(&dev.dir, app.trim_end_matches('/'))?;
             i.converted.iter().flat_map(|p| &p.notes).for_each(|n| eprintln!("devapp: {n}"));
+            i.notes.iter().for_each(|n| eprintln!("x86sim install: {n}"));
             out(&i.answer)
         }
         Cmd::Uninstall { bundle } => out(&x86sim_core::apps::uninstall_at(&dev.dir, &bundle)?),
@@ -211,16 +223,43 @@ pub fn main(a: Vec<String>) -> Result<i32> {
         }
         Cmd::Privacy { args } => sc::privacy_cmd(&dev, &args)?,
         Cmd::Addmedia { files } => out(&format!("x86sim addmedia: added {}", sc::addmedia(&dev, &files)?)),
-        Cmd::Log { app, mut process, matching, .. } => {
-            if let Some(bid) = app {
+        Cmd::Log { what, app, mut process, matching, level, style, last } => {
+            if let Some(bid) = &app {
                 if process.is_none() {
-                    process = sc::app_info(&dev, &bid)?["CFBundleExecutable"].as_str().map(String::from);
+                    process = sc::app_info(&dev, bid)?["CFBundleExecutable"].as_str().map(String::from);
                 }
-                let r = sc::relaunch_with_oslog(&dev, &bid)?;
-                eprintln!("x86sim: {bid} relaunched with os_log to a file (pid {})", r["pid"]);
             }
-            catch(&[libc::SIGINT]);
-            sc::log_stream(&dev, process.as_deref(), matching.as_deref(), &mut |l| out(l), &stopped);
+            let q = sc::LogQuery { process: process.clone(), matching: matching.clone(), level, style, last };
+            catch(&[libc::SIGINT, libc::SIGTERM]);
+            // a reader that went away (`| head`) stops us as Ctrl-C does: the device's `log` must be ended, not left
+            // running in the phone, so a write to a closed pipe has to fail rather than end us by SIGPIPE (the CLI keeps
+            // its default action) or exit on the spot (out_bytes)
+            // SAFETY: signal() with SIG_IGN, for the rest of this command
+            unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+            let gone = std::cell::Cell::new(false);
+            let stop = || stopped() || gone.get();
+            let mut put = |b: &[u8]| {
+                let mut o = std::io::stdout().lock();
+                if o.write_all(b).and_then(|_| o.flush()).is_err() {
+                    gone.set(true);
+                }
+            };
+            if what == "show" {
+                // an app's (--app): what its executable logged
+                let st = sc::device_log(&dev, &q.args(true), &mut put, &mut |l| eprintln!("{l}"), &stop)?;
+                return Ok(st.map_or(0, |s| sc::spawn_exit(Some(s))));
+            }
+            // stream --app: relaunched with its os_log to a file (not to logd: only the file has it); else the device's
+            // own log stream, and the files of apps launched with --oslog
+            let device = match &app {
+                Some(bid) => {
+                    let r = sc::relaunch_with_oslog(&dev, bid)?;
+                    eprintln!("x86sim: {bid} relaunched with os_log to a file (pid {})", r["pid"]);
+                    None
+                }
+                None => Some(&q),
+            };
+            sc::log_stream(&dev, process.as_deref(), matching.as_deref(), device, &mut |l| put(format!("{l}\n").as_bytes()), &mut |l| eprintln!("{l}"), &stop)?;
         }
         Cmd::Io { cmd: IoCmd::Screenshot { out: o } } => {
             sc::screenshot(&sc::device_ring(&dev), Path::new(&o))?;
@@ -228,6 +267,8 @@ pub fn main(a: Vec<String>) -> Result<i32> {
         }
         Cmd::Io { cmd: IoCmd::RecordVideo { codec, secs, fps, out } } => {
             catch(&[libc::SIGINT, libc::SIGTERM]);
+            // SAFETY: signal() with SIG_IGN, for the rest of this command (sc::record)
+            unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
             sc::record(&sc::device_ring(&dev), &out, &sc::Record { codec, secs, fps }, &stopped, &mut |l| eprintln!("{l}"))?;
         }
         Cmd::Appinfo { bundle } => out(&sc::appinfo(&dev, &bundle)?),
@@ -256,7 +297,7 @@ fn launch(dev: &Dev, mut l: sc::Launch, console: bool, pty: bool, secs: Option<f
         let pid = announce(&l, sc::launch(dev, &l)?);
         // SAFETY: the app holds its own slave now
         unsafe { libc::close(s) };
-        follow(pid, secs, || relay_pty(m));
+        follow(dev, pid, secs, || relay_pty(m));
         return Ok(());
     }
     let mut files = vec![];
@@ -279,7 +320,7 @@ fn launch(dev: &Dev, mut l: sc::Launch, console: bool, pty: bool, secs: Option<f
     }
     let pid = announce(&l, sc::launch(dev, &l)?);
     if console {
-        follow(pid, secs, || copy_new(&mut files));
+        follow(dev, pid, secs, || copy_new(&mut files));
     }
     Ok(())
 }
@@ -294,14 +335,15 @@ fn announce(l: &sc::Launch, pid: i64) -> i64 {
 
 /// Runs `step` (it copies what came; false: the stream ended) until Ctrl-C, `secs` (0: no limit) or the app's exit
 /// (checked every 2 s; then 0.5 s more for the rest)
-fn follow(pid: i64, secs: Option<f64>, mut step: impl FnMut() -> bool) {
+fn follow(dev: &Dev, pid: i64, secs: Option<f64>, mut step: impl FnMut() -> bool) {
+    let watch = sc::AppWatch::default();
     catch(&[libc::SIGINT]);
     let mut until = secs.filter(|s| *s != 0.0).map(|s| Instant::now() + Duration::from_secs_f64(s.max(0.0)));
     let mut checked = Instant::now();
     while !stopped() && until.is_none_or(|u| Instant::now() < u) && step() {
         if pid > 0 && checked.elapsed() > Duration::from_secs(2) {
             checked = Instant::now();
-            if !sc::app_running(pid) {
+            if !watch.follows(dev, pid) {
                 until = Some(until.map_or(Instant::now(), |u| u.min(Instant::now())) + Duration::from_millis(500));
             }
         }

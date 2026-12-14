@@ -26,7 +26,7 @@ const DEVICE_TOOLS: &[&str] = &[
     "app_list", "app_state", "app_logs", "ax_inspect", "ax_audit", "ax_action", "sim_button", "sim_crown", "sim_fold", "sim_shake",
     "sim_orientation", "sim_biometric", "sim_gamepad", "sim_pointer", "sim_system", "sim_keyboard", "sim_memory_warning", "sim_location",
     "sim_privacy", "sim_push", "sim_addmedia", "sim_appinfo", "sim_getenv", "sim_ui", "sim_status_bar", "sim_pasteboard", "sim_locale",
-    "sim_timezone", "sim_keychain_reset", "sim_screenshot", "sim_record_video", "sim_processes", "sim_documents", "net_capture", "net_log",
+    "sim_timezone", "sim_keychain_reset", "sim_screenshot", "sim_record_video", "sim_record_audio", "sim_processes", "sim_documents", "net_capture", "net_log",
     "net_request", "net_mock", "web_targets", "web_eval", "web_console", "web_dom", "web_network", "xctest_run", "profile_start", "profile_stop",
     "file_upload_url", "sim_env", "screen_compare",
 ];
@@ -36,6 +36,7 @@ const PATH_ARGS: &[(&str, &[&str])] = &[
     ("app_install", &["path"]),
     ("screenshot", &["path"]),
     ("sim_record_video", &["path"]),
+    ("sim_record_audio", &["path"]),
     ("sim_screenshot", &["path"]),
     // its "path" (remove) is inside the device's storage, kept there by the tool itself
     ("sim_documents", &["paths"]),

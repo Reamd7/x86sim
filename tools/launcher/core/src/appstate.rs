@@ -2,8 +2,9 @@
 //! Darwin pid inside the phone, as simctl launch answers), state (foreground / background from the app's own simax
 //! reader, suspended when RunningBoard suspended it, not responding when nothing did and its reader still does not
 //! answer), memory and CPU, uptime, and how its last run
-//! ended (launchd's exit line). Processes are found in /proc below the phone's launchd_sim, by the app's executable
-//! path, as simctl's pidof (crate::simctl::pidof) does.
+//! ended (launchd's exit line, since the phone's last pool reset). Processes are found in /proc below the phone's
+//! launchd_sim, by the app's executable path, as simctl's pidof (crate::simctl::pidof) does.
+use crate::boot::proc::ProcId;
 use crate::instance::Instance;
 use crate::json::Schema;
 use crate::procs::{mb, status_kb};
@@ -130,21 +131,9 @@ pub(crate) fn scan() -> HashMap<u32, Row> {
     m
 }
 
-/// The phone's processes: its launchd_sim and everything below it (Linux pids)
+/// The phone's processes: its launchd_sim (devlife::launchd_pid) and everything below it in `procs` (Linux pids)
 pub(crate) fn phone_pids(inst: &Instance, procs: &HashMap<u32, Row>) -> Vec<u32> {
-    let markers: Vec<String> = inst.dir_forms().iter().map(|d| format!("/Volumes/SystemRoot{d}/data/var/run/launchd_bootstrap.plist")).collect();
-    let Some(l) = procs
-        .iter()
-        .find(|(p, r)| {
-            r.comm == "launchd_sim" && {
-                let c = read(&format!("/proc/{p}/cmdline"));
-                markers.iter().any(|m| c.contains(m))
-            }
-        })
-        .map(|(p, _)| *p)
-    else {
-        return vec![];
-    };
+    let Some(l) = crate::devlife::launchd_pid(&inst.dir) else { return vec![] };
     let mut kids: HashMap<u32, Vec<u32>> = HashMap::new();
     for (p, r) in procs {
         kids.entry(r.ppid).or_default().push(*p);
@@ -267,7 +256,7 @@ fn marked_now(mark: Option<f64>, start: f64) -> bool {
 
 /// The state dir and Darling prefix this boot of the phone uses
 fn dirs(inst: &Instance) -> (PathBuf, PathBuf) {
-    match crate::instance::Monitor::default().poll(std::slice::from_ref(inst)).into_iter().next() {
+    match crate::instance::Monitor::lifecycle(std::slice::from_ref(inst)).into_iter().next() {
         Some(s) => (s.state_dir, s.prefix),
         None => (inst.state_dir.clone(), inst.prefix.clone()),
     }
@@ -278,6 +267,10 @@ fn dirs(inst: &Instance) -> (PathBuf, PathBuf) {
 /// after that were missing)
 pub(crate) fn launchd_log(inst: &Instance) -> String {
     let (state, prefix) = dirs(inst);
+    launchd_log_at(inst, &state, &prefix)
+}
+
+fn launchd_log_at(inst: &Instance, state: &std::path::Path, prefix: &std::path::Path) -> String {
     let own = prefix.join(format!("private/var/tmp/com.apple.CoreSimulator.SimDevice.{}/launchd.log", inst.udid));
     let t = read(&own.to_string_lossy());
     if !t.is_empty() {
@@ -358,6 +351,56 @@ pub fn last_exit_in(log: &str, bundle: &str) -> Option<Exit> {
     exit_lines(log, bundle).next_back().map(exit_of)
 }
 
+/// Where a pool reset marks launchd's log (mark_exits): in the phone's state dir
+fn exits_mark(state: &std::path::Path) -> PathBuf {
+    state.join("app-exits-mark")
+}
+
+/// A pool's "apps" reset hands the phone on without a new boot, so launchd's log of this boot still holds the last
+/// holder's app exits (an app it crashed, uninstalled and then installed again by the next holder showed that crash
+/// as its last exit): marks how far the log goes, and app_state reads the exits after the mark. An app of UNINSTALLED
+/// that was still running is ended by its uninstall, and launchd writes its exit a moment later: the mark waits for
+/// those lines (at most MARK_WAIT)
+pub fn mark_exits(inst: &Instance, uninstalled: &[String]) -> Result<()> {
+    let t0 = std::time::Instant::now();
+    let (state, prefix) = dirs(inst);
+    let mut log = launchd_log_at(inst, &state, &prefix);
+    while uninstalled.iter().any(|b| running_in(&log, b)) && t0.elapsed() < MARK_WAIT {
+        std::thread::sleep(Duration::from_millis(250));
+        log = launchd_log_at(inst, &state, &prefix);
+    }
+    std::fs::write(exits_mark(&state), mark_of(&log))?;
+    Ok(())
+}
+
+/// How long mark_exits waits for the exit lines of the apps an uninstall ended
+const MARK_WAIT: Duration = Duration::from_secs(5);
+
+/// launchd's log says the app's job has a process it has not seen exit: more spawns than exits
+fn running_in(log: &str, bundle: &str) -> bool {
+    let key = format!("UIKitApplication:{bundle}[");
+    log.lines().filter(|l| l.contains(&key) && l.contains("Successfully spawned")).count() > exit_lines(log, bundle).count()
+}
+
+/// The mark of a log: its number of lines (one launchd was still writing counts), and its first line
+fn mark_of(log: &str) -> String {
+    format!("{}\n{}\n", log.lines().count(), log.lines().next().unwrap_or(""))
+}
+
+/// LOG after MARK's lines; all of it without a mark or with another log's (a new boot's, or one launchd rotated:
+/// another first line)
+fn since_mark<'a>(log: &'a str, mark: &str) -> &'a str {
+    let (n, first) = mark.split_once('\n').unwrap_or_default();
+    let Ok(n) = n.trim().parse::<usize>() else { return log };
+    if n == 0 || log.lines().next().unwrap_or("") != first.trim_end_matches('\n') {
+        return log;
+    }
+    match log.match_indices('\n').nth(n - 1) {
+        Some((i, _)) => &log[i + 1..],
+        None => "",
+    }
+}
+
 fn exit_of(l: &str) -> Exit {
     let when = l.split(" (").next().unwrap_or("").trim().to_string();
     let how = l.split_once("exited due to ").or_else(|| l.split_once("exited with ")).map(|(_, r)| r.split(", ran for").next().unwrap_or(r).trim().to_string()).unwrap_or_default();
@@ -382,7 +425,10 @@ pub fn states(inst: &Instance, bundle: Option<&str>) -> Result<AppStates> {
     if let Some(b) = bundle.filter(|b| !apps.contains_key(*b)) {
         return Ok(of(vec![system_state(inst, b)]));
     }
-    let log = launchd_log(inst);
+    // (the exits since the phone's last pool reset: mark_exits)
+    let (state, prefix) = dirs(inst);
+    let log = launchd_log_at(inst, &state, &prefix);
+    let log = since_mark(&log, &read(&exits_mark(&state).to_string_lossy()));
     let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
     let btime: f64 = read("/proc/stat").lines().find_map(|l| l.strip_prefix("btime ")).and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
@@ -431,7 +477,7 @@ pub fn states(inst: &Instance, bundle: Option<&str>) -> Result<AppStates> {
             installed: app.is_some(),
             running: !processes.is_empty(),
             processes,
-            last_exit: last_exit_in(&log, &b).map(|mut e| {
+            last_exit: last_exit_in(log, &b).map(|mut e| {
                 let exe = app.and_then(|a| a["CFBundleExecutable"].as_str()).unwrap_or("");
                 e.reason = line_pid(&e.line).and_then(|p| abort_reason(inst, exe, Some(p), Duration::ZERO));
                 // a SIGKILL the kernel's OOM killer gave this app (its process name, at most 15 characters)
@@ -488,10 +534,19 @@ fn system_state(inst: &Instance, b: &str) -> AppState {
     }
 }
 
+/// The host process that this guest launched. A recycled pid must not make
+/// the original launch succeed, or prolong the wait for an exit.
+fn launched_process(inst: &Instance, pid: u32) -> Option<ProcId> {
+    let procs = scan();
+    phone_pids(inst, &procs).into_iter().find_map(|host| {
+        let r = procs.get(&host)?;
+        (r.state != 'Z' && r.state != 'X' && ns_pid(host) == pid).then_some(ProcId { pid: host, start: r.start })
+    })
+}
+
 /// Is a process with this pid (inside the phone) alive on it
 pub fn alive(inst: &Instance, pid: u32) -> bool {
-    let procs = scan();
-    phone_pids(inst, &procs).into_iter().any(|p| ns_pid(p) == pid && procs.get(&p).is_some_and(|r| r.state != 'Z' && r.state != 'X'))
+    launched_process(inst, pid).is_some_and(ProcId::alive)
 }
 
 /// Why a launch failed, from what launchd logged since (`n0` exit lines before it): "; exit(3) at ..."
@@ -527,9 +582,12 @@ pub fn launch_checked(inst: &Instance, bundle: &str, args: &[String], env: &[(St
     if pid <= 0 {
         bail!("launching {bundle}: no process started (pid {pid}){}", why(inst, bundle, n0));
     }
+    // Resolve the phone's process tree once. Each subsequent check reads
+    // just the launched process's stat, including its original start tick.
+    let app = launched_process(inst, pid as u32);
     let t0 = std::time::Instant::now();
     while t0.elapsed() < LAUNCH_WATCH {
-        if !alive(inst, pid as u32) {
+        if !app.is_some_and(ProcId::alive) {
             let secs = t0.elapsed().as_secs_f64();
             bail!("{bundle} (pid {pid}) died within {secs:.1} s of its launch{}", why(inst, bundle, n0));
         }
@@ -548,15 +606,17 @@ pub fn kill_app(inst: &Instance, bundle: &str) -> Result<Vec<u32>> {
     let hp = app_pids(app, &phone_pids(inst, &procs));
     anyhow::ensure!(!hp.is_empty(), "{bundle} is not running");
     let pids: Vec<u32> = hp.iter().map(|p| ns_pid(*p)).collect();
-    for p in &hp {
-        unsafe {
-            libc::kill(*p as i32, libc::SIGKILL);
+    let targets: Vec<_> = hp.iter().map(|&pid| ProcId { pid, start: procs[&pid].start }).collect();
+    for p in &targets {
+        if p.alive() {
+            unsafe {
+                libc::kill(p.pid as i32, libc::SIGKILL);
+            }
         }
     }
     let t0 = std::time::Instant::now();
     while t0.elapsed() < Duration::from_secs(3) {
-        let now = scan();
-        if hp.iter().all(|p| now.get(p).is_none_or(|r| r.state == 'Z' || r.state == 'X')) {
+        if targets.iter().all(|p| !p.alive()) {
             return Ok(pids);
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -588,6 +648,14 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_rows_give_the_process_identity() {
+        // launch checks and kill_app make a ProcId from a scan row: its start must be the one ProcId reads (ProcId's
+        // own checks, a reused pid and a zombie, are boot::proc's tests)
+        let pid = std::process::id();
+        assert_eq!(Some(ProcId { pid, start: scan()[&pid].start }), ProcId::of(pid));
+    }
 
     #[test]
     fn suspended_or_hung() {
@@ -633,5 +701,33 @@ mod tests {
             Some("translator: signal 11 sent by pid 0 (code 0), no guest action: default action")
         );
         assert_eq!(abort_line("fatal native fault (rip not in JIT code): killing pid 7\n").as_deref(), Some("translator: fatal native fault (rip not in JIT code): killing pid 7"));
+    }
+
+    /// a pooled phone handed on after an "apps" reset keeps its boot and launchd's log: the last holder's crash of an
+    /// app is not the next holder's last exit of the same app (the mark is made at the reset)
+    #[test]
+    fn exits_since_the_pool_reset() {
+        let held = "2026-12-12 22:06:10.000001 (user/501/UIKitApplication:com.x.a[1a2b][rb-legacy] [5101]) <Notice>: Successfully spawned a[5101]\n\
+2026-12-12 22:06:28.000001 (user/501/UIKitApplication:com.x.a[1a2b][rb-legacy] [5101]) <Notice>: exited due to SIGABRT, ran for 14365ms\n";
+        let mark = mark_of(held);
+        // the whole log: the last holder's crash
+        assert_eq!(last_exit_in(held, "com.x.a").unwrap().how, "SIGABRT");
+        assert!(last_exit_in(since_mark(held, &mark), "com.x.a").is_none());
+        // the new holder's own run of the app
+        let now = format!("{held}2026-12-12 22:30:00.000001 (user/501/UIKitApplication:com.x.a[3c4d][rb-legacy] [5300]) <Notice>: exited due to exit(3), ran for 5ms\n");
+        assert_eq!(last_exit_in(since_mark(&now, &mark), "com.x.a").unwrap().how, "exit(3)");
+        // a line launchd was still writing at the reset is the last holder's
+        let m = mark_of(&held[..held.len() - 10]);
+        assert!(last_exit_in(since_mark(held, &m), "com.x.a").is_none());
+        assert_eq!(last_exit_in(since_mark(&now, &m), "com.x.a").unwrap().how, "exit(3)");
+        // another boot's log (or a rotated one: another first line), or no mark: all of it
+        let boot = "2026-12-12 23:00:00.000001 (system/com.apple.x) <Notice>: Successfully spawned x[90]\n";
+        assert_eq!(since_mark(boot, &mark), boot);
+        assert_eq!(since_mark(held, ""), held);
+        assert_eq!(since_mark(held, &mark_of("")), held);
+        // the reset's mark waits while an app it uninstalled has no exit line for its last spawn yet
+        assert!(!running_in(held, "com.x.a"));
+        let spawned = held.lines().next().unwrap();
+        assert!(running_in(spawned, "com.x.a") && !running_in(spawned, "com.x.ab"));
     }
 }

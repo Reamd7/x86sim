@@ -18,7 +18,9 @@ design, see [ARCHITECTURE.md](ARCHITECTURE.md), which also has the map of all do
 - **Rust** (stable, via rustup) for `linux/mtlvk` and metal2vulkan.
 - **Python 3** with `PIL` (Pillow) for the build tools and the tests (phones, their setup and the CLI run no Python; `x86sim dev` builds still do). `x86sim io recordVideo` needs `ffmpeg`, and `x86sim dismiss` needs `tesseract`.
 - **Apple's simulator runtimes**, not included: `x86sim runtime fetch` downloads them straight from Apple's catalogue
-  (no Mac, no Apple ID). It needs [`ipsw`](https://github.com/blacktop/ipsw) and 7-Zip.
+  (no Mac, no Apple ID). It needs [`ipsw`](https://github.com/blacktop/ipsw) and 7-Zip. An iOS 26.x runtime also needs
+  `x86sim-dsc-builder` (`build/dsc-builder.sh`) to build its dyld shared cache; fetch looks for it in `bin/`,
+  `linux/dsc-builder/target/` and `PATH`, or at the path in `X86SIM_DSC_BUILDER`.
 - **No Mac.** Everything builds on Linux (AGENTS.md, [LINUX-BUILD.md](LINUX-BUILD.md)). The simulator-side binaries in
   `host/` and `tests/` are committed, and rebuilding them works here: `make sdks` sets up the SDKs without an Apple ID
   (see *Simulator-side binaries*), and Metal shaders compile with Apple's Metal toolchain, a public download, run
@@ -33,7 +35,7 @@ cli/        x86sim front end (a link to the x86sim binary); cli/libexec: repos.s
 host/       simulator-side code (Mach-O, run inside Darling): simhost (x86_64), arm64host, and arm64 builds under
             host/<name>/arm64 (iOS), arm64-tvos, arm64-watchos, arm64-xros of simfb, indigohid, simhid, simaudio, simax (the
             accessibility reader), simnet (network capture), iosurfaced, metalhostd (+ vkmtl), fpsim2host, fseventsd,
-            netconfig, nisimhost, openurl, mmhost, pairsimhost, coremlc, ideagent (XCTest's IDE session), simswt
+            netconfig, nisimhost, bluetoothsim, openurl, mmhost, pairsimhost, coremlc, ideagent (XCTest's IDE session), simswt
             (Swift Testing's events), xcrt, simshim/{compat,diag}
 linux/      native Linux pieces: arm64jit (the JIT host library), mtlvk (Rust, Metal on Vulkan)
 tests/      sample apps and sdkcov (tests/apps), arm64 JIT tests (tests/arm64), Metal (tests/metal: mtlprobe +
@@ -91,6 +93,21 @@ phone) from the hub's Setup page; see [docs/RELEASE.md](RELEASE.md). From source
    make mtlvk                            # Metal on Vulkan
    linux/arm64jit/install.sh             # the arm64 JIT, installed into Darling
    ```
+   In a git worktree without `external/darling` checked out, point the build at the main checkout's Darling build:
+   `X86SIM_DARLING_BUILD=<main checkout>/external/darling/build linux/arm64jit/install.sh` (arm64host takes Darling's
+   headers from the tree that build dir was configured from).
+   The dev tools' wrappers (`~/.local/share/x86sim-dev/{bin,shims}`, the SDK bundle's, `xcode-select -p`'s) belong to
+   the x86sim they run: an installed one, or the checkout they point at. Another checkout's x86sim (a worktree's)
+   writes its own into `<checkout>/var/dev-wrappers` and leaves them alone (#456).
+   **Testing a JIT build without touching the shared prefix:** install it into a copy of the prefix and boot through
+   that copy in a user namespace of its own. The setuid launcher always loads from the prefix it was built for, so a
+   copy needs `DARLING_ROOTLESS=1`:
+   ```sh
+   cp -a "$X86SIM_PREFIX" ~/scratch/jit/prefix
+   X86SIM_PREFIX=~/scratch/jit/prefix ARM64JIT_BUILD=~/scratch/jit/build linux/arm64jit/install.sh
+   X86SIM_PREFIX=~/scratch/jit/prefix DARLING_ROOTLESS=1 A64_DEVICE=var/device-a64-<test phone> A64_KEEP=1 x86sim ctl boot
+   ```
+   Stop it with `x86sim ctl boot --stop` (same environment) and remove the copy afterwards.
 5. **Pre-translate** (optional, much faster boots and app opens):
    `tools/launcher/target/release/x86sim aot --device $PWD/var/device-a64 build --full`, or the hub's
    Pre-translate page.
@@ -123,7 +140,9 @@ x86sim get_app_container com.example.myapp data   # app | data | groups | <group
 x86sim listapps [--json]
 x86sim push com.example.myapp payload.json   # simulated remote notification
 x86sim addmedia photo.jpg clip.mov           # into the Photos library
-x86sim log stream --app com.example.myapp    # the app's os_log (relaunched; --match TEXT filters)
+x86sim log stream --process mobiletimerd    # any process's os_log, as the phone's own `log stream` prints it
+x86sim log show --app com.example.myapp --last 5m   # what logd stored (--match TEXT, --level debug, --style ndjson)
+x86sim log stream --app com.example.myapp    # the app's os_log (relaunched; libsimshim formats it into a file)
 x86sim io recordVideo --secs 10 out.mp4      # also: x86sim io screenshot out.png
 x86sim screenshot shot.png 3    # newest frame, scaled down 3x
 x86sim logs [label] | fps 10
@@ -138,6 +157,32 @@ translation cache / no image), `A64_JOBS=min|slim|std|full`, `A64_DROP="label ..
 text for one job), `X86SIM_INSERT=host/simshim/diag/...` (diagnostic shims, built with `make mac-diag`),
 `X86SIM_MDNS=0`, `X86SIM_JETSAM=0`, `X86SIM_MEM_MAX`. Debugging: `tools/debug/` (`lastcrash.sh`, `stuck.sh <process>`,
 `allstacks.sh`, `sigctx.py`).
+
+Experiments with a device's jobs, read by mksimdevice at each boot (core `mksimdevice.rs`):
+`X86SIM_EAGER=1` (every job with Mach services starts at boot as Apple ships it, not at its first lookup),
+`X86SIM_EAGER_JOBS=label,...` (these too; the boot always adds `com.apple.appconduitd`), `X86SIM_DELAY_SB=1`
+(SpringBoard not at load), `X86SIM_FF_SKIP=label,...` (these jobs' plists keep their feature-flag conditions
+unresolved), `X86SIM_ASSISTANTD=dictation` (the old slim assistantd: its launch events dropped, only the Mach services in
+`X86SIM_ASSISTANTD_MACH`, default `com.apple.assistant.dictation`), `X86SIM_BOOTSTRAP_SYSTEM=1` (a job that runs
+`launchctl bootstrap system` on the daemons dir), `X86SIM_ALWAYS_ON=1` (keeps the model's always-on display, which
+x86Sim turns off: SimFramebuffer shows every frame as drawn, so the always-on flipbook showed clocks minutes ahead).
+
+A job sees only the environment launchd_sim gives it, not the boot's: `X86SIM_JOBENV="label:K=V;label:K=V"` adds
+variables to one of the runtime's jobs (e.g. `com.apple.SurfBoard:X86SIM_XR_BLANK=1`). The switches libsimshim reads
+in system processes reach them this way:
+- Workarounds (docs/WORKAROUNDS.md) kept as Apple's: `X86SIM_XR_PULSE=1`, `X86SIM_XR_RUN=0`, `X86SIM_XR_BLANK=1`,
+  `X86SIM_XR_PRESENCE=0` (visionOS), `X86SIM_CHUIS_FAST=0` (watchOS face snapshots),
+  `X86SIM_XCTEST_BUTTON_SENDER=0` (testmanagerd).
+- Diagnostics (visionOS): `X86SIM_XR_ERRLOG` (wakeboardd logs compositor-layer errors with their userInfo, and Metal
+  shared-texture calls), `X86SIM_XR_EVLOG` (shared event handles as they cross processes), `X86SIM_XR_INLOG` (what
+  RealitySimulation's digitizer input gets), `X86SIM_XR_HOOKS="Class:sel,..."` (the first 40 calls of up to 8
+  one-argument methods).
+- `X86SIM_STATEDUMP=<guest dir>` keeps the job's state-capture handlers; creating `<dir>/req` writes them to
+  `<dir>/<pid>.<n>` (simshim.c has the details).
+- The diagnostic shims for `X86SIM_INSERT` (`host/simshim/diag`) pick their processes by name: `X86SIM_ATTRDIAG`
+  (getattrlist calls; without it the names in the device's `data/oslog.filter`), `X86SIM_CACHEDIAG` (dyld shared-cache
+  lookups by CFBundle's paths, default `com.apple.WebKit.WebContent`), `X86SIM_NILDICT` (dictionaries given a nil
+  object, default `Spotlight`); logs in the device's `var/log/`.
 
 ### FoundationModels through a Mac
 
@@ -154,6 +199,7 @@ and `host/mmhost` in place of the Mac's service, which hands each connection to 
 replays it to the Mac's `modelmanagerd` message for message (`host/mmhost/xpcwire.h`). The model reads available about
 a minute after boot (on Apple's simulator too: `generativeexperiencesd`'s boot task decides it). If the Mac can't be
 reached the model stays `modelNotReady`, as on a Mac without the service. Off (the default), none of this runs.
+`X86SIM_FMRELAY_TRACE=1` (the boot's environment) has the Mac end trace each relayed message; `2` also their contents.
 visionOS: as on Apple's simulator the model reads available and generation is refused (ModelManagerError 1026).
 
 ## Simulator-side binaries
@@ -200,6 +246,69 @@ older `metal-toolchain.py` left in `sdks/metal-<build>/` is still found. The vis
 
 A committed binary can be checked against its source this way too: rebuild it and compare (the only differences
 should be the LC_UUID, the code signature and clang's temp-object names in the debug map).
+
+## Change-fit checks
+
+`tests/ci/fit.sh` (CI's `fit` job on every pull request; a second or two, no phone, no SDK) checks that a change fits
+the project; run it before pushing (`--base REV` to compare with something other than origin/main):
+
+- **Settings documented** (`env_knobs.py`): every `X86SIM_*` / `MTLVK_*` variable the code reads is named in
+  `docs/*.md`, `x86sim.env.example` or the CLI help: a setting where its feature is documented, a variable x86Sim
+  sets for itself in [Internal variables](#internal-variables). `tests/ci/env-knobs.baseline` lists the ones that were
+  not when the check came in; document one and drop its line, never add one.
+- **Architecture rules** (`arch_lint.py`, `arch-rules.toml`): only the files listed there read cgroup membership, spell
+  out the Darwin SDK path (`dev::darwin_bundle()`), stop processes by pattern (`pkill`/`killall`/`pgrep -f`; AGENTS.md)
+  or put script files in `/tmp`. A new site is a review question: use the shared helper, or add the file with its reason.
+- **Guest binaries with their sources** (`guest_binaries.py`, `guest-binaries.toml`): CI cannot rebuild the binaries
+  above (their SDKs come from Xcode.xip), so it checks that a source change comes with a rebuild of every platform's
+  binary, that a binary changes only with its source, that each is built for its directory's platform, that a changed
+  one carries no home-directory path, and that the `*.src` hashes beside xcrt, simswt and coremlc are current. A
+  deliberate exception (a comment-only change, a rebuild fixing an older build) is a line in the pull request's
+  description or a commit message: `Guest-binaries: <group> <why>`.
+
+## Internal variables
+
+Read by the code but not settings: x86Sim sets them for its own child processes, or a build script, test or harness
+does. Setting one by hand breaks what sets it or does nothing useful. User settings are documented with their feature.
+
+- **Set by the AppImage's AppRun** (`build/release/AppRun`): `X86SIM_APP` (the payload copy; marks an AppImage run),
+  `X86SIM_VERSION`, `X86SIM_DARLING_ID`, `X86SIM_DARLING_STAGE` (where setup copies Darling from).
+- **Set at build time**: `X86SIM_GIT_VERSION` (core `build.rs`, compiled in; the environment's value is ignored).
+- **Set by cli/lib/config.sh**: `X86SIM_ARCH` (always `arm64`; the boot and the pool set it too; only lengthens the
+  in-device open timeout), `X86SIM_DARLING` (derived from `X86SIM_PREFIX`, which is the setting),
+  `X86SIM_LIMITS_FROM_FILE` (which limits came from a file, so a long-lived parent drops them).
+- **Set by the boot for what it starts**: `X86SIM_DPREFIX` (the phone's own Darling prefix), `X86SIM_AUDIO_PLAYBACK`
+  (from `X86SIM_AUDIO`, for the simaudio service), `X86SIM_FMRELAY_SOCK` (mmhost's relay socket), `X86SIM_HOST_STORE`
+  (netconfig's job), `X86SIM_RWI_SOCKET` (webinspectord's listener path, bound by libsimshim).
+- **Set by the CLI for itself**: `X86SIM_PHONE_GIVEN` (`x86sim --phone` was given), `X86SIM_OSLOG_DIR`
+  (`x86sim launch --oslog`).
+- **Set by `x86sim test` in a test process or the app it drives**: `X86SIM_XCTEST_ATTACHMENTS`,
+  `X86SIM_XCTEST_APP_OUTPUT`, `X86SIM_XCTEST_ENUMERATE`, `X86SIM_SWT_EVENTS`, `X86SIM_SWT_ISSUES`, `X86SIM_SWT_LIST`.
+- **Set by the dev toolchain between Swift Build and its tools** (core `dev/xcodebuild/`, `dev/build/kmp.rs`):
+  `X86SIM_SWBUILD_REAL`, `X86SIM_SWBUILD_EVENTS`, `X86SIM_SWBUILD_CONTINUE_AFTER_ERRORS` (xcodebuild's
+  `-continueBuildingAfterErrors`), `X86SIM_PROVISIONING_REAL`, `X86SIM_SWEETPAD_LLVM` (from the user's
+  `SWEETPAD_LLVM`), `X86SIM_SWIFT_EXEC_MANIFEST` (from the user's `SWIFT_EXEC_MANIFEST` / `SWIFT_EXEC`),
+  `X86SIM_KMP_INIT`, `X86SIM_KMP_XCODE` (Gradle inside an Xcode build phase).
+- **Overrides for x86Sim's developers** (a rebuilt or moved piece): `X86SIM_IDEAGENT` (the ideagent binary `x86sim
+  test` uses for the IDE session), `X86SIM_DARLING_ROOT` (the Darling tree a prefix is healed from, default
+  `darling-prefix/libexec/darling`), `X86SIM_SDKS` (the SDK dir `build/linux-swiftc.sh` and `host/simswt/build.sh`
+  use), `X86SIM_WEB_TOOLS` (`build/web.sh`'s pinned Tailwind, default `~/.cache/x86sim/web-tools`).
+- **Tests, harnesses and fixtures**: `X86SIM_BIN` (the x86sim the repo's tests run), `MTLVK_BIN`
+  (`tests/metal/run-probe-a64.sh`'s own), `X86SIM_LIMITS_DIR`, `X86SIM_LIMITS_PROC`, `X86SIM_LIMITS_SCAN`,
+  `X86SIM_LIMITS_STOP`, `X86SIM_LIMITS_LOAD`, `X86SIM_LIMITS_MEMAVAIL_MB` (limits tests: another state dir, /proc,
+  stop command or readings), `X86SIM_RUN_USER_BASE` (another `/run/user`), `X86SIM_MCP_IDLE_FREE_S` (an MCP session's
+  idle life, default 300), `X86SIM_MCP_TEST_PANIC` (`tests/mcp/panic.sh`), `X86SIM_ASC_API`, `X86SIM_ASC_POLL` (a fake
+  App Store Connect, its poll interval), `X86SIM_TEST_RCODESIGN` (the ship tests' fake rcodesign),
+  `X86SIM_DEVAPP_MAX_MB` (a lower `devapp convert` size cap, never a higher one), `X86SIM_AOT_DEBUG_FAIL` (pre-translate
+  chunks left out as if their builder had died, to test the retry), `X86SIM_XCODEBUILD_NOTES` (the xcodebuild
+  stand-in's own lines to a file, for the parity harness), `X86SIM_OPT` (`build/release/install-helper.sh` in tests),
+  `X86SIM_DARWIN_SDK` (`tests/apps/build-ipa.sh`), `X86SIM_SDK` (`tests/metal/coverage`), `X86SIM_XIP`
+  (`tests/account`), `X86SIM_PHONE_SLOTS` (`tests/dev`), `X86SIM_LAT_DUMP` (`tests/hub-latency`),
+  `X86SIM_DESCRIBE_CORPUS`, `X86SIM_STRAY_PREFIX`, `X86SIM_TEST_SWIFT53`, `X86SIM_TEST_SWIFT53_EXPECT` (ignored or
+  opt-in Rust tests).
+- **Read where nothing passes them in** (x86Sim's own jobs get a fixed environment): `X86SIM_VKMTL_DUMP_DIR`,
+  `X86SIM_VKMTL_KEEP_ON_LOSS` (metalhostd), `X86SIM_FP_HOSTVERSION` (fpsim2host), `X86SIM_FSE_DEBUG` (fseventsd; the
+  file `$HOME/tmp/x86sim-fseventsd.debug` does the same), `X86SIM_FMRELAY_NO_SIM2HOST` (the relay's Mac end).
 
 ## Counting a port round
 

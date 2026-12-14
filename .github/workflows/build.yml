@@ -89,6 +89,13 @@ jobs:
         with:
           path: build/release/out/parts/lavapipe
           key: ${{ steps.keys.outputs.lavapipe }}
+      - name: Cached dscbuilder
+        id: dscbuilder
+        if: ${{ !inputs.fresh }}
+        uses: actions/cache/restore@v4
+        with:
+          path: build/release/out/parts/dscbuilder
+          key: ${{ steps.keys.outputs.dscbuilder }}
 
       - name: Plan
         id: plan
@@ -98,17 +105,18 @@ jobs:
           HIT_mtlvk: ${{ steps.mtlvk.outputs.cache-hit }}
           HIT_launcher: ${{ steps.launcher.outputs.cache-hit }}
           HIT_lavapipe: ${{ steps.lavapipe.outputs.cache-hit }}
+          HIT_dscbuilder: ${{ steps.dscbuilder.outputs.cache-hit }}
           PACK: ${{ inputs.pack }}
         run: |
           rest= hits= cc= rust= any=
           { echo "| component | |"; echo "|---|---|"; } >> "$GITHUB_STEP_SUMMARY"
-          for c in darling arm64jit mtlvk launcher lavapipe; do
+          for c in darling arm64jit mtlvk launcher lavapipe dscbuilder; do
             eval hit=\$HIT_$c
             if [ "$hit" = true ]; then
               hits="$hits $c"; b=false; echo "| $c | cached |" >> "$GITHUB_STEP_SUMMARY"
             else
               b=true any=true; echo "| $c | **built** |" >> "$GITHUB_STEP_SUMMARY"
-              case $c in darling|arm64jit) cc=true ;; mtlvk|launcher) rust=true ;; esac
+              case $c in darling|arm64jit|dscbuilder) cc=true ;; mtlvk|launcher) rust=true ;; esac
               [ $c = darling ] || rest="$rest $c"
             fi
             echo "$c=$b" >> "$GITHUB_OUTPUT"
@@ -202,7 +210,7 @@ jobs:
         run: |
           STEPS="${{ steps.plan.outputs.rest }}" JOBS=$(nproc) build/release/build.sh
           for c in ${{ steps.plan.outputs.rest }}; do build/release/ci.sh collect $c; done
-          rm -rf build/release/out/lavapipe-build   # Mesa's source and build tree: room for packing
+          rm -rf build/release/out/lavapipe-build build/release/out/dscbuilder-build   # source and build trees: room for packing
           ccache -s 2>/dev/null || true
           df -h /
 
@@ -230,6 +238,12 @@ jobs:
         with:
           path: build/release/out/parts/lavapipe
           key: ${{ steps.keys.outputs.lavapipe }}
+      - name: Save dscbuilder
+        if: steps.plan.outputs.dscbuilder == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/release/out/parts/dscbuilder
+          key: ${{ steps.keys.outputs.dscbuilder }}
 
       - name: Logs on failure
         if: failure()

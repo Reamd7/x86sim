@@ -1095,8 +1095,9 @@ fn device_post(srv: &Arc<Server>, inst: &instance::Instance, act: &str, req: &mu
                 return err(400, "not an .app, .ipa or .xcarchive");
             }
             let r = crate::apps::install(inst, &p).map(|r| {
-                json!({"message": format!("Installed {}{} on {}", if r.bundle_id.is_empty() { p.file_name().unwrap_or_default().to_string_lossy().into_owned() } else { r.bundle_id.clone() },
-                    r.converted.as_ref().map(|c| format!(" (a device build: {} converted)", c.kind)).unwrap_or_default(), inst.name)})
+                json!({"message": format!("Installed {}{} on {}{}", if r.bundle_id.is_empty() { p.file_name().unwrap_or_default().to_string_lossy().into_owned() } else { r.bundle_id.clone() },
+                    r.converted.as_ref().map(|c| format!(" (a device build: {} converted)", c.kind)).unwrap_or_default(), inst.name,
+                    r.notes.iter().map(|n| format!(". {n}")).collect::<String>())})
             });
             if req.upload.is_some() {
                 let _ = std::fs::remove_file(&p);

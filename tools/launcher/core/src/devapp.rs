@@ -15,7 +15,8 @@
 //!   - signature: each binary's entitlements are read from its signature (the entitlements slot) before the change and
 //!     put back in an ad-hoc signature (rcodesign, the tool build/linux-bin/codesign wraps). Darling's csops serves the
 //!     signature's entitlements when a binary has no __TEXT,__entitlements section (a device build never has one).
-//!     The provisioning profile is left in the bundle (inert in the simulator).
+//!     The provisioning profile is left in the bundle (inert in the simulator), and .dSYM folders (a hosted test
+//!     bundle's, which Xcode writes into the app) are left out of the signing.
 //!
 //! The input is never changed: an .app is copied (reflink where the file system can) to a work dir, and that copy is
 //! converted. A simulator .app passes through untouched.
@@ -271,9 +272,9 @@ fn is_macho(head: &[u8]) -> bool {
     Fat::parse(head).is_some() || matches!(crate::macho::le32(head, 0), Some(MH_MAGIC_64 | MH_MAGIC))
 }
 
-/// Reads a Mach-O file: the arm64 image (from a fat file: its arm64 slice), dropped slices, and an error for a file
-/// without one.
-fn arm64_image(bytes: &[u8]) -> Result<(Vec<u8>, Vec<String>, bool)> {
+/// Select the arm64 bytes in the caller's buffer. Both inspection and conversion
+/// can work on that range without a second copy of every executable and framework.
+fn arm64_range(bytes: &[u8]) -> Result<(std::ops::Range<usize>, Vec<String>, bool)> {
     rd32be(bytes, 0)?; // shorter than a magic: the read's error
     if let Some(fat) = Fat::parse(bytes) {
         let n = rd32be(bytes, 4)? as usize;
@@ -281,9 +282,10 @@ fn arm64_image(bytes: &[u8]) -> Result<(Vec<u8>, Vec<String>, bool)> {
         let pick = slices.iter().find(|a| a.cputype == CPU_TYPE_ARM64 && a.cpusubtype & 0xff != 2);
         let names: Vec<String> = slices.iter().map(|a| cpu_name(a.cputype, a.cpusubtype)).collect();
         let Some(&crate::macho::FatArch { offset: o, size: s, .. }) = pick else { bail!("no arm64 slice (has {})", names.join(", ")) };
-        let slice = usize::try_from(o).ok().zip(usize::try_from(s).ok()).and_then(|(o, s)| bytes.get(o..o.checked_add(s)?)).ok_or_else(|| anyhow::anyhow!("truncated fat slice"))?;
+        let start = usize::try_from(o).context("truncated fat slice")?;
+        let end = usize::try_from(s).ok().and_then(|n| start.checked_add(n)).filter(|&end| end <= bytes.len()).context("truncated fat slice")?;
         let dropped = names.into_iter().filter(|n| n != "arm64").collect();
-        return Ok((slice.to_vec(), dropped, true));
+        return Ok((start..end, dropped, true));
     }
     anyhow::ensure!(bytes.len() >= 12, "truncated Mach-O header");
     if rd32(bytes, 0)? == 0xfeed_face {
@@ -293,7 +295,7 @@ fn arm64_image(bytes: &[u8]) -> Result<(Vec<u8>, Vec<String>, bool)> {
     if cpu != CPU_TYPE_ARM64 || sub & 0xff == 2 {
         bail!("built for {}: only arm64 runs", cpu_name(cpu, sub));
     }
-    Ok((bytes.to_vec(), vec![], false))
+    Ok((0..bytes.len(), vec![], false))
 }
 
 /// Regular files below `root` (symlinks are not followed), sorted
@@ -652,14 +654,14 @@ fn prepare_opts(input: &Path, work: &Path, convert: bool) -> Result<Prepared> {
     for f in &files {
         let rel = f.strip_prefix(&src).unwrap_or(f).to_string_lossy().into_owned();
         let bytes = std::fs::read(f)?;
-        let (img, dropped, _) = match arm64_image(&bytes) {
+        let (range, dropped, _) = match arm64_range(&bytes) {
             Ok(x) => x,
             Err(e) => {
                 problems.push(format!("{rel}: {e}"));
                 continue;
             }
         };
-        let s = scan_thin(&img).with_context(|| rel.clone())?;
+        let s = scan_thin(&bytes[range]).with_context(|| rel.clone())?;
         bins.push(Binary {
             path: rel,
             platform: s.platform,
@@ -711,12 +713,13 @@ fn prepare_opts(input: &Path, work: &Path, convert: bool) -> Result<Prepared> {
     let mut scoped: Vec<(String, PathBuf)> = vec![];
     for b in bins.iter_mut() {
         let p = dst.join(&b.path);
-        let bytes = std::fs::read(&p)?;
-        let (mut img, _, thinned) = arm64_image(&bytes)?;
-        let ents = scan_thin(&img)?.entitlements;
-        let changed = retag_thin(&mut img).with_context(|| b.path.clone())?;
+        let mut bytes = std::fs::read(&p)?;
+        let (range, _, thinned) = arm64_range(&bytes)?;
+        let img = &mut bytes[range];
+        let ents = scan_thin(img)?.entitlements;
+        let changed = retag_thin(img).with_context(|| b.path.clone())?;
         if changed || thinned {
-            std::fs::write(&p, &img)?;
+            std::fs::write(&p, img)?;
             b.changed = true;
         }
         if let Some(e) = ents {
@@ -801,9 +804,58 @@ fn rcodesign() -> Result<PathBuf> {
     dirs.into_iter().map(|d| d.join("rcodesign")).find(|p| p.is_file()).ok_or_else(|| anyhow::anyhow!("rcodesign not found (cargo install apple-codesign): needed to re-sign the converted app"))
 }
 
+/// A bundle's .dSYM folders, moved out beside it while rcodesign signs it and put back when this goes (after an error
+/// too). Xcode writes a hosted test bundle's dSYM into its host app (PlugIns/<Tests>.xctest.dSYM: the test bundle's
+/// DWARF_DSYM_FOLDER_PATH is its TARGET_BUILD_DIR) and seals its files as plain resources; rcodesign signs the DWARF
+/// file in it as nested code and fails ("__LINKEDIT isn't final Mach-O segment": __DWARF comes after it), and its
+/// --exclude does not leave it out
+struct DsymsAside {
+    dir: PathBuf,
+    moved: Vec<(PathBuf, PathBuf)>,
+}
+
+impl DsymsAside {
+    fn new(app: &Path) -> Result<DsymsAside> {
+        let name = app.file_name().unwrap_or_default().to_string_lossy();
+        let dir = app.with_file_name(format!(".{name}.dsyms-{}", std::process::id()));
+        let mut aside = DsymsAside { dir, moved: vec![] };
+        let mut dirs = vec![app.to_path_buf()];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(&d).with_context(|| d.display().to_string())?.flatten() {
+                if !e.file_type().is_ok_and(|t| t.is_dir()) {
+                    continue;
+                }
+                if e.path().extension().is_some_and(|x| x == "dSYM") {
+                    let to = aside.dir.join(aside.moved.len().to_string());
+                    std::fs::create_dir_all(&to)?;
+                    let to = to.join(e.file_name());
+                    std::fs::rename(e.path(), &to).with_context(|| format!("moving {} aside while signing", e.path().display()))?;
+                    aside.moved.push((e.path(), to));
+                } else {
+                    dirs.push(e.path());
+                }
+            }
+        }
+        Ok(aside)
+    }
+}
+
+impl Drop for DsymsAside {
+    fn drop(&mut self) {
+        for (at, to) in &self.moved {
+            if let Err(e) = std::fs::rename(to, at) {
+                eprintln!("x86sim: putting {} back: {e}", at.display());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 /// Ad-hoc signs the bundle (nested bundles too, inside out, as rcodesign does) with each binary's own entitlements:
-/// the main executable's unscoped, the others scoped by their bundle-relative path.
+/// the main executable's unscoped, the others scoped by their bundle-relative path. Its .dSYM folders are left out
+/// (DsymsAside).
 pub(crate) fn sign(app: &Path, ents: &[(String, PathBuf)]) -> Result<()> {
+    let _aside = DsymsAside::new(app)?;
     let main_exe = info_value(app, "CFBundleExecutable").unwrap_or_default();
     let mut cmd = Command::new(rcodesign()?);
     cmd.arg("sign");
@@ -892,6 +944,16 @@ mod tests {
     }
 
     #[test]
+    fn thin_uses_the_entire_file_buffer() {
+        let thin = macho(&[cmd(&[LC_BUILD_VERSION, 24, 7, 0, 0, 0])], 8192);
+        let (range, dropped, thinned) = arm64_range(&thin).unwrap();
+        assert_eq!(range, 0..thin.len());
+        assert!(dropped.is_empty());
+        assert!(!thinned);
+        assert_eq!(scan_thin(&thin[range]).unwrap().platform, 7);
+    }
+
+    #[test]
     fn fat_keeps_arm64() {
         let thin = macho(&[cmd(&[LC_BUILD_VERSION, 24, 2, 0, 0, 0])], 0);
         let mut fat = vec![];
@@ -901,14 +963,18 @@ mod tests {
         fat.resize(64, 0);
         fat.extend(&thin); // "armv7" slice (content irrelevant)
         fat.extend(&thin);
-        let (img, dropped, thinned) = arm64_image(&fat).unwrap();
+        let (range, dropped, thinned) = arm64_range(&fat).unwrap();
         assert!(thinned);
         assert_eq!(dropped, vec!["armv7".to_string()]);
-        assert_eq!(img, thin);
+        assert_eq!(range, 64 + thin.len()..fat.len());
+        assert_eq!(&fat[range.clone()], thin.as_slice());
+        assert!(retag_thin(&mut fat[range.clone()]).unwrap());
+        assert_eq!(scan_thin(&fat[range]).unwrap().platform, 7);
+        assert_eq!(&fat[64..64 + thin.len()], thin.as_slice());
         // arm64e alone is refused
         let mut e = thin.clone();
         wr32(&mut e, 8, 2).unwrap();
-        assert!(arm64_image(&e).is_err());
+        assert!(arm64_range(&e).is_err());
     }
 
     #[test]
@@ -960,9 +1026,9 @@ mod tests {
         let mut b = macho(&[], 0);
         wr32(&mut b, 20, u32::MAX).unwrap();
         assert!(scan_thin(&b).is_err());
-        // arm64_image: 4 bytes of a thin magic, a fat slice whose offset + size wraps, a huge fat count
-        assert!(arm64_image(&MH_MAGIC_64.to_le_bytes()).is_err());
-        assert!(arm64_image(&[]).is_err());
+        // arm64_range: 4 bytes of a thin magic, a fat slice whose offset + size wraps, a huge fat count
+        assert!(arm64_range(&MH_MAGIC_64.to_le_bytes()).is_err());
+        assert!(arm64_range(&[]).is_err());
         let mut fat = vec![];
         for v in [FAT_MAGIC_64, 1, CPU_TYPE_ARM64, 0] {
             fat.extend(v.to_be_bytes());
@@ -970,12 +1036,12 @@ mod tests {
         fat.extend(u64::MAX.to_be_bytes());
         fat.extend(16u64.to_be_bytes());
         fat.extend(0u64.to_be_bytes());
-        assert!(arm64_image(&fat).is_err());
+        assert!(arm64_range(&fat).is_err());
         let mut fat = vec![];
         for v in [FAT_MAGIC, u32::MAX] {
             fat.extend(v.to_be_bytes());
         }
-        assert!(arm64_image(&fat).is_err());
+        assert!(arm64_range(&fat).is_err());
         // a signature with a huge count and a blob length below its header
         let mut sig = vec![];
         for v in [0xfade_0cc0u32, 0, u32::MAX, 5, 20, 0xfade_7171, 2] {
@@ -1000,7 +1066,7 @@ mod tests {
         for n in 0..base.len() {
             let _ = scan_thin(&base[..n]);
             let _ = retag_thin(&mut base[..n].to_vec());
-            let _ = arm64_image(&base[..n]);
+            let _ = arm64_range(&base[..n]);
         }
         let mut x: u32 = 0x1234_5678;
         for _ in 0..20000 {
@@ -1082,6 +1148,72 @@ mod tests {
         assert!(unpack_tar(&d.join("a.tar"), &d.join("un-hard"), 0, 100).unwrap_err().to_string().contains("bytes"));
         assert!(archive_format(&src.join("Build/B.app/Info.plist")).is_err());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A .dSYM's DWARF file as dsymutil lays it out: MH_DSYM, __TEXT with no file data, __LINKEDIT, then __DWARF
+    fn dwarf_file() -> Vec<u8> {
+        let seg = |name: &str, vmaddr: u64, vmsize: u64, fileoff: u64, filesize: u64| {
+            let mut c = cmd(&[LC_SEGMENT_64, 72]);
+            c.extend(format!("{name:\0<16}").as_bytes());
+            [vmaddr, vmsize, fileoff, filesize].iter().for_each(|v| c.extend(v.to_le_bytes()));
+            c.extend(cmd(&[7, 5, 0, 0]));
+            c
+        };
+        let uuid = cmd(&[0x1b, 24, 1, 2, 3, 4]);
+        let mut b = macho(&[uuid, cmd(&[LC_BUILD_VERSION, 24, 7, 0x1a0000, 0x1b0000, 0]), seg("__TEXT", 0, 0x4000, 0, 0), seg("__LINKEDIT", 0x4000, 0x1000, 0x1000, 0x100), seg("__DWARF", 0x5000, 0x1000, 0x2000, 0x100)], 0);
+        wr32(&mut b, 12, crate::macho::MH_DSYM).unwrap();
+        b.resize(0x2100, 0);
+        b[0x2000..0x2010].copy_from_slice(b"DWARFDWARFDWARF!");
+        b
+    }
+
+    /// A simulator app that install converts (a fat executable: its x86_64 slice goes) with a hosted test bundle's
+    /// .dSYM inside, where Xcode 27.2 writes it (PlugIns/T.xctest.dSYM): signed, the dSYM back in place as it was.
+    /// Before, rcodesign failed on its DWARF file: "__LINKEDIT isn't final Mach-O segment". Needs rcodesign.
+    #[test]
+    fn signing_leaves_dsyms_alone() {
+        if rcodesign().is_err() {
+            return eprintln!("skipped: no rcodesign");
+        }
+        let d = crate::aot::scratch().join(format!("devapp-dsym-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let app = d.join("Demo.app");
+        let sim = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/arm64/bench.sim")).unwrap();
+        let x86 = vec![0u8; 64]; // (its content is not read)
+        let mut fat = vec![];
+        for v in [FAT_MAGIC, 2, 0x0100_0007, 3, 64, x86.len() as u32, 0, CPU_TYPE_ARM64, 0, 64 + x86.len() as u32, sim.len() as u32, 0] {
+            fat.extend(v.to_be_bytes());
+        }
+        fat.resize(64, 0);
+        fat.extend(&x86);
+        fat.extend(&sim);
+        let dwarf = "PlugIns/T.xctest.dSYM/Contents/Resources/DWARF/T";
+        std::fs::create_dir_all(app.join(dwarf).parent().unwrap()).unwrap();
+        std::fs::create_dir_all(app.join("PlugIns/T.xctest")).unwrap();
+        std::fs::write(app.join("Demo"), &fat).unwrap();
+        std::fs::write(app.join("PlugIns/T.xctest/T"), &sim).unwrap();
+        std::fs::write(app.join(dwarf), dwarf_file()).unwrap();
+        let info = |exe: Option<&str>, id: &str, kind: &str| {
+            let mut d = plist::Dictionary::new();
+            if let Some(e) = exe {
+                d.insert("CFBundleExecutable".into(), e.into());
+            }
+            d.insert("CFBundleIdentifier".into(), id.into());
+            d.insert("CFBundlePackageType".into(), kind.into());
+            plist::Value::Dictionary(d)
+        };
+        info(Some("Demo"), "com.x.Demo", "APPL").to_file_xml(app.join("Info.plist")).unwrap();
+        info(Some("T"), "com.x.Demo.T", "BNDL").to_file_xml(app.join("PlugIns/T.xctest/Info.plist")).unwrap();
+        info(None, "com.apple.xcode.dsym.T", "dSYM").to_file_xml(app.join("PlugIns/T.xctest.dSYM/Contents/Info.plist")).unwrap();
+        let work = d.join("work");
+        let p = prepare(&app, &work).unwrap();
+        assert!(p.converted && p.app.starts_with(&work), "{p:?}");
+        assert!(p.app.join("_CodeSignature/CodeResources").is_file());
+        assert!(p.app.join("PlugIns/T.xctest/_CodeSignature/CodeResources").is_file());
+        assert_eq!(std::fs::read(p.app.join(dwarf)).unwrap(), dwarf_file());
+        let beside: Vec<String> = std::fs::read_dir(&work).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(!beside.iter().any(|n| n.contains(".dsyms-")), "{beside:?}");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

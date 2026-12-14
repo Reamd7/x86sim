@@ -9,6 +9,13 @@ pub fn main(args: Vec<String>) -> Result<i32> {
     if matches!(cmd.as_str(), "pbsync" | "applog") {
         super::catch(&[libc::SIGINT]);
     }
+    // applog --follow may run the device's `log stream`: a SIGTERM ends it too, not just us, and so does a reader that
+    // went away (`| head`: the write fails instead of SIGPIPE ending us before it)
+    if cmd == "applog" {
+        super::catch(&[libc::SIGTERM]);
+        // SAFETY: signal() with SIG_IGN, for the rest of this command
+        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+    }
     let (mut out, mut err, mut stdin) = (std::io::stdout(), std::io::stderr(), std::io::stdin());
     Ok(devctl::run(&dev, cmd, rest, &mut devctl::Io { out: &mut out, err: &mut err, stdin: &mut stdin, stop: &super::stopped }))
 }

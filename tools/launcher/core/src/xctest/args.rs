@@ -393,7 +393,7 @@ fn record_run_baselines(a: &Args, run: &Runner, s: &mut Summary) {
     let mut proj = a.baselines_project.clone();
     if proj.is_none() {
         if let Some(x) = &a.xctestrun {
-            if let Ok(d) = targets::read_plist(Path::new(x)) {
+            if let Ok(d) = crate::mksimdevice::load_dict(Path::new(x)) {
                 let ci = d.get("__xctestrun_metadata__").and_then(|m| m.as_dictionary()?.get("ContainerInfo")).or(d.get("ContainerInfo")).and_then(|c| c.as_dictionary());
                 if let (Some(src), Some(n)) = (super::writer::xctestrun_source_root(Path::new(x), &d), ci.and_then(|c| c.get("ContainerName")?.as_string())) {
                     proj = Some(format!("{src}/{n}.xcodeproj"));

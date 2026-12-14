@@ -147,19 +147,6 @@ pub fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
     std::fs::set_permissions(dst, std::fs::Permissions::from_mode(mode)).with_context(|| at(src, dst))
 }
 
-/// A binary plist, keys sorted
-pub fn write_plist(p: &Path, d: plist::Dictionary) -> Result<()> {
-    crate::dev::build::xtool::sorted(plist::Value::Dictionary(d)).to_file_binary(p).with_context(|| p.display().to_string())
-}
-
-fn exit_code(s: std::process::ExitStatus) -> i32 {
-    s.code().unwrap_or(1)
-}
-
-fn run_cmd(c: &mut Command) -> Result<i32> {
-    Ok(exit_code(c.status().with_context(|| format!("running {}", c.get_program().to_string_lossy()))?))
-}
-
 /// The failure a step left next to its file, for the end of a failed build
 pub fn failed_note(file: &Path) -> std::path::PathBuf {
     file.with_extension("failed")
@@ -181,6 +168,18 @@ pub fn run(file: &Path) -> Result<i32> {
     r
 }
 
+fn sh_is_bash() -> bool {
+    std::fs::canonicalize("/bin/sh").is_ok_and(|p| p.file_name().is_some_and(|n| n == "bash"))
+}
+
+/// A phase's script with the `/bin/sh` it calls by path run by bash, where /bin/sh is another shell (dash: Debian,
+/// Ubuntu). Phases call scripts so (Sentry's React Native ones: `/bin/sh `node --print ...`/sentry-xcode.sh`), and
+/// those are often bash, as macOS's /bin/sh is: dash stops at "Syntax error: redirection unexpected"
+fn sh_as_bash(script: &str, bash: &str) -> String {
+    static SH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)(^|[;&|(`]|\$\(|\bexec)([ \t]*)/bin/sh([ \t])").unwrap());
+    SH.replace_all(script, |c: &regex_lite::Captures| format!("{}{}{}{}", &c[1], &c[2], bash, &c[3])).into_owned()
+}
+
 fn run_step(f: StepFile) -> Result<i32> {
     match f.step {
         Step::Prepare { dirs, stamp } => {
@@ -189,6 +188,9 @@ fn run_step(f: StepFile) -> Result<i32> {
         }
         Step::Script { script, script_path, shell, env, cwd, inputs, outputs, input_lists, output_lists, stamp, name } => {
             mkdirs(path::dirname(&script_path))?;
+            // /bin/sh is bash on macOS; scripts written there use bash features
+            let bash = super::super::shims::on_path("bash").map_or("/bin/bash".into(), |p| p.to_string_lossy().into_owned());
+            let script = if sh_is_bash() { script } else { sh_as_bash(&script, &bash) };
             std::fs::write(&script_path, script)?;
             let mut lines = vec![];
             let mut list = |what: &str, xs: &[String]| {
@@ -204,11 +206,9 @@ fn run_step(f: StepFile) -> Result<i32> {
             for o in &outputs {
                 mkdirs(path::dirname(o))?;
             }
-            // /bin/sh is bash on macOS; scripts written there use bash features
-            let shell =
-                if matches!(shell.as_str(), "/bin/sh" | "sh" | "/bin/bash") { super::super::shims::on_path("bash").map_or("/bin/bash".into(), |p| p.to_string_lossy().into_owned()) } else { shell };
+            let shell = if matches!(shell.as_str(), "/bin/sh" | "sh" | "/bin/bash") { bash } else { shell };
             let cmd = format!(". {}\n{}\nexec {} {}\n", path::quote(&env.unwrap_or_default()), lines.join("\n"), path::quote(&shell), path::quote(&script_path));
-            let rc = run_cmd(Command::new("bash").args(["-c", &cmd]).current_dir(&cwd))?;
+            let rc = crate::dev::exit_code(Command::new("bash").args(["-c", &cmd]).current_dir(&cwd))?;
             if rc != 0 {
                 bail!(crate::exit::Exit(rc, format!("error: script phase '{name}' of {} failed (exit {rc})", f.target)));
             }
@@ -253,7 +253,7 @@ fn run_step(f: StepFile) -> Result<i32> {
             args.extend(files);
             let rsp = format!("{obj}.rsp");
             std::fs::write(&rsp, args.iter().map(|a| path::quote(a)).collect::<Vec<_>>().join("\n"))?;
-            let rc = run_cmd(Command::new(&swiftc).arg(format!("@{rsp}")))?;
+            let rc = crate::dev::exit_code(Command::new(&swiftc).arg(format!("@{rsp}")))?;
             if rc != 0 {
                 return Ok(rc);
             }
@@ -263,11 +263,14 @@ fn run_step(f: StepFile) -> Result<i32> {
             }
         }
         Step::Archive { ar, objs, out } => {
+            if ar.is_empty() || ar == "ar" {
+                bail!("no llvm-ar for {out}: the Swift toolchain has none and none is on PATH (`x86sim dev setup swift` installs a Swift that has it)");
+            }
             mkdirs(path::dirname(&out))?;
             let _ = std::fs::remove_file(&out);
             let rsp = format!("{out}.rsp");
             std::fs::write(&rsp, objs.iter().map(|o| path::quote(o)).collect::<Vec<_>>().join("\n"))?;
-            return run_cmd(Command::new(&ar).args(["crs", "--format=darwin", &out, &format!("@{rsp}")]));
+            return crate::dev::exit_code(Command::new(&ar).args(["crs", "--format=darwin", &out, &format!("@{rsp}")]));
         }
         Step::Link { clang, flags, objs, libs, out, filelist } => {
             mkdirs(path::dirname(&out))?;
@@ -285,7 +288,7 @@ fn run_step(f: StepFile) -> Result<i32> {
                 }
             }
             args.extend(["-o".into(), out]);
-            return run_cmd(Command::new(&clang).args(args));
+            return crate::dev::exit_code(Command::new(&clang).args(args));
         }
         Step::Resources { files, dest, stamp, sdk, platform_dir, appicon, accent, min, family, partial, ibtool_tmp } => {
             resources(&files, &dest, &sdk, &platform_dir, &appicon, &accent, &min, &family, &partial, &ibtool_tmp)?;
@@ -367,7 +370,7 @@ fn run_step(f: StepFile) -> Result<i32> {
                 }
             }
             mkdirs(path::dirname(&dst))?;
-            write_plist(Path::new(&dst), info)?;
+            crate::mksimdevice::write_binary(Path::new(&dst), info)?;
             if !pkginfo.is_empty() {
                 std::fs::write(&pkginfo, "APPL????")?;
             }
@@ -514,6 +517,17 @@ fn resources(files: &[(String, String, String)], dst: &str, sdk: &str, platform_
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn phases_call_sh_as_bash() {
+        let b = "/usr/bin/bash";
+        // Sentry's React Native phases (expo prebuild), and the like
+        assert_eq!(super::sh_as_bash("/bin/sh `\"$NODE_BINARY\" --print \"x\"` arg\n", b), "/usr/bin/bash `\"$NODE_BINARY\" --print \"x\"` arg\n");
+        assert_eq!(super::sh_as_bash("set -e\n  /bin/sh -c \"a\" && /bin/sh b.sh; x=$(/bin/sh c.sh)\nexec /bin/sh d.sh\n", b), "set -e\n  /usr/bin/bash -c \"a\" && /usr/bin/bash b.sh; x=$(/usr/bin/bash c.sh)\nexec /usr/bin/bash d.sh\n");
+        // not a command: the shebang, an argument, a path in text, another shell
+        let same = "#!/bin/sh\necho /bin/sh is here\nSHELL=/bin/sh x\n/bin/shellcheck a\nls /bin/sh\n";
+        assert_eq!(super::sh_as_bash(same, b), same);
+    }
+
     #[test]
     fn copy2_read_only() {
         use std::os::unix::fs::PermissionsExt;

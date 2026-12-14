@@ -91,11 +91,7 @@ enum Cmd {
 
 // --- helpers ---------------------------------------------------------------------------------------------------------
 
-pub(crate) fn dict(p: &Path) -> Result<plist::Dictionary> {
-    plist::Value::from_file(p).with_context(|| format!("reading {}", p.display()))?.into_dictionary().with_context(|| format!("{} is not a dictionary", p.display()))
-}
-
-pub(crate) use xtool::{write_binary, xml};
+pub(crate) use xtool::{dict, write_binary, xml};
 
 /// The entries of D named PREFIX*SUFFIX, sorted
 pub(crate) fn glob_dir(d: &Path, prefix: &str, suffix: &str) -> Vec<PathBuf> {
@@ -121,11 +117,11 @@ pub(crate) fn files(d: &Path) -> Vec<PathBuf> {
 
 /// `cp -a`: modes, links and times kept
 pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<()> {
-    super::setup::pods::sh(Command::new("cp").arg("-a").arg(from).arg(to))
+    crate::dev::sh(Command::new("cp").arg("-a").arg(from).arg(to))
 }
 
 pub(crate) fn make_writable(d: &Path) -> Result<()> {
-    super::setup::pods::sh(Command::new("chmod").arg("-R").arg("u+w").arg(d))
+    crate::dev::sh(Command::new("chmod").arg("-R").arg("u+w").arg(d))
 }
 
 /// Removes a tree, read-only parts too (SwiftPM's outputs are)
@@ -192,7 +188,7 @@ fn module_name(exe: &str) -> String {
 /// Step 5: Metadata.appintents for the app and each extension from swift-build's .swiftconstvalues
 fn app_intents(d: &Path, app: &Path, env: &std::collections::HashMap<String, String>) -> Result<()> {
     let ssu = ssu_resources(env);
-    let sdk_root = super::sdk_bundle().join("Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk");
+    let sdk_root = super::sdk_path(&super::sdk_bundle(), "iPhoneOS");
     let inter = d.join(".build/out/Intermediates.noindex");
     let mut all = files(&inter);
     // the order find | sort gave (it orders the enums in the metadata)
@@ -386,7 +382,7 @@ fn ship(d: &Path, a: &Args) -> Result<i32> {
     println!("== 7. Package");
     let name = app.file_stem().unwrap().to_string_lossy().into_owned();
     let ipa = std::path::absolute(d.join(format!("xtool/{name}.ipa")))?;
-    let stage = super::setup::pods::tempdir(&std::env::temp_dir(), &format!("x86sim-ship.{}", sign::uuid4()))?;
+    let stage = super::tempdir(&std::env::temp_dir(), &format!("x86sim-ship.{}", sign::uuid4()))?;
     std::fs::create_dir(stage.0.join("Payload"))?;
     copy_tree(&app, &stage.0.join("Payload").join(app.file_name().unwrap()))?;
     zip_tree(&stage.0, "Payload", &ipa)?;

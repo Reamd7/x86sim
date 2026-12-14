@@ -148,6 +148,147 @@ static int shim_csops(pid_t pid, unsigned int ops, void* useraddr, size_t usersi
 }
 DYLD_INTERPOSE(shim_csops, csops)
 
+// x86Sim: the entitlements installd records for an installed app. The simulator's installd (InstalledContentLibrary's
+// MICodeSigningVerifier) reads a bundle's entitlements with _sim_load_entitlements_blob, which takes them only from the
+// executable's __TEXT,__entitlements section, where Xcode links a simulator build's entitlements. A device build
+// (devapp.rs) and x86Sim's own simulator builds (dev/simsign.rs) carry them in the code signature instead, which the
+// process itself sees at run time (Darling's csops falls back to the signature), so installd registered such an app and
+// its extensions with containermanagerd without entitlements (no com.apple.MobileContainerManager.Entitlements in its
+// code signing info): a lookup of the app groups of that client (cfprefsd's, above) found none. When the section is
+// missing (the real function returns -2 and leaves errno alone), the signature's entitlements blob (slot 5, magic
+// 0xfade7171: the same header + XML the section path returns) is answered the same way: 0 and the blob when it fits,
+// else -1 / ERANGE with its 8-byte header, as the real function answers a short buffer.
+extern int _sim_load_entitlements_blob(const char* path, void* buf, size_t size) __attribute__((weak_import));
+static int shim_signature_entitlements(const char* path, uint8_t* buf, size_t size)
+{
+	int fd = open(path, O_RDONLY), r = -2;
+	uint32_t h[8], magic;
+	uint64_t base = 0;
+	uint8_t* cmds = NULL;
+	if (fd < 0)
+		return -2;
+	if (pread(fd, &magic, 4, 0) != 4)
+		goto out;
+	if (magic == 0xbebafeca) {   // fat (big-endian): the first architecture, as the real function
+		if (pread(fd, h, 28, 0) != 28)
+			goto out;
+		base = OSSwapBigToHostInt32(h[4]);
+	}
+	if (pread(fd, h, 32, base) != 32 || h[0] != 0xfeedfacf || h[5] > (1 << 20))
+		goto out;
+	uint32_t ncmds = h[4], sizeofcmds = h[5], csoff = 0, cssize = 0;
+	cmds = malloc(sizeofcmds);
+	if (!cmds || pread(fd, cmds, sizeofcmds, base + 32) != (ssize_t) sizeofcmds)
+		goto out;
+	// at <= sizeofcmds throughout (a cmdsize past the end stops the walk), so the subtraction cannot wrap
+	for (uint32_t i = 0, at = 0; i < ncmds && sizeofcmds - at >= 16; i++) {
+		uint32_t* lc = (uint32_t*) (cmds + at);
+		if (lc[0] == 0x1d /* LC_CODE_SIGNATURE */) {
+			csoff = lc[2];
+			cssize = lc[3];
+			break;
+		}
+		if (lc[1] < 8 || lc[1] > sizeofcmds - at)
+			break;
+		at += lc[1];
+	}
+	uint32_t sb[3];
+	if (!cssize || pread(fd, sb, 12, base + csoff) != 12 || OSSwapBigToHostInt32(sb[0]) != 0xfade0cc0)
+		goto out;
+	uint32_t count = OSSwapBigToHostInt32(sb[2]);
+	for (uint32_t i = 0; i < count && i < 64; i++) {
+		uint32_t ix[2], blob[2];
+		if (pread(fd, ix, 8, base + csoff + 12 + 8 * i) != 8)
+			goto out;
+		if (OSSwapBigToHostInt32(ix[0]) != 5 /* CSSLOT_ENTITLEMENTS */)
+			continue;
+		uint32_t off = OSSwapBigToHostInt32(ix[1]);
+		if (off >= cssize || pread(fd, blob, 8, base + csoff + off) != 8 || OSSwapBigToHostInt32(blob[0]) != 0xfade7171)
+			goto out;
+		uint32_t len = OSSwapBigToHostInt32(blob[1]);
+		if (len <= 8 || len > cssize - off)
+			goto out;
+		if (size < len) {
+			if (size >= 8)
+				memcpy(buf, blob, 8);
+			errno = ERANGE;
+			r = -1;
+		} else
+			r = pread(fd, buf, len, base + csoff + off) == (ssize_t) len ? 0 : -2;
+		break;
+	}
+out:
+	free(cmds);
+	close(fd);
+	return r;
+}
+static int shim_sim_load_entitlements_blob(const char* path, void* buf, size_t size)
+{
+	int r = SHIM_REAL(_sim_load_entitlements_blob)(path, buf, size), e = errno;
+	if (r != -2 || !path || !buf)
+		return r;
+	int s = shim_signature_entitlements(path, buf, size);
+	if (s == -2)
+		errno = e;
+	return s == -2 ? r : s;
+}
+DYLD_INTERPOSE(shim_sim_load_entitlements_blob, _sim_load_entitlements_blob)
+
+// x86Sim: app group preferences (UserDefaults(suiteName: "group.…"), what an app shares with its widget extension).
+// cfprefsd puts a "group." domain in the group's container only for a client that is entitled to the group and is not
+// root: CoreFoundation's suite-container lookup (_CFPrefsGetSuiteContainer) asks xpc_connection_get_euid and, for 0,
+// logs "Process X running as root is attempting to look up an app group container. That's not supported" and falls
+// back to the client's own home. In Apple's simulator every process runs as the Mac user, so that check passes; under
+// Darling every process is uid 0, so the app wrote the suite into its own data container and its widget extension
+// (another home) never saw it: each read its own copy. In cfprefsd, that one call site (the call to xpc_connection_get_euid
+// whose result goes straight to _CFCreateContainerURLForSecurityApplicationIdentifierGroupIdentifierAndUser, found by
+// that bl within the next instructions, so any runtime's build) answers 501, the simulator's mobile user, as Apple's
+// does; every other euid check of cfprefsd (file permissions, the user a domain belongs to) still sees 0. The lookup
+// passes that uid on to its container query (container_query_set_uid), and libsystem_containermanager sends a query
+// for another uid to that user's session (xpc_connection_set_target_user_session_uid). There is none here: the
+// connection was invalidated at once ("Error getting app group containers for X: XPC_INVALID_REPLY"). In Apple's
+// simulator the client's uid is cfprefsd's own, so in cfprefsd the query asks for cfprefsd's own uid (0) here too.
+static uintptr_t shim_prefs_group_lookup;   // _CFCreateContainerURLForSecurityApplicationIdentifierGroupIdentifierAndUser
+static uintptr_t shim_prefs_group_site;     // the return address of the euid call before it, once seen
+static bool shim_prefs_is_group_site(uintptr_t ret)
+{
+	// cfprefsd asks from many threads at once: the site is published with an atomic store
+	if (ret == __atomic_load_n(&shim_prefs_group_site, __ATOMIC_RELAXED))
+		return true;
+	const uint32_t* code = (const uint32_t*) ret;
+	for (int i = 0; i < 8; i++) {
+		if ((code[i] & 0xfc000000) != 0x94000000)   // bl imm26
+			continue;
+		int64_t off = (int64_t) ((int32_t) (code[i] << 6) >> 6) * 4;
+		if ((uintptr_t) &code[i] + off != shim_prefs_group_lookup)
+			return false;   // the first bl after the call is the lookup, or this is another site
+		__atomic_store_n(&shim_prefs_group_site, ret, __ATOMIC_RELAXED);
+		write(2, "simshim: cfprefsd app group lookup site\n", 40);
+		return true;
+	}
+	return false;
+}
+static uid_t shim_xpc_connection_get_euid(xpc_connection_t c)
+{
+	uid_t u = SHIM_REAL(xpc_connection_get_euid)(c);
+	if (u == 0 && shim_prefs_group_lookup && shim_prefs_is_group_site((uintptr_t) __builtin_return_address(0)))
+		return 501;
+	return u;
+}
+DYLD_INTERPOSE(shim_xpc_connection_get_euid, xpc_connection_get_euid)
+extern void container_query_set_uid(void* query, uid_t uid) __attribute__((weak_import));
+static void shim_container_query_set_uid(void* query, uid_t uid)
+{
+	SHIM_REAL(container_query_set_uid)(query, uid == 501 && shim_prefs_group_lookup ? getuid() : uid);
+}
+DYLD_INTERPOSE(shim_container_query_set_uid, container_query_set_uid)
+__attribute__((constructor)) static void shim_prefs_init(void)
+{
+	if (strcmp(getprogname(), "cfprefsd"))
+		return;
+	shim_prefs_group_lookup = (uintptr_t) dlsym(RTLD_DEFAULT, "_CFCreateContainerURLForSecurityApplicationIdentifierGroupIdentifierAndUser");
+}
+
 // Diagnostics: print every Objective-C exception's name and reason to stderr (os_log may be
 // off), then throw it as usual
 extern void objc_exception_throw(id exception) __attribute__((noreturn));
@@ -602,6 +743,330 @@ __attribute__((constructor)) static void shim_ev_init(void)
 {
 	if (getenv("X86SIM_XR_EVLOG")) _dyld_register_func_for_add_image(ev_added);
 }
+
+// x86Sim: Metal libraries built for a device. x86Sim runs device builds (.ipa, .xcarchive, a device .app): their
+// precompiled metallibs (Rive's in Duolingo, Unity's, an app's default.metallib) hold AIR with a device triple
+// (air64-apple-ios<version>). The simulator runtime's compiler takes only a "-simulator" triple:
+// MTLCompilerObject::readModuleFromBinaryRequest (MTLCompiler.framework) fails every function of such a library with
+// "Target OS is incompatible: library was not compiled for the simulator", so the app's pipelines are never made and
+// what they draw stays empty. On Apple's simulator the app would have been rebuilt for the simulator target, which
+// changes the triple and nothing else in the AIR. The same compiler function first applies the library's override
+// triple (-[_MTLLibrary setOverrideTriple:], MTLLibraryData's overrideTriple), so a library whose metallib header does
+// not say it was built for a simulator gets this platform's simulator triple, the version taken from the header (older
+// metallibs, format 2.4 and before, record no target: the platform's minimum is used). A library the app gave an
+// override triple itself, and libraries already built for a simulator, are left as they are.
+// X86SIM_METAL_RETARGET=0: off. X86SIM_METAL_RETARGET=log: also log every library it looks at.
+#if TARGET_OS_TV
+#define SHIM_AIR_OS "tvos"
+#define SHIM_AIR_MIN "13.0.0"
+#elif TARGET_OS_WATCH
+#define SHIM_AIR_OS "watchos"
+#define SHIM_AIR_MIN "6.0.0"
+#elif TARGET_OS_VISION
+#define SHIM_AIR_OS "xros"
+#define SHIM_AIR_MIN "1.0.0"
+#else
+#define SHIM_AIR_OS "ios"
+#define SHIM_AIR_MIN "13.0.0"
+#endif
+// visionOS device builds record their own target (0x8b), past the range of the other device platforms
+#if TARGET_OS_VISION
+#define SHIM_AIR_XROS_DEVICE(os) ((os) == 0x8b)
+#else
+#define SHIM_AIR_XROS_DEVICE(os) false
+#endif
+static id (*shim_mtllib_init_orig)(id, SEL, void*, id);
+static int shim_mtllib_log;
+// The metallib header's target OS byte (offset 11): 0 = not recorded, else 0x80 | the LC_BUILD_VERSION platform:
+// 0x81-0x86 = macOS, iOS, tvOS, watchOS, bridgeOS, Mac Catalyst; 0x87-0x89 = the iOS, tvOS and watchOS simulators;
+// 0x8b / 0x8c = visionOS and its simulator (taken as a device target only in visionOS's build). Returns false when the
+// library needs no override (a simulator target, or a header this does not know).
+static bool shim_mtllib_triple(id lib, char* out, size_t n, unsigned* target)
+{
+	*target = 0xff;
+	id data = class_respondsToSelector(object_getClass(lib), sel_registerName("libraryDataContents"))
+		? ((id (*)(id, SEL)) objc_msgSend)(lib, sel_registerName("libraryDataContents")) : nil;
+	if (!data)
+		return false;
+	const uint8_t* h = NULL;
+	size_t len = 0;
+	dispatch_data_t map = NULL;
+	if (class_respondsToSelector(object_getClass(data), sel_registerName("bytes"))) {
+		h = ((const void* (*)(id, SEL)) objc_msgSend)(data, sel_registerName("bytes"));
+		len = ((size_t (*)(id, SEL)) objc_msgSend)(data, sel_registerName("length"));
+	} else {
+		const void* p = NULL;
+		map = dispatch_data_create_map((dispatch_data_t) data, &p, &len);
+		h = p;
+	}
+	bool ok = false;
+	if (h && len >= 16 && memcmp(h, "MTLB", 4) == 0) {
+		unsigned os = h[11], major = h[12] | h[13] << 8, minor = h[14] | h[15] << 8;
+		*target = os;
+		if (os == 0 || (os >= 0x81 && os <= 0x86) || SHIM_AIR_XROS_DEVICE(os)) {
+			if (os == 0 || major == 0)
+				snprintf(out, n, "air64-apple-" SHIM_AIR_OS SHIM_AIR_MIN "-simulator");
+			else
+				snprintf(out, n, "air64-apple-" SHIM_AIR_OS "%u.%u.0-simulator", major, minor);
+			ok = true;
+		}
+	}
+	if (map)
+		dispatch_release(map);
+	return ok;
+}
+static id shim_mtllib_init(id self, SEL sel, void* container, id device)
+{
+	self = shim_mtllib_init_orig(self, sel, container, device);
+	if (!self)
+		return self;
+	SEL ot = sel_registerName("overrideTriple");
+	if (((id (*)(id, SEL)) objc_msgSend)(self, ot))
+		return self;  // the app chose one
+	if (class_respondsToSelector(object_getClass(self), sel_registerName("isStub"))
+		&& ((BOOL (*)(id, SEL)) objc_msgSend)(self, sel_registerName("isStub")))
+		return self;
+	char triple[96];
+	unsigned target;
+	if (!shim_mtllib_triple(self, triple, sizeof triple, &target)) {
+		if (shim_mtllib_log)
+			fprintf(stderr, "simshim: Metal library %p: target %#x, left as it is\n", (void*) self, target);
+		return self;
+	}
+	id s = ((id (*)(Class, SEL, const char*)) objc_msgSend)(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), triple);
+	((void (*)(id, SEL, id)) objc_msgSend)(self, sel_registerName("setOverrideTriple:"), s);
+	static int n;
+	if (shim_mtllib_log || n++ < 3)
+		fprintf(stderr, "simshim: Metal library %p built for a device (target %#x): override triple %s\n", (void*) self, target, triple);
+	return self;
+}
+// The Metal hooks go in once their class is there: from dyld's add-image callback, or after a dlopen (shim_metal_dlopen).
+// Installed at most once (a second method_setImplementation would make the hook call itself): the flag is taken
+// atomically, as a dlopen on another thread can race the callback.
+static bool shim_mtllib_on, shim_mtllib_done;
+static void shim_mtllib_added(const struct mach_header* mh, intptr_t slide)
+{
+	(void) mh; (void) slide;
+	if (__atomic_load_n(&shim_mtllib_done, __ATOMIC_ACQUIRE))
+		return;
+	Class c = objc_getClass("_MTLLibrary");
+	Method m = c ? class_getInstanceMethod(c, sel_registerName("initWithLibraryContainer:device:")) : NULL;
+	if (!m || !class_getInstanceMethod(c, sel_registerName("setOverrideTriple:")))
+		return;
+	if (__atomic_exchange_n(&shim_mtllib_done, true, __ATOMIC_ACQ_REL))
+		return;
+	// the original first: once the hook is visible another thread may call it
+	shim_mtllib_init_orig = (void*) method_getImplementation(m);
+	method_setImplementation(m, (IMP) shim_mtllib_init);
+}
+__attribute__((constructor)) static void shim_mtllib_setup(void)
+{
+	const char* e = getenv("X86SIM_METAL_RETARGET");
+	if (e && strcmp(e, "0") == 0)
+		return;
+	shim_mtllib_log = e && strcmp(e, "log") == 0;
+	shim_mtllib_on = true;
+	_dyld_register_func_for_add_image(shim_mtllib_added);
+}
+
+// x86Sim: colour attachments read in fragment shaders (framebuffer fetch) in device builds. Every iPhone GPU can read
+// the render target, so a device build may do it without asking (Rive's renderer in a device build always does).
+// The simulator runtime's compiler refuses such a function: MTLCompilerObject::runFragmentPasses passes a flag from
+// the request (bit 29 of its header's word 1) to MTLCheckPixelFormatValidPass::checkPixelFormatValid, and without it
+// formatIsValid fails an [[color(n)]] input with "reading from a rendertarget is not supported", so the pipeline is
+// never made. x86Sim's GPU stand-in can read them: metal2vulkan takes the colour attachments' formats from the
+// pipeline and reads them as input attachments (docs/METAL.md, "Render path"). In MTLCompiler that flag's load,
+// ubfx w4, w8, #29, #1 between ldr w8, [x8, #4] and ldr x1, [x1, #0x30] (one place in iOS 27.2's), becomes
+// mov w4, #1: the check of the formats themselves still runs. A compiler without that sequence is left unpatched.
+// X86SIM_METAL_FBFETCH=0: off.
+static void shim_mtlc_added(const struct mach_header* mh, intptr_t slide)
+{
+	(void) slide;
+	static bool done;
+	if (done)
+		return;
+	Dl_info info;
+	if (!dladdr(mh, &info) || !info.dli_fname)
+		return;
+	const char* suffix = "/MTLCompiler.framework/MTLCompiler";
+	size_t nl = strlen(info.dli_fname), sl = strlen(suffix);
+	if (nl < sl || strcmp(info.dli_fname + nl - sl, suffix))
+		return;
+	done = true;
+	unsigned long size = 0;
+	uint32_t* text = (uint32_t*) getsectiondata((const struct mach_header_64*) mh, "__TEXT", "__text", &size);
+	uint32_t* hit = NULL;
+	int hits = 0;
+	for (unsigned long i = 0; text && i + 3 <= size / 4; i++)
+		if (text[i] == 0xb9400508u && text[i + 1] == 0x531d7504u && text[i + 2] == 0xf9401821u) {
+			hit = &text[i + 1];
+			hits++;
+		}
+	if (hits != 1) {
+		fprintf(stderr, "simshim: MTLCompiler render-target read flag: %d matches, not patched\n", hits);
+		return;
+	}
+	uintptr_t page = (uintptr_t) hit & ~(uintptr_t) 4095;
+	if (mprotect((void*) page, 4096, PROT_READ | PROT_WRITE) != 0) {
+		fprintf(stderr, "simshim: MTLCompiler render-target read flag: mprotect %d\n", errno);
+		return;
+	}
+	*hit = 0x52800024u;  // mov w4, #1
+	mprotect((void*) page, 4096, PROT_READ | PROT_EXEC);
+	// The runtime's code is translated ahead of time, and the translator finds an AOT block to drop only by its first
+	// instruction: invalidate from up to 4 KB before the patch, so the block holding it (it starts after the last
+	// branch before it) is dropped too, not only blocks that start at the patched instruction.
+	// (x86sim/dynarmic#7 makes the translator drop every block overlapping the range: then this goes back to 4 bytes)
+	size_t back = (size_t) ((uintptr_t) hit - (uintptr_t) text);
+	if (back > 4096)
+		back = 4096;
+	sys_icache_invalidate((char*) hit - back, back + 4);
+	fprintf(stderr, "simshim: MTLCompiler allows colour attachment reads (framebuffer fetch)\n");
+}
+__attribute__((constructor)) static void shim_mtlc_setup(void)
+{
+	const char* e = getenv("X86SIM_METAL_FBFETCH");
+	if (e && strcmp(e, "0") == 0)
+		return;
+	_dyld_register_func_for_add_image(shim_mtlc_added);
+}
+
+// x86Sim: Metal pipelines the compiler refuses, in any process: one line each on stderr (the app's console:
+// `x86sim launch --console`, `x86sim logs`), with the functions and the compiler's message. Most apps drop such an error
+// without a word and draw nothing, as Duolingo's Rive views did on device-built shaders; first 30 per process.
+// X86SIM_METAL_ERRLOG=0: off.
+static int shim_mtlerr_n;
+static const char* shim_objc_str(id o)
+{
+	return o ? ((const char* (*)(id, SEL)) objc_msgSend)(o, sel_registerName("UTF8String")) : NULL;
+}
+static const char* shim_fn_name(id desc, const char* getter)
+{
+	id fn = desc ? ((id (*)(id, SEL)) objc_msgSend)(desc, sel_registerName(getter)) : nil;
+	const char* s = fn ? shim_objc_str(((id (*)(id, SEL)) objc_msgSend)(fn, sel_registerName("name"))) : NULL;
+	return s ? s : "-";
+}
+static void shim_mtlerr_say(const char* kind, id desc, bool render, id err)
+{
+	if (!err || __atomic_fetch_add(&shim_mtlerr_n, 1, __ATOMIC_RELAXED) >= 30)
+		return;
+	const char* msg = shim_objc_str(((id (*)(id, SEL)) objc_msgSend)(err, sel_registerName("localizedDescription")));
+	if (render)
+		fprintf(stderr, "simshim: Metal %s pipeline refused (vertex %s, fragment %s): %s\n", kind,
+			shim_fn_name(desc, "vertexFunction"), shim_fn_name(desc, "fragmentFunction"), msg ? msg : "?");
+	else
+		fprintf(stderr, "simshim: Metal %s pipeline refused (%s): %s\n", kind, shim_fn_name(desc, "computeFunction"), msg ? msg : "?");
+}
+static id (*shim_rps_orig)(id, SEL, id, id*);
+static id shim_rps(id self, SEL sel, id desc, id* err)
+{
+	id e = nil;
+	id r = shim_rps_orig(self, sel, desc, err ? err : &e);
+	if (!r)
+		shim_mtlerr_say("render", desc, true, err ? *err : e);
+	return r;
+}
+static id (*shim_rpso_orig)(id, SEL, id, unsigned long, id*, id*);
+static id shim_rpso(id self, SEL sel, id desc, unsigned long opt, id* refl, id* err)
+{
+	id e = nil;
+	id r = shim_rpso_orig(self, sel, desc, opt, refl, err ? err : &e);
+	if (!r)
+		shim_mtlerr_say("render", desc, true, err ? *err : e);
+	return r;
+}
+static void (*shim_rpsa_orig)(id, SEL, id, void (^)(id, id));
+// (simshim.c is C: a block does not retain the id it captures. The descriptor is retained here until the handler
+// runs, or an app that released it after the call made the failure line read a freed object)
+static void shim_rpsa(id self, SEL sel, id desc, void (^h)(id, id))
+{
+	if (desc)
+		CFRetain((CFTypeRef) desc);
+	shim_rpsa_orig(self, sel, desc, ^(id st, id err) {
+		if (!st)
+			shim_mtlerr_say("render", desc, true, err);
+		if (desc)
+			CFRelease((CFTypeRef) desc);
+		if (h)
+			h(st, err);
+	});
+}
+static void (*shim_rpsoa_orig)(id, SEL, id, unsigned long, void (^)(id, id, id));
+static void shim_rpsoa(id self, SEL sel, id desc, unsigned long opt, void (^h)(id, id, id))
+{
+	if (desc)
+		CFRetain((CFTypeRef) desc);
+	shim_rpsoa_orig(self, sel, desc, opt, ^(id st, id refl, id err) {
+		if (!st)
+			shim_mtlerr_say("render", desc, true, err);
+		if (desc)
+			CFRelease((CFTypeRef) desc);
+		if (h)
+			h(st, refl, err);
+	});
+}
+static id (*shim_cpso_orig)(id, SEL, id, unsigned long, id*, id*);
+static id shim_cpso(id self, SEL sel, id desc, unsigned long opt, id* refl, id* err)
+{
+	id e = nil;
+	id r = shim_cpso_orig(self, sel, desc, opt, refl, err ? err : &e);
+	if (!r)
+		shim_mtlerr_say("compute", desc, false, err ? *err : e);
+	return r;
+}
+static bool shim_mtlerr_on, shim_mtlerr_done;
+static void shim_mtlerr_added(const struct mach_header* mh, intptr_t slide)
+{
+	(void) mh; (void) slide;
+	Class d = __atomic_load_n(&shim_mtlerr_done, __ATOMIC_ACQUIRE) ? Nil : objc_getClass("MTLSimDevice");
+	if (!d || __atomic_exchange_n(&shim_mtlerr_done, true, __ATOMIC_ACQ_REL))
+		return;
+	struct { const char* sel; IMP mine; void** orig; } h[] = {
+		{"newRenderPipelineStateWithDescriptor:error:", (IMP) shim_rps, (void**) &shim_rps_orig},
+		{"newRenderPipelineStateWithDescriptor:options:reflection:error:", (IMP) shim_rpso, (void**) &shim_rpso_orig},
+		{"newRenderPipelineStateWithDescriptor:completionHandler:", (IMP) shim_rpsa, (void**) &shim_rpsa_orig},
+		{"newRenderPipelineStateWithDescriptor:options:completionHandler:", (IMP) shim_rpsoa, (void**) &shim_rpsoa_orig},
+		{"newComputePipelineStateWithDescriptor:options:reflection:error:", (IMP) shim_cpso, (void**) &shim_cpso_orig},
+	};
+	for (size_t i = 0; i < sizeof h / sizeof h[0]; i++) {
+		Method m = class_getInstanceMethod(d, sel_registerName(h[i].sel));
+		if (m) {
+			*h[i].orig = (void*) method_getImplementation(m);  // the original first, as for shim_mtllib_init
+			method_setImplementation(m, h[i].mine);
+		}
+	}
+}
+__attribute__((constructor)) static void shim_mtlerr_setup(void)
+{
+	const char* e = getenv("X86SIM_METAL_ERRLOG");
+	if (e && strcmp(e, "0") == 0)
+		return;
+	shim_mtlerr_on = true;
+	_dyld_register_func_for_add_image(shim_mtlerr_added);
+}
+
+// dyld calls the add-image callbacks of a dlopen before the image's classes are registered: Metal loads its
+// simulator driver (MTLSimDriver, MTLSimDevice) with dlopen when the first device is made, so a process that loaded
+// nothing after it never got the pipeline hook (and one that dlopens Metal itself, the library hook). After the real
+// dlopen returns its classes are there: the hooks not in yet are tried again.
+// The real one is dlopen_from with the caller's address: dyld resolves @loader_path and the caller's LC_RPATH from
+// the address dlopen was called from, which behind this interposer was libsimshim (a dlopen("@loader_path/x") looked
+// in host/simshim/arm64/compat). Both through SHIM_REAL (#231).
+extern void* dlopen_from(const char* path, int mode, void* addressInCaller) __attribute__((weak_import));
+static void shim_motion_load(void);
+static void* shim_metal_dlopen(const char* path, int mode)
+{
+	void* caller = __builtin_return_address(0);
+	void* h = &dlopen_from ? SHIM_REAL(dlopen_from)(path, mode, caller) : SHIM_REAL(dlopen)(path, mode);
+	if (h && shim_mtllib_on && !__atomic_load_n(&shim_mtllib_done, __ATOMIC_ACQUIRE))
+		shim_mtllib_added(NULL, 0);
+	if (h && shim_mtlerr_on && !__atomic_load_n(&shim_mtlerr_done, __ATOMIC_ACQUIRE))
+		shim_mtlerr_added(NULL, 0);
+	if (h)
+		shim_motion_load();
+	return h;
+}
+DYLD_INTERPOSE(shim_metal_dlopen, dlopen)
 
 // Platforms 2 debug (X86SIM_XR_INLOG=1): what RealitySimulation's digitizer input sees
 extern int64_t IOHIDEventGetIntegerValue(void*, uint32_t) __attribute__((weak_import));
@@ -1203,6 +1668,49 @@ __attribute__((constructor)) static void shim_ax_init(void)
 		}
 	}
 	_dyld_register_func_for_add_image(shim_ax_added);
+}
+
+// x86Sim: CoreMotion's sensors (`x86sim motion`, host/simmotion, docs/protocols/MOTION.md). Apple's simulator CoreMotion
+// answers every CMMotionManager call with "not available" (simmotion.m says why); libsimmotion stands in for it. It
+// goes only into third-party apps and their extensions (executables under .../Containers/Bundle/Application/, as
+// simnet), the code developers test: system processes that use CoreMotion (SpringBoard's and UIKit's motion effects)
+// keep Apple's simulator behaviour. X86SIM_MOTION_DYLIB is set by mksimdevice with the device feature "motion". Most
+// apps have CoreMotion at launch (UIKitCore links it); one that loads it later gets it right after the dlopen that
+// brought it (shim_metal_dlopen).
+static int shim_motion_wanted = -1, shim_motion_loaded;
+
+static int shim_has_coremotion(void)
+{
+	for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+		const char* n = _dyld_get_image_name(i);
+		size_t l = n ? strlen(n) : 0;
+		if (l >= 32 && !strcmp(n + l - 32, "/CoreMotion.framework/CoreMotion"))
+			return 1;
+	}
+	return 0;
+}
+
+static void shim_motion_load(void)
+{
+	if (shim_motion_wanted < 0) {
+		const char* lib = getenv("X86SIM_MOTION_DYLIB");
+		char exe[1024];
+		uint32_t exelen = sizeof exe;
+		shim_motion_wanted = lib && *lib && _NSGetExecutablePath(exe, &exelen) == 0 && strstr(exe, "/Containers/Bundle/Application/");
+	}
+	if (!shim_motion_wanted || __atomic_load_n(&shim_motion_loaded, __ATOMIC_ACQUIRE) || !shim_has_coremotion() ||
+	    __atomic_exchange_n(&shim_motion_loaded, 1, __ATOMIC_ACQ_REL))
+		return;
+	if (!dlopen(getenv("X86SIM_MOTION_DYLIB"), RTLD_NOW | RTLD_LOCAL)) {
+		char b[512];
+		int k = snprintf(b, sizeof b, "simshim: simmotion: %s\n", dlerror() ?: "dlopen failed");
+		write(2, b, k);
+	}
+}
+
+__attribute__((constructor)) static void shim_motion_init(void)
+{
+	shim_motion_load();
 }
 
 // x86Sim (Web Inspector): webinspectord's debugger socket. The job (com.apple.webinspectord) declares a launchd socket

@@ -283,13 +283,21 @@ impl Build {
         for r in s.list("LD_RUNPATH_SEARCH_PATHS") {
             f.extend(["-Xlinker".into(), "-rpath".into(), "-Xlinker".into(), r]);
         }
-        if s.yes("DEAD_CODE_STRIPPING", false) {
+        // on unless the project turns it off, as in Xcode: YES in Xcode's defaults (COMMON), so a project that does not
+        // set it still links with -dead_strip (Xcode 27.1; tests/xctest-parity's golden build_tasks.json show it for
+        // XCTestDemo, which sets nothing)
+        if s.yes("DEAD_CODE_STRIPPING", true) {
             f.extend(["-Xlinker".into(), "-dead_strip".into()]);
         }
         if s.yes("APPLICATION_EXTENSION_API_ONLY", false) {
             f.push("-fapplication-extension".into());
         }
         f.push("-fobjc-link-runtime".into());
+        // absolute Objective-C method lists. LLD 23 crashes making relative ones (its default from iOS 14 on) when an
+        // input object has more than one method list and no MH_SUBSECTIONS_VIA_SYMBOLS, as some prebuilt frameworks do
+        // (Google's MLKitFaceDetection): llvm/llvm-project#249535. Apple's runtime reads both; the lists only take a
+        // little more room. Before OTHER_LDFLAGS, so -Wl,-objc_relative_method_lists there still turns them back on
+        f.extend(["-Xlinker".into(), "-no_objc_relative_method_lists".into()]);
         // compiler-rt's builtins (__isPlatformVersionAtLeast for @available): Apple's clang links them by itself
         let rt = format!("libclang_rt.{}{}.a", self.os, if self.env.is_empty() { "" } else { "sim" });
         let clang = Path::new(&self.toolchain).join("usr/lib/clang");
@@ -305,5 +313,59 @@ impl Build {
         f.extend(rts.pop());
         f.extend(s.list("OTHER_LDFLAGS"));
         f
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::settings::{Layer, Settings};
+    use super::super::{Build, COMMON};
+
+    fn build() -> Build {
+        let t = String::new;
+        Build {
+            sdk: "iphonesimulator".into(),
+            platform: "iPhoneSimulator",
+            os: "ios",
+            env: "simulator",
+            dt_key: "IPHONEOS_DEPLOYMENT_TARGET",
+            bundle: t(),
+            platform_dir: t(),
+            sdkroot: "/S".into(),
+            sdk_version: "27.2".into(),
+            toolchain: "/nonexistent".into(),
+            tc: t(),
+            clang: t(),
+            swiftc: t(),
+            ld: "/ld".into(),
+            ar: t(),
+            dd: t(),
+            cfg: "Debug".into(),
+            arch: "arm64",
+            shims: vec![],
+            ws: Default::default(),
+            overrides: Layer::new(),
+            ctx: vec![],
+            product_owner: Default::default(),
+        }
+    }
+
+    #[test]
+    fn dead_strip_by_default() {
+        // Xcode's defaults as the lowest level (their {names} left as they are), then the project's
+        let common: Layer = COMMON.split(';').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let project = |kv: &[(&str, &str)]| -> Layer { kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+        let strips = |s: &Settings| build().link_flags(s).windows(2).any(|w| w == ["-Xlinker", "-dead_strip"]);
+        let s = Settings::new(vec![common.clone(), project(&[])]);
+        assert_eq!(s.get("DEAD_CODE_STRIPPING"), "YES");
+        assert!(strips(&s));
+        let s = Settings::new(vec![common.clone(), project(&[("DEAD_CODE_STRIPPING", "NO")])]);
+        assert_eq!(s.get("DEAD_CODE_STRIPPING"), "NO");
+        assert!(!strips(&s));
+        // a project that only reads it: Xcode's YES
+        let s = Settings::new(vec![common, project(&[("STRIP_FLAG", "$(DEAD_CODE_STRIPPING)")])]);
+        assert_eq!(s.get("STRIP_FLAG"), "YES");
+        // no default level at all (flags.rs's own default)
+        assert!(strips(&Settings::new(vec![project(&[])])));
     }
 }

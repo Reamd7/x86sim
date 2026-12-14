@@ -3,7 +3,7 @@
 //! `pod` tool runs it with what Podfiles and podspec hooks expect of a Mac answered on Linux (linux.rb and
 //! node-linux.js preloaded, the shims first on PATH); ~/.local/bin/pod links to its wrapper.
 use super::super::status::Piece;
-use super::super::{assets, command, data_dir, home, pins, stream, tools};
+use super::super::{assets, command, data_dir, home, pins, sh, stream, tempdir, tools};
 use super::download;
 use anyhow::{Context, Result};
 use std::ffi::OsString;
@@ -117,28 +117,6 @@ pub fn install(say: &mut dyn FnMut(&str)) -> Result<i32> {
     stream(c, say)
 }
 
-/// A directory removed when dropped
-pub(crate) struct TempDir(pub PathBuf);
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-pub(crate) fn tempdir(parent: &Path, prefix: &str) -> Result<TempDir> {
-    let d = parent.join(format!("{prefix}.{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d)?;
-    Ok(TempDir(d))
-}
-
-pub(crate) fn sh(c: &mut Command) -> Result<()> {
-    let s = c.status().with_context(|| format!("running {:?}", c.get_program()))?;
-    anyhow::ensure!(s.success(), "{:?} failed ({s})", c.get_program());
-    Ok(())
-}
-
 /// `x86sim tool pod ARGS`: CocoaPods in its own Ruby
 pub fn run(args: Vec<OsString>) -> Result<i32> {
     let h = pod_home();
@@ -182,5 +160,115 @@ mod tests {
         assert_eq!(stamp(), "ruby 3.4.6, 4e912e2d12c76e5b");
         assert_eq!(pinned(), "1.16.2");
         assert_eq!(gems().count(), 41);
+    }
+
+    /// CocoaPods' scripts start #!/bin/sh and are bash (`set -o pipefail`, `function`), and their [CP] phases run them
+    /// by their path: where /bin/sh is dash (Debian, Ubuntu) a React Native app's "[CP] Copy XCFrameworks" failed with
+    /// "set: Illegal option -o pipefail". After `pod install`, linux.rb has them start #!/bin/bash there. Needs a ruby
+    #[test]
+    fn pod_scripts_run_where_sh_is_not_bash() {
+        let Some(ruby) = Some(pod_home().join("ruby/bin/ruby")).filter(|r| r.is_file()).or_else(|| crate::dev::which("ruby")) else {
+            return eprintln!("skipped: no ruby");
+        };
+        let d = crate::aot::scratch().join(format!("pod-scripts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let script = d.join("Pods/Target Support Files/Dep/Dep-xcframeworks.sh");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(&script, "#!/bin/sh\nset -e\nset -u\nset -o pipefail\n\nfunction say {\n  echo \"$1\" | cat\n}\nsay ok\n/usr/bin/codesign --help >/dev/null 2>&1 || true\n").unwrap();
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let run = || Command::new(&script).output().unwrap();
+        let sh_is_bash = std::fs::canonicalize("/bin/sh").is_ok_and(|p| p.file_name().is_some_and(|n| n == "bash"));
+        if !sh_is_bash {
+            // as CocoaPods writes it: Ubuntu 24.04's dash stops at "set: Illegal option -o pipefail", a dash that has
+            // pipefail (Ubuntu 26.04's) at "function: not found"
+            assert!(!run().status.success());
+        }
+        let fix = |sh: &str| {
+            let st = Command::new(&ruby).arg(format!("-r{}", assets().join("cocoapods/linux.rb").display())).args(["-e", "OADCocoaPodsLinux.fix_scripts(ARGV[0], ARGV[1] == 'bash')"]).arg(&d).arg(sh).status().unwrap();
+            assert!(st.success());
+            std::fs::read_to_string(&script).unwrap()
+        };
+        // /bin/sh is bash (macOS, Arch, Fedora): the shebang stays; codesign is called by name
+        let t = fix("bash");
+        assert!(t.starts_with("#!/bin/sh\n") && t.contains("\ncodesign --help") && !t.contains("/usr/bin/codesign"), "{t}");
+        // another /bin/sh: bash, once
+        let t = fix("dash");
+        assert!(t.starts_with("#!/bin/bash\nset -e\n"), "{t}");
+        assert_eq!(fix("dash"), t);
+        let o = run();
+        assert!(o.status.success() && String::from_utf8_lossy(&o.stdout) == "ok\n", "{o:?}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// React Native's codegen phase copies with `/bin/cp -R -X` (BSD cp's "no extended attributes"), which GNU cp
+    /// refuses. After `pod install`, linux.rb drops the -X from the react-native package the Podfile loaded. Needs a ruby
+    #[test]
+    fn react_native_codegen_copies_with_gnu_cp() {
+        let Some(ruby) = Some(pod_home().join("ruby/bin/ruby")).filter(|r| r.is_file()).or_else(|| crate::dev::which("ruby")) else {
+            return eprintln!("skipped: no ruby");
+        };
+        let d = crate::aot::scratch().join(format!("rn-codegen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let rn = d.join("node_modules/react-native/scripts");
+        let script = rn.join("react_native_pods_utils/script_phases.sh");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(rn.join("react_native_pods.rb"), "").unwrap();
+        // as React Native 0.81's moveOutputs
+        std::fs::write(&script, "#!/bin/bash\nmkdir -p \"$2\"\n/bin/cp -R -X \"$1/.\" \"$2\" || exit 1\n").unwrap();
+        std::fs::create_dir_all(d.join("out")).unwrap();
+        std::fs::write(d.join("out/spec.h"), "x").unwrap();
+        let run = || Command::new("bash").arg(&script).arg(d.join("out")).arg(d.join("copy")).output().unwrap();
+        assert!(!run().status.success());
+        let fix = || {
+            let st = Command::new(&ruby)
+                .arg(format!("-r{}", assets().join("cocoapods/linux.rb").display()))
+                .args(["-e", "require ARGV[0]; OADCocoaPodsLinux.fix_react_native"])
+                .arg(rn.join("react_native_pods.rb"))
+                .status()
+                .unwrap();
+            assert!(st.success());
+            std::fs::read_to_string(&script).unwrap()
+        };
+        let t = fix();
+        assert!(t.contains("\n/bin/cp -R \"$1/.\" \"$2\" || exit 1\n"), "{t}");
+        assert_eq!(fix(), t);
+        let o = run();
+        assert!(o.status.success() && d.join("copy/spec.h").is_file(), "{o:?}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// react-native-screens 4.16 to 4.23 has `static constexpr auto X = @17;`, which only Apple's clang takes (constant
+    /// number literals). After `pod install`, linux.rb makes them `static NSNumber *const` in development pods under
+    /// node_modules, and leaves a project's own local pods alone. Needs a ruby
+    #[test]
+    fn constexpr_literals_in_node_modules_pods() {
+        let Some(ruby) = Some(pod_home().join("ruby/bin/ruby")).filter(|r| r.is_file()).or_else(|| crate::dev::which("ruby")) else {
+            return eprintln!("skipped: no ruby");
+        };
+        let d = crate::aot::scratch().join(format!("constexpr-literals-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let src = "static constexpr auto DEFAULT_TITLE_FONT_SIZE = @17;\nstatic constexpr auto LARGE = @34;\nstatic constexpr int N = 3;\n";
+        let (rns, own) = (d.join("node_modules/react-native-screens/ios/RNSScreenStackHeaderConfig.mm"), d.join("mine/Mine.mm"));
+        for f in [&rns, &own] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, src).unwrap();
+        }
+        std::fs::create_dir_all(d.join("ios")).unwrap();
+        std::fs::write(d.join("ios/Podfile.lock"), "EXTERNAL SOURCES:\n  RNScreens:\n    :path: \"../node_modules/react-native-screens\"\n  Mine:\n    :path: \"../mine\"\n").unwrap();
+        let fix = || {
+            let st = Command::new(&ruby)
+                .arg(format!("-r{}", assets().join("cocoapods/linux.rb").display()))
+                .args(["-e", "OADCocoaPodsLinux.fix_constexpr_literals(ARGV[0])"])
+                .arg(d.join("ios"))
+                .status()
+                .unwrap();
+            assert!(st.success());
+            std::fs::read_to_string(&rns).unwrap()
+        };
+        let t = fix();
+        assert_eq!(t, "static NSNumber *const DEFAULT_TITLE_FONT_SIZE = @17;\nstatic NSNumber *const LARGE = @34;\nstatic constexpr int N = 3;\n");
+        assert_eq!(fix(), t);
+        assert_eq!(std::fs::read_to_string(&own).unwrap(), src);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

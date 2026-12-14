@@ -338,7 +338,7 @@ fn version(v: &str) -> Vec<u64> {
 /// IOS on another platform by the SDK's version map (its greatest iOS version up to IOS), as Xcode aligns versions
 /// (iOS 17.6: tvOS 17.6, watchOS 10.6, visionOS 1.2)
 fn aligned(sdk: &str, map: &str, ios: &str) -> Option<String> {
-    let path = super::sweetpad::sdk_bundle().ok()?.join(format!("Developer/Platforms/{sdk}.platform/Developer/SDKs/{sdk}.sdk/SDKSettings.json"));
+    let path = crate::dev::sdk_path(&super::sweetpad::sdk_bundle().ok()?, sdk).join("SDKSettings.json");
     let settings: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
     let map = settings["VersionMap"][map].as_object()?;
     map.iter().filter(|(k, _)| version(k) <= version(ios)).max_by_key(|(k, _)| version(k)).and_then(|(_, v)| v.as_str()).map(String::from)
@@ -674,8 +674,7 @@ pub fn ld_main(argv: Vec<OsString>) -> Result<i32> {
         out.push(a.clone());
         i += 1;
     }
-    let bundle = env("DARWIN_SDK_BUNDLE").or_else(|| env("SWEETPAD_DARWIN_SDK")).map(PathBuf::from).unwrap_or_else(|| crate::dev::home().join(".config/swiftpm/swift-sdks/darwin.artifactbundle"));
-    let lld = bundle.join("toolset/bin/ld64.lld");
+    let lld = crate::dev::darwin_bundle().join("toolset/bin/ld64.lld");
     let e = Command::new(&lld).arg0("ld64.lld").args(&out).exec();
     anyhow::bail!("{}: {e}", lld.display())
 }
@@ -1100,7 +1099,7 @@ pub fn nltraining_main(argv: Vec<OsString>) -> Result<i32> {
 
 /// The Developer dir `xcode-select -p` answers (made on its first call)
 pub fn developer_dir() -> PathBuf {
-    crate::dev::xdg("XDG_CACHE_HOME", ".cache").join("omarchy-apple-dev/Developer")
+    tools::wrapper_home(crate::dev::xdg("XDG_CACHE_HOME", ".cache").join("omarchy-apple-dev")).join("Developer")
 }
 
 /// `x86sim tool xcode-select`: for build scripts that ask where Xcode is (-p) and then use $DEVELOPER_DIR/usr/bin/
@@ -1115,10 +1114,7 @@ pub fn xcode_select_main(argv: Vec<OsString>) -> Result<i32> {
                 println!("{d}");
                 return Ok(0);
             }
-            let b = env("SWEETPAD_DARWIN_SDK")
-                .or_else(|| env("DARWIN_SDK_BUNDLE"))
-                .map(PathBuf::from)
-                .unwrap_or_else(|| crate::dev::xdg("XDG_CONFIG_HOME", ".config").join("swiftpm/swift-sdks/darwin.artifactbundle"));
+            let b = crate::dev::darwin_bundle();
             let d = developer_dir();
             std::fs::create_dir_all(d.join("usr/bin"))?;
             for (src, dst) in [(b.join("Developer/Platforms"), d.join("Platforms")), (b.join("Developer/Toolchains"), d.join("Toolchains"))] {

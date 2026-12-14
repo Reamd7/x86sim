@@ -80,7 +80,7 @@ function cleanup() { for (const p of procs) try { process.kill(p.pid, "SIGTERM")
 process.on("exit", () => { cleanup(); try { rmSync(T, { recursive: true, force: true }); } catch {} });
 const deadline = setTimeout(() => { console.error("hub-a11y: timed out"); cleanup(); process.exit(3); }, 480000);
 
-const env = { ...process.env, XDG_RUNTIME_DIR: join(T, "rt"), XDG_CONFIG_HOME: join(T, "cfg"), XDG_STATE_HOME: join(T, "state"), X86SIM_ROOT: join(T, "root"), X86SIM_SCRATCH: join(T, "scratch"), X86SIM_NO_AUTO_AOT: "1", X86SIM_DEVICEMODELS: join(T, "devicemodels") };
+const env = { ...process.env, XDG_RUNTIME_DIR: join(T, "rt"), XDG_CONFIG_HOME: join(T, "cfg"), XDG_STATE_HOME: join(T, "state"), X86SIM_ROOT: join(T, "root"), X86SIM_SCRATCH: join(T, "scratch"), X86SIM_NO_AUTO_AOT: "1", X86SIM_DEVICEMODELS: join(T, "devicemodels"), X86SIM_LIMITS_DIR: join(T, "limits") };
 const srv = spawn(x86sim, ["serve", "run", "--listen", `127.0.0.1:${port}`], { env, stdio: ["ignore", "pipe", "pipe"] });
 procs.push(srv);
 const base = `http://127.0.0.1:${port}`;
@@ -296,7 +296,8 @@ async function tabWalk(name, o) {
   for (let i = 0; i < 120; i++) {
     await key("Tab");
     await sleep(25);
-    const s = await ev("(() => { const e = document.activeElement; if (!e || e === document.body) return null; e.blur(); const u = __a11y.unfocused(e); e.focus({ focusVisible: true }); return __a11y.focusState(u); })()");
+    // (a tabindex=-1 element is no Tab stop: the page heading the hub focuses when a page loads late, after the blur)
+    const s = await ev("(() => { const e = document.activeElement; if (!e || e === document.body || e.tabIndex < 0) return null; e.blur(); const u = __a11y.unfocused(e); e.focus({ focusVisible: true }); return __a11y.focusState(u); })()");
     if (!s) continue;
     if (first && s.tag + s.name === first) break;
     if (!first) first = s.tag + s.name;
@@ -330,12 +331,20 @@ async function dialogCheck(name, opener, o = {}) {
 
 // ---- the pages
 const PAGES = [["devices", "/#/", "Devices"], ["versions", "/#/versions", "Versions"], ["aot", "/#/aot", "Pre-translate"], ["settings", "/#/settings", "Settings"], ["setup", "/#/setup", "Setup"], ["develop", "/#/develop", "Develop"]];
-for (const [th, w, h] of [["light", 1280, 860], ["dark", 1280, 860], ["light", 390, 844]]) {
+for (const [th, w, h] of [["light", 1280, 860], ["dark", 1280, 860], ["light", 390, 844], ["dark", 390, 844]]) {
   await theme(th);
   await vp(w, h);
   for (const [p, path, title] of PAGES) {
     await go(path, p === "devices" ? "document.body.innerText.includes('f-iphone')" : undefined);
-    await checkState(`${th}-${w}-${p}`, { title, reflow: w < 500, narrow: w < 1024, tab: !(w < 500 && th === "light" && p !== "devices") });
+    await checkState(`${th}-${w}-${p}`, { title, reflow: w < 500, narrow: w < 1024, tab: !(w < 500 && p !== "devices") });
+    if (p === "devices") {
+      await ev("document.querySelector('main').scrollTop = 0; [...document.querySelectorAll('[aria-label=\"View\"] [role=radio]')].find(b => b.textContent.trim() === 'Table')?.click()");
+      await waitFor("!!document.querySelector('table[data-device-table]')");
+      await sleep(200);
+      await checkState(`${th}-${w}-devices-table`, { title, reflow: w < 500, narrow: w < 1024, tab: w >= 500 });
+      await ev("document.querySelector('main').scrollTop = 0; [...document.querySelectorAll('[aria-label=\"View\"] [role=radio]')].find(b => b.textContent.trim() === 'List')?.click()");
+      await waitFor("!document.querySelector('table[data-device-table]')");
+    }
   }
   for (const dev of ["f-iphone", "f-pairphone", "f-watch46"]) {
     await go(`/?nodesync#/phone/device-a64-${dev}`, `document.body.innerText.includes('${dev}')`);
@@ -348,6 +357,14 @@ await vp(320, 640);
 for (const [p, path, title] of [...PAGES, ["phone", "/?nodesync#/phone/device-a64-f-iphone", "f-iphone"]]) {
   await go(path);
   await checkState(`light-320-${p}`, { title, reflow: true, tab: false, narrow: true });
+  if (p === "devices") {
+    await ev("[...document.querySelectorAll('[aria-label=\"View\"] [role=radio]')].find(b => b.textContent.trim() === 'Table')?.click()");
+    await waitFor("!!document.querySelector('table[data-device-table]')");
+    await sleep(200);
+    await checkState("light-320-devices-table", { title, reflow: true, tab: false, narrow: true });
+    await ev("[...document.querySelectorAll('[aria-label=\"View\"] [role=radio]')].find(b => b.textContent.trim() === 'List')?.click()");
+    await waitFor("!document.querySelector('table[data-device-table]')");
+  }
 }
 // the stand-in translator above can't use the images x86sim aot names: the page says so and offers no run
 await vp(1280, 860);
@@ -388,7 +405,7 @@ if (!only || only.some((p) => "dialog-share-agent".startsWith(p))) {
   const r = await fetch(`${base}/oauth/authorize?${q}`, { redirect: "manual" });
   const to = r.headers.get("location") || "";
   ok(to.startsWith("/#/oauth/"), "oauth: authorize sends the browser to the hub's consent page", to);
-  for (const [th, w, h] of [["light", 1280, 860], ["dark", 1280, 860], ["light", 390, 844]]) {
+  for (const [th, w, h] of [["light", 1280, 860], ["dark", 1280, 860], ["light", 390, 844], ["dark", 390, 844]]) {
     await theme(th);
     await vp(w, h);
     await go(to, "document.body.innerText.includes('Allow A11y client')");

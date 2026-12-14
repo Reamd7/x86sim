@@ -1,7 +1,7 @@
 //! `x86sim dev setup`: what the dev toolchain installs, user-local and without sudo (system packages are shown as a
 //! command). Install locations are the ones omarchy-apple-dev used, so nothing is downloaded again.
 use super::{build, load_settings, new_project, save_settings, BuildOpts};
-use super::{command, dev_home, env, home, linux_id, pins, sdk_bundle, stream, swift, which, work_dir, SWIFT_VERSION};
+use super::{command, dev_home, env, home, os_release, os_release_value, pins, sdk_bundle, stream, swift, which, work_dir, SWIFT_VERSION};
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -19,6 +19,8 @@ pub mod rust;
 pub mod sdk;
 pub mod swiftbuild;
 pub mod swiftfe;
+#[cfg(test)]
+mod tests;
 
 /// What setup steps report through, line by line
 pub type Say<'a> = &'a mut dyn FnMut(&str);
@@ -62,25 +64,43 @@ pub fn download(pin: &pins::Pin, to: &Path, say: Say) -> Result<()> {
     Ok(())
 }
 
-/// swift.org's build for this distribution (directory, file suffix)
-fn swift_flavor() -> (&'static str, &'static str) {
-    let (id, like, ver) = linux_id();
-    let fam = format!("{id} {like}");
-    if fam.contains("ubuntu") || fam.contains("debian") {
-        if id == "debian" {
-            return ("debian12", "debian12");
-        }
-        if ver.starts_with("22.") {
-            return ("ubuntu2204", "ubuntu22.04");
-        }
-        return ("ubuntu2404", "ubuntu24.04");
+/// swift.org's build for the system an os-release text describes (directory, file suffix). A derivative numbers and
+/// names its releases its own way (Linux Mint 21.3 is jammy, LMDE 6 is bookworm): the Ubuntu or Debian release it is
+/// built on is its UBUNTU_CODENAME / DEBIAN_CODENAME, which Ubuntu and Debian themselves give as VERSION_CODENAME.
+fn swift_flavor(os_release: &str) -> (&'static str, &'static str) {
+    let get = |k: &str| os_release_value(os_release, k);
+    let id = get("ID");
+    let like = |family: &str| id == family || get("ID_LIKE").split_whitespace().any(|l| l == family);
+    let codename = |key: &str, family: &str| Some(get(key)).filter(|c| !c.is_empty()).or_else(|| (id == family).then(|| get("VERSION_CODENAME")));
+    if let Some(c) = codename("UBUNTU_CODENAME", "ubuntu").or_else(|| like("ubuntu").then(String::new)) {
+        let ver = get("VERSION_ID");
+        return match c.as_str() {
+            "jammy" => ("ubuntu2204", "ubuntu22.04"),
+            // (the 24.04 build links libxml2.so.2, which Ubuntu 26.04 no longer has: swift-build did not start there)
+            "resolute" => ("ubuntu2604", "ubuntu26.04"),
+            // an Ubuntu release not named here (an interim one): by its version
+            _ if id == "ubuntu" && ver.starts_with("22.") => ("ubuntu2204", "ubuntu22.04"),
+            _ if id == "ubuntu" && ver.starts_with("26.") => ("ubuntu2604", "ubuntu26.04"),
+            _ => ("ubuntu2404", "ubuntu24.04"),
+        };
+    }
+    if like("debian") {
+        return match codename("DEBIAN_CODENAME", "debian").as_deref() {
+            Some("trixie") => ("debian13", "debian13"),
+            _ => ("debian12", "debian12"),
+        };
     }
     // Fedora, RHEL and everything else (Arch: with the narrow-curses aliases, curses.rs)
     ("ubi9", "ubi9")
 }
 
+/// swift.org's build for this system
+fn host_swift_flavor() -> (&'static str, &'static str) {
+    swift_flavor(&os_release())
+}
+
 pub fn swift_url() -> String {
-    let (d, f) = swift_flavor();
+    let (d, f) = host_swift_flavor();
     format!("https://download.swift.org/swift-{SWIFT_VERSION}-release/{d}/swift-{SWIFT_VERSION}-RELEASE/swift-{SWIFT_VERSION}-RELEASE-{f}.tar.gz")
 }
 
@@ -88,7 +108,7 @@ pub fn swift_url() -> String {
 /// first on PATH for everything the toolchain runs.
 pub fn install_swift(say: &mut dyn FnMut(&str)) -> Result<()> {
     let base = dev_home();
-    let (_, f) = swift_flavor();
+    let (_, f) = host_swift_flavor();
     let name = format!("swift-{SWIFT_VERSION}-RELEASE-{f}");
     let dest = base.join("toolchains").join(&name);
     std::fs::create_dir_all(base.join("toolchains"))?;
@@ -115,13 +135,29 @@ pub fn install_swift(say: &mut dyn FnMut(&str)) -> Result<()> {
     let _ = std::fs::remove_file(&link);
     std::os::unix::fs::symlink(dest.strip_prefix(&base).unwrap_or(&dest), &link)?;
     say("== swift: check");
-    // a toolchain built for RHEL / Ubuntu needs the narrow curses sonames (Arch has only the wide ones)
-    let runs =
-        |bin: &str| Command::new(dest.join("usr/bin").join(bin)).arg("--version").envs(env()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
-    if !runs("swift-frontend") || !runs("swift") {
+    // a toolchain built for RHEL / Ubuntu needs the narrow curses sonames (Arch has only the wide ones), and libxml2.so.2,
+    // which only swift-build of the three loads (a host with narrow curses and libxml2 2.14+ has only libxml2.so.16)
+    const TOOLS: [&str; 3] = ["swift-frontend", "swift", "swift-build"];
+    // what each of TOOLS that does not start says (its first line on stderr, else its exit status)
+    let broken = || -> Vec<String> {
+        TOOLS
+            .iter()
+            .filter_map(|bin| {
+                let o = Command::new(dest.join("usr/bin").join(bin)).arg("--version").envs(env()).stdin(Stdio::null()).output();
+                match o {
+                    Ok(o) if o.status.success() => None,
+                    Ok(o) => Some(format!("{bin}: {}", String::from_utf8_lossy(&o.stderr).lines().find(|l| !l.trim().is_empty()).map_or_else(|| o.status.to_string(), str::to_string))),
+                    Err(e) => Some(format!("{bin}: {e}")),
+                }
+            })
+            .collect()
+    };
+    if !broken().is_empty() {
         say("the toolchain misses libraries this system names differently: adding aliases");
         curses::compat(&dest, say)?;
-        anyhow::ensure!(runs("swift"), "swift still does not start (see the unresolved libraries above)");
+        // all of them again, swift-build too: it alone loads libxml2.so.2
+        let still = broken();
+        anyhow::ensure!(still.is_empty(), "the Swift toolchain still does not start after adding aliases: {}", still.join("; "));
     } else if curses::libxml2_alias_stale() {
         // (an older x86Sim's libxml2.so.2 link: Swift starts, warning each time)
         curses::libxml2_alias(&dest, say)?;
@@ -343,7 +379,7 @@ pub fn verify(say: &mut dyn FnMut(&str)) -> Result<PathBuf> {
     say("== verify: new project");
     let p = new_project("Verify", &d, say)?;
     say("== verify: build");
-    let app = build(&p, &BuildOpts { platform: "ios".into(), release: false }, say);
+    let app = build(&p, &BuildOpts { platform: "ios".into(), ..Default::default() }, say);
     // a check, not a project of the user's: out of the recent list again
     let mut s = load_settings();
     let root = d.canonicalize().unwrap_or(d);
