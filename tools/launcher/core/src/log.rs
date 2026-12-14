@@ -28,7 +28,8 @@ pub fn init(component: &str) {
     let (targets, bad) = targets(&filter);
     let lines = Lines {
         component: component.into(),
-        device: std::env::var_os("A64_DEVICE").map(|d| device_name(Path::new(&d))),
+        // its `name` file, else its folder's name
+        device: std::env::var_os("A64_DEVICE").map(|d| crate::instance::name_file(Path::new(&d)).unwrap_or_else(|| Path::new(&d).file_name().unwrap_or_default().to_string_lossy().into_owned())),
         json: std::env::var("X86SIM_LOG_FORMAT").as_deref() == Ok("json"),
         // SAFETY: plain libc call
         time: unsafe { libc::isatty(2) } == 0,
@@ -56,11 +57,6 @@ pub fn component(name: &'static str) -> span::EnteredSpan {
 /// Also writes `component`'s lines to `path`: appended, or a new file at its first line (none without one)
 pub fn to_file(component: &str, path: &Path, append: bool) {
     files().push(Sink { component: component.into(), path: path.into(), append, file: None });
-}
-
-/// A device's display name (<device>/name), else its dir's
-pub fn device_name(dir: &Path) -> String {
-    std::fs::read_to_string(dir.join("name")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| dir.file_name().unwrap_or_default().to_string_lossy().into_owned())
 }
 
 struct Sink {
