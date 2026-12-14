@@ -131,14 +131,17 @@ placed app executable. Each chunk is translated by libarm64jit's builder into it
 code is position dependent, so a slot is fixed once assigned and a rebuilt chunk returns to it); the image
 (`<uuid>-<build>.aot`) is assembled from the chunk files. Layout under the cache dir: `placement.txt`,
 `aot/config.json`, `aot/manifest.json`, `aot/chunks/`, `aot/progress.json`. What goes in is chosen from training
-profiles: the install's own `.bin` files (and `.live` files: what a process running on the image translated itself)
-and the shipped `cli/libexec/arm64/training-<build>.x86t`.
+profiles: the install's own `.bin` files (and `.live` files: what a program running on the image ran in its last 8
+sessions, image blocks and the ones it translated itself; libarm64jit's `jitcache.cpp`, `live_profile.h`, saved when
+translation goes quiet, every 120 s while it keeps growing and at exit) and the shipped
+`cli/libexec/arm64/training-<build>.x86t`.
 
 Ranking: the code slab is smaller than what the profiles ask for (an iOS hot set wants about 3 GB of 1.7), so blocks
-are ranked by the number of programs that ran them (`core/src/hot.rs`) and the slab is filled from the top. Programs
-that run at idle on every boot count as 4 programs each (`RESIDENT_WEIGHT`): the boot records them in
-`aot/resident.txt`, the union over boots, so SpringBoard's own code is not pushed out by code that several test apps
-happen to share. The chunk builders always translate (they do not use the interpreter tier), and a chunk that was
+are ranked by the number of programs that ran them, then by whether a program on the image ran them lately (in a
+`.live` file), and the slab is filled from the top (`core/src/hot.rs`; the ranks are cached in `aot/hot.bin` until the
+profiles or `resident.txt`'s programs change). Programs that run at idle on every boot count as 4 programs each
+(`RESIDENT_WEIGHT`): the boot records them in `aot/resident.txt`, the union over boots, so SpringBoard's own code is
+not pushed out by code that several test apps happen to share. The chunk builders always translate (they do not use the interpreter tier), and a chunk that was
 built empty although it has training counts as stale.
 
 Upkeep is incremental. 90 s after a boot, once the phone is idle, the boot runs `x86sim aot maintain` (an image
