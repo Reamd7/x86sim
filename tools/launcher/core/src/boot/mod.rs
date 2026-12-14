@@ -33,7 +33,7 @@ pub mod proc;
 
 use crate::exit::fail;
 use anyhow::{Context, Result};
-use proc::{same_path, spawn_detached, Proc};
+use proc::{same_path, spawn_detached, Proc, ProcId};
 use std::collections::{BTreeMap, HashMap};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -974,9 +974,8 @@ impl Boot {
         crate::oom::record_scope(st, &unit);
         let log = std::fs::File::create(st.join("lsim.out"))?;
         c.env_clear().envs(&self.cfg.env).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
-        let owner = std::process::id();
-        if let Some(start) = crate::pool::proc_start(owner) {
-            c.env("A64_SCOPE_OWNER", format!("{owner}:{start}"));
+        if let Some(owner) = ProcId::of(std::process::id()) {
+            c.env("A64_SCOPE_OWNER", owner.to_string());
         }
         let t = timeout.to_string();
         for (k, v) in

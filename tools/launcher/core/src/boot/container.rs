@@ -7,7 +7,7 @@
 //! launchd is often not a child of the main thread, so launchd -- pid 1 of the container's pid namespace -- survived,
 //! reparented to the session's subreaper, with every daemon and app of the old boot under it. All of these run as the
 //! user: plain kill works where sudo is not available.
-use super::proc::{self, Proc};
+use super::proc::{self, Proc, ProcId};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -168,10 +168,7 @@ pub fn scope(var: &dyn Fn(&str) -> String, unit: &str, argv: &[&std::ffi::OsStr]
 /// A stop and restart can reuse the same prefix and UDID between sweeps.
 /// The process that created this scope must still own this boot.
 fn same_boot(owner: Option<&str>) -> bool {
-    let Some(owner) = owner else { return true };
-    let Some((pid, start)) = owner.split_once(':') else { return false };
-    let (Ok(pid), Ok(start)) = (pid.parse(), start.parse()) else { return false };
-    crate::pool::proc_start(pid) == Some(start)
+    owner.is_none_or(|o| o.parse().is_ok_and(ProcId::alive))
 }
 
 /// Moves this phone's processes that run outside its scope into it (the one this process runs in), so MemoryMax
@@ -287,8 +284,7 @@ mod tests {
     /// Issue #122: the scan survives processes that end between listing /proc and reading them
     #[test]
     fn stale_scope_owners_cannot_claim_a_restarted_phone() {
-        let pid = std::process::id();
-        let start = crate::pool::proc_start(pid).unwrap();
+        let ProcId { pid, start } = ProcId::of(std::process::id()).unwrap();
         assert!(same_boot(None));
         assert!(same_boot(Some(&format!("{pid}:{start}"))));
         assert!(!same_boot(Some(&format!("{pid}:{}", start + 1))));

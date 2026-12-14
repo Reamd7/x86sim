@@ -4,6 +4,7 @@
 //! answer), memory and CPU, uptime, and how its last run
 //! ended (launchd's exit line, since the phone's last pool reset). Processes are found in /proc below the phone's
 //! launchd_sim, by the app's executable path, as simctl's pidof (crate::simctl::pidof) does.
+use crate::boot::proc::ProcId;
 use crate::instance::Instance;
 use crate::json::Schema;
 use crate::procs::{mb, status_kb};
@@ -546,29 +547,17 @@ fn system_state(inst: &Instance, b: &str) -> AppState {
 
 /// The host process that this guest launched. A recycled pid must not make
 /// the original launch succeed, or prolong the wait for an exit.
-#[derive(Clone, Copy)]
-struct Process {
-    host: u32,
-    start: u64,
-}
-
-impl Process {
-    fn running(self) -> bool {
-        crate::pool::proc_start(self.host) == Some(self.start)
-    }
-}
-
-fn launched_process(inst: &Instance, pid: u32) -> Option<Process> {
+fn launched_process(inst: &Instance, pid: u32) -> Option<ProcId> {
     let procs = scan();
     phone_pids(inst, &procs).into_iter().find_map(|host| {
         let r = procs.get(&host)?;
-        (r.state != 'Z' && r.state != 'X' && ns_pid(host) == pid).then_some(Process { host, start: r.start })
+        (r.state != 'Z' && r.state != 'X' && ns_pid(host) == pid).then_some(ProcId { pid: host, start: r.start })
     })
 }
 
 /// Is a process with this pid (inside the phone) alive on it
 pub fn alive(inst: &Instance, pid: u32) -> bool {
-    launched_process(inst, pid).is_some_and(Process::running)
+    launched_process(inst, pid).is_some_and(ProcId::alive)
 }
 
 /// Why a launch failed, from what launchd logged since (`n0` exit lines before it): "; exit(3) at ..."
@@ -609,7 +598,7 @@ pub fn launch_checked(inst: &Instance, bundle: &str, args: &[String], env: &[(St
     let app = launched_process(inst, pid as u32);
     let t0 = std::time::Instant::now();
     while t0.elapsed() < LAUNCH_WATCH {
-        if !app.is_some_and(Process::running) {
+        if !app.is_some_and(ProcId::alive) {
             let secs = t0.elapsed().as_secs_f64();
             bail!("{bundle} (pid {pid}) died within {secs:.1} s of its launch{}", why(inst, bundle, n0));
         }
@@ -628,17 +617,17 @@ pub fn kill_app(inst: &Instance, bundle: &str) -> Result<Vec<u32>> {
     let hp = app_pids(app, &phone_pids(inst, &procs));
     anyhow::ensure!(!hp.is_empty(), "{bundle} is not running");
     let pids: Vec<u32> = hp.iter().map(|p| ns_pid(*p)).collect();
-    let targets: Vec<_> = hp.iter().map(|&host| Process { host, start: procs[&host].start }).collect();
+    let targets: Vec<_> = hp.iter().map(|&pid| ProcId { pid, start: procs[&pid].start }).collect();
     for p in &targets {
-        if p.running() {
+        if p.alive() {
             unsafe {
-                libc::kill(p.host as i32, libc::SIGKILL);
+                libc::kill(p.pid as i32, libc::SIGKILL);
             }
         }
     }
     let t0 = std::time::Instant::now();
     while t0.elapsed() < Duration::from_secs(3) {
-        if targets.iter().all(|p| !p.running()) {
+        if targets.iter().all(|p| !p.alive()) {
             return Ok(pids);
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -674,17 +663,17 @@ mod tests {
     #[test]
     fn launch_and_exit_checks_follow_only_the_original_process() {
         let pid = std::process::id();
-        let watch = Process { host: pid, start: scan()[&pid].start };
-        assert!(watch.running());
-        assert!(!Process { start: watch.start + 1, ..watch }.running());
+        let watch = ProcId { pid, start: scan()[&pid].start };
+        assert!(watch.alive());
+        assert!(!ProcId { start: watch.start + 1, ..watch }.alive());
         let mut child = std::process::Command::new("cat").stdin(std::process::Stdio::piped()).spawn().unwrap();
         let host = child.id();
-        let watch = Process { host, start: crate::pool::proc_start(host).unwrap() };
-        let before = watch.running();
+        let watch = ProcId::of(host).unwrap();
+        let before = watch.alive();
         drop(child.stdin.take());
         child.wait().unwrap();
         assert!(before);
-        assert!(!watch.running());
+        assert!(!watch.alive());
     }
 
     #[test]

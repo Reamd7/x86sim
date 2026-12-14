@@ -5,6 +5,7 @@
 //! darlingserver hosts launchd_sim, or while a boot that passed the gate is still starting (its claim: the owner lives
 //! and its TTL has not run out). Gates take the lock in turn, so two boots racing for the last slot see each other.
 use crate::aot::repo_root;
+use crate::boot::proc::ProcId;
 use crate::devlife::realpath;
 use crate::exit::fail;
 use crate::queue::{Hold, Queue, Waiter, Who};
@@ -128,14 +129,9 @@ pub fn state_dir() -> PathBuf {
     d
 }
 
-/// Start time of pid (clock ticks since boot), None when it is gone (or a zombie)
+/// Start time of pid (ProcId's, as the claims and the queue keep it), None when it is gone (or a zombie)
 pub fn proc_start(pid: i64) -> Option<i64> {
-    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let mut rest = s.rsplit_once(')')?.1.split_whitespace();
-    if matches!(rest.next()?, "Z" | "X") {
-        return None;
-    }
-    rest.nth(18)?.parse().ok()
+    ProcId::of(pid.try_into().ok()?)?.start.try_into().ok()
 }
 
 /// A device folder (path) whose runtime is a watchOS one
@@ -234,7 +230,7 @@ pub struct Claim {
 
 impl Claim {
     pub fn valid(&self, now: f64) -> bool {
-        (self.ttl == 0.0 || now - self.t <= self.ttl) && proc_start(self.pid) == Some(self.start)
+        (self.ttl == 0.0 || now - self.t <= self.ttl) && ProcId::from_i64(self.pid, self.start).is_some_and(ProcId::alive)
     }
 }
 

@@ -4,6 +4,7 @@
 //! run-a64<sfx> and its own ring. A running instance is found by facts, never by patterns: its launchd_sim's
 //! command line names the device dir; its tree, darlingserver ancestor and mtlvk make up the instance's processes.
 use crate::aot::{repo_root, scratch};
+use crate::boot::proc::ProcId;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -314,7 +315,7 @@ pub fn wait_launched(inst: &Instance, pid: u32, secs: u64) -> Result<()> {
         if crate::devlife::running(&inst.dir) {
             return Ok(());
         }
-        if crate::pool::proc_start(pid).is_none() {
+        if ProcId::of(pid).is_none() {
             std::thread::sleep(std::time::Duration::from_millis(300));
             if crate::devlife::running(&inst.dir) {
                 return Ok(());
