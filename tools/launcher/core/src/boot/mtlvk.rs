@@ -1,5 +1,5 @@
-//! The GPU helper (mtlvk) of a boot: one per GPU choice in a state dir (`<state>/mtlvk<key>.{sock,pid,log,gpu}`), shared
-//! by every phone that wants that GPU.
+//! The GPU helper (mtlvk) of a boot: one per GPU choice of a state dir (`<its socket dir>/mtlvk<key>.{sock,pid,log,gpu}`,
+//! crate::rundir::sockets), shared by every phone that wants that GPU.
 //!
 //! Its lifetime is its clients'. Killing an mtlvk another phone renders through crashed that phone's metalhostd ->
 //! backboardd -> SpringBoard and every app (a black screen with a spinner for ~30-60 s, open apps lost; software
@@ -37,19 +37,22 @@ pub fn live(base: &Path) -> Option<u32> {
     proc::pidfile(&with(base, "pid")).filter(|p| proc::is(*p, "mtlvk") && with(base, "sock").exists())
 }
 
-/// How many phones render through `sock`, besides the one in `own_prefix` (its darlingserver, and its boots)
+/// How many phones render through `sock`, besides the one in `own_prefix`: their prefixes, from their darlingservers
+/// and their boots (a running phone has both, and counts once)
 pub fn users(sock: &Path, own_prefix: Option<&Path>) -> usize {
     let mine = |pre: &str| own_prefix.is_some_and(|o| Path::new(pre) == o);
-    Proc::all()
-        .filter(|p| match p.comm().as_str() {
-            "darlingserver" => {
-                let argv = p.argv();
-                !argv.get(1).is_some_and(|pre| mine(pre)) && p.var("X86SIM_MTLVK_SOCKET").is_some_and(|v| proc::same_path(Path::new(&v), sock))
-            }
-            super::COMM => !p.var("A64_DPREFIX").is_some_and(|pre| mine(&pre)) && p.var("A64_MTLVK_SOCKET").is_some_and(|v| proc::same_path(Path::new(&v), sock)),
-            _ => false,
+    let on = |p: &Proc, k: &str| p.var(k).is_some_and(|v| proc::same_path(Path::new(&v), sock));
+    let prefixes: std::collections::HashSet<PathBuf> = Proc::all()
+        .filter_map(|p| match p.comm().as_str() {
+            "darlingserver" => p.argv().get(1).cloned().filter(|_| on(&p, "X86SIM_MTLVK_SOCKET")),
+            // (a boot without its prefix named counts on its own)
+            super::COMM => on(&p, "A64_MTLVK_SOCKET").then(|| p.var("A64_DPREFIX").unwrap_or_else(|| format!("boot {}", p.0))),
+            _ => None,
         })
-        .count()
+        .filter(|pre| !mine(pre))
+        .map(|pre| proc::realpath(Path::new(&pre)))
+        .collect();
+    prefixes.len()
 }
 
 /// Ends the helper of `base` unless another phone uses it; its files go. `own_prefix`: the phone being stopped or
@@ -127,13 +130,15 @@ fn spawn(bin: &Path, base: &Path, env: &[(String, String)], append_log: bool, in
         }
     }
     let pid = proc::spawn_detached(&mut cmd, true, false).ok()?;
+    // pid and start time (kept across systemd-run's exec of mtlvk): a reused pid is not it
+    let id = proc::ProcId::of(pid);
     let _ = std::fs::write(with(base, "pid"), format!("{pid}\n"));
     for _ in 0..50 {
         if with(base, "sock").exists() {
             break;
         }
         // systemd-run that could not make the scope exits without running mtlvk
-        if in_scope && !Path::new(&format!("/proc/{pid}")).exists() {
+        if in_scope && !id.is_some_and(proc::ProcId::alive) {
             tracing::warn!("mtlvk: no scope of its own ({} did not start it): running it here", unit(base));
             return None;
         }

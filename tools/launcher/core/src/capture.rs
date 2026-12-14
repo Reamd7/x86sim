@@ -13,6 +13,7 @@
 //! own time limit; one that fails is named in capture.json, never the bundle's end.
 use crate::aot::{repo_root, scratch};
 use crate::appstate;
+use crate::boot::proc::ProcId;
 use crate::ax::{self, SnapOpts};
 use crate::instance::{self, Instance};
 use crate::json::Schema;
@@ -245,8 +246,9 @@ struct Kept {
 /// What the keeper's loop and its connections share
 struct Keep {
     frames: Mutex<VecDeque<Kept>>,
-    /// the processes it runs for (none: until stopped or max_life); it ends when every one of them has exited
-    owners: Mutex<Vec<u32>>,
+    /// the processes it runs for (none: until stopped or max_life), by pid and start time (a reused pid is not one of
+    /// them); it ends when every one of them has exited
+    owners: Mutex<Vec<ProcId>>,
     stop: AtomicBool,
     inst: Instance,
     secs: f64,
@@ -262,9 +264,14 @@ pub fn serve(inst: &Instance, secs: f64, fps: f64, owner: Option<u32>, max_life:
     if UnixStream::connect(&sock).is_ok() {
         bail!("a frame keeper already runs for {}", inst.name);
     }
+    let owners: Vec<ProcId> = owner.and_then(ProcId::of).into_iter().collect();
+    if owner.is_some() && owners.is_empty() {
+        eprintln!("frame keeper: its owners exited");
+        return Ok(());
+    }
     let _ = std::fs::remove_file(&sock);
     let listener = UnixListener::bind(&sock).with_context(|| format!("binding {}", sock.display()))?;
-    let k = Arc::new(Keep { frames: Mutex::new(VecDeque::new()), owners: Mutex::new(owner.into_iter().collect()), stop: AtomicBool::new(false), inst: inst.clone(), secs, fps, started: now() });
+    let k = Arc::new(Keep { frames: Mutex::new(VecDeque::new()), owners: Mutex::new(owners), stop: AtomicBool::new(false), inst: inst.clone(), secs, fps, started: now() });
     // scaled to about points (a 3x phone's frame at a third of its pixels is 30 MB a minute in JPEG; half is readable)
     let div = if inst.scale >= 2.0 { 2 } else { 1 };
     {
@@ -296,7 +303,7 @@ pub fn serve(inst: &Instance, secs: f64, fps: f64, owner: Option<u32>, max_life:
         {
             let mut ow = k.owners.lock().unwrap();
             let had = !ow.is_empty();
-            ow.retain(|&o| !(unsafe { libc::kill(o as i32, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)));
+            ow.retain(|o| o.alive());
             if had && ow.is_empty() {
                 eprintln!("frame keeper: its owners exited");
                 break;
@@ -354,15 +361,15 @@ fn answer(mut c: UnixStream, k: &Keep) -> Result<()> {
         span_ms: (span * 1000.0) as u64,
         kept_kb: bytes / 1024,
         since: k.started,
-        owners: k.owners.lock().unwrap().clone(),
+        owners: k.owners.lock().unwrap().iter().map(|o| o.pid).collect(),
     })?;
     let ans = match req["op"].as_str() {
         Some("status") => base,
         Some("adopt") => {
-            if let Some(p) = req["pid"].as_u64() {
+            if let Some(p) = req["pid"].as_u64().and_then(|p| ProcId::of(u32::try_from(p).ok()?)) {
                 let mut ow = k.owners.lock().unwrap();
-                if !ow.is_empty() && !ow.contains(&(p as u32)) {
-                    ow.push(p as u32); // (a keeper with no owner runs until stopped: it stays so)
+                if !ow.is_empty() && !ow.contains(&p) {
+                    ow.push(p); // (a keeper with no owner runs until stopped: it stays so)
                 }
             }
             base
@@ -426,7 +433,7 @@ fn dump(snap: &[Kept], path: &Path, secs: f64, fps: f64, until: Option<f64>) -> 
         let mut sin = c.stdin.take()?;
         let fed = ticks.iter().all(|k| sin.write_all(&k.jpeg).is_ok());
         drop(sin);
-        let o = wait_bounded(c, Duration::from_secs(45))?;
+        let o = crate::devlife::wait_within(c, Duration::from_secs(45)).ok()??;
         (fed && o.status.success()).then_some(())
     });
     if encoded.is_some() {
@@ -447,22 +454,6 @@ fn dump(snap: &[Kept], path: &Path, secs: f64, fps: f64, until: Option<f64>) -> 
         std::fs::write(dir.join(format!("{:.3}.jpg", k.t)), &*k.jpeg)?;
     }
     Ok(Dump { frames_dir: Some(dir), frames: snap.len(), note: "ffmpeg not available or failed: frames as JPEGs".into(), ..Default::default() })
-}
-
-/// Waits for a child at most `d`, then kills it (by its pid)
-fn wait_bounded(mut c: std::process::Child, d: Duration) -> Option<std::process::Output> {
-    let t0 = Instant::now();
-    loop {
-        match c.try_wait() {
-            Ok(Some(_)) => return c.wait_with_output().ok(),
-            Ok(None) if t0.elapsed() < d => std::thread::sleep(Duration::from_millis(50)),
-            _ => {
-                let _ = c.kill();
-                let _ = c.wait();
-                return None;
-            }
-        }
-    }
 }
 
 #[derive(Default, Clone)]
@@ -552,7 +543,7 @@ pub fn bundle(inst: &Instance, dir: &Path, o: &BundleOpts) -> Result<Capture> {
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .spawn()?;
-                let out = wait_bounded(c, Duration::from_secs(30)).ok_or_else(|| anyhow!("x86sim logs took over 30 s"))?;
+                let out = crate::devlife::wait_within(c, Duration::from_secs(30))?.ok_or_else(|| anyhow!("x86sim logs took over 30 s"))?;
                 let mut t = String::from_utf8_lossy(&out.stdout).into_owned();
                 t += &String::from_utf8_lossy(&out.stderr);
                 std::fs::write(dir.join("app.log"), &t)?;

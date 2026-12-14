@@ -15,6 +15,7 @@
 #ifndef X86SIM_HINGE_H
 #define X86SIM_HINGE_H
 #include <notify.h>
+#include <dlfcn.h>
 #include <math.h>
 #include <mach/mach_time.h>
 
@@ -25,7 +26,9 @@ extern CFDataRef IOCFSerialize(CFTypeRef object, CFOptionFlags options);
 typedef struct __IOHIDEvent* HgEventRef;
 typedef struct __IOHIDService* HgServiceRef;
 extern HgEventRef IOHIDEventCreateVendorDefinedEvent(CFAllocatorRef, uint64_t, uint32_t, uint32_t, uint32_t, const uint8_t*, CFIndex, HgOptionBits);
-extern HgEventRef IOHIDEventCreateHingeAngleEvent(CFAllocatorRef, uint64_t, HgOptionBits, double, double, double);
+// IOHIDEventCreateHingeAngleEvent exists in iOS 27+ IOKit only; look it up lazily via dlsym so
+// SimulatorHID.framework (host/simhid) still loads on iOS 26.x runtimes.
+typedef HgEventRef (*HgCreateHingeAngleFn)(CFAllocatorRef, uint64_t, HgOptionBits, double, double, double);
 extern void IOHIDEventSetIntegerValue(HgEventRef, uint32_t, CFIndex);
 extern void IOHIDEventSetPhase(HgEventRef, uint16_t);
 extern void IOHIDEventAppendEvent(HgEventRef, HgEventRef, HgOptionBits);
@@ -88,7 +91,14 @@ static HgService hg_hinge = { "hinge", 0x7863000000000005ull }, hg_avp = { "avp"
 // a hinge report: the angle, its velocity and phase (IOHIDEventPhase), and CLAngleNotifier's fold progress: a vendor
 // child {0xff0c, 0x80} of 21 bytes (u64 gesture-began and message-sent continuous times, float progress, u8 flags)
 static void hg_report(double deg, double vel, uint16_t phase) {
-	HgEventRef e = IOHIDEventCreateHingeAngleEvent(kCFAllocatorDefault, mach_absolute_time(), 0, deg, deg, vel);
+	static HgCreateHingeAngleFn create_hinge;
+	static int looked_up;
+	if (!looked_up) {
+		looked_up = 1;
+		create_hinge = (HgCreateHingeAngleFn)dlsym(RTLD_DEFAULT, "IOHIDEventCreateHingeAngleEvent");
+	}
+	if (!create_hinge) return;
+	HgEventRef e = create_hinge(kCFAllocatorDefault, mach_absolute_time(), 0, deg, deg, vel);
 	if (!e) return;
 	IOHIDEventSetIntegerValue(e, kHgFieldHingeState, deg <= 5 ? 1 : 2);
 	// CoreMotion's CLAngleNotifier drops a hinge event whose phase is 0 ("copied event is invalid")

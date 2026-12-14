@@ -147,19 +147,6 @@ pub fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
     std::fs::set_permissions(dst, std::fs::Permissions::from_mode(mode)).with_context(|| at(src, dst))
 }
 
-/// A binary plist, keys sorted
-pub fn write_plist(p: &Path, d: plist::Dictionary) -> Result<()> {
-    crate::dev::build::xtool::sorted(plist::Value::Dictionary(d)).to_file_binary(p).with_context(|| p.display().to_string())
-}
-
-fn exit_code(s: std::process::ExitStatus) -> i32 {
-    s.code().unwrap_or(1)
-}
-
-fn run_cmd(c: &mut Command) -> Result<i32> {
-    Ok(exit_code(c.status().with_context(|| format!("running {}", c.get_program().to_string_lossy()))?))
-}
-
 /// The failure a step left next to its file, for the end of a failed build
 pub fn failed_note(file: &Path) -> std::path::PathBuf {
     file.with_extension("failed")
@@ -221,7 +208,7 @@ fn run_step(f: StepFile) -> Result<i32> {
             }
             let shell = if matches!(shell.as_str(), "/bin/sh" | "sh" | "/bin/bash") { bash } else { shell };
             let cmd = format!(". {}\n{}\nexec {} {}\n", path::quote(&env.unwrap_or_default()), lines.join("\n"), path::quote(&shell), path::quote(&script_path));
-            let rc = run_cmd(Command::new("bash").args(["-c", &cmd]).current_dir(&cwd))?;
+            let rc = crate::dev::exit_code(Command::new("bash").args(["-c", &cmd]).current_dir(&cwd))?;
             if rc != 0 {
                 bail!(crate::exit::Exit(rc, format!("error: script phase '{name}' of {} failed (exit {rc})", f.target)));
             }
@@ -266,7 +253,7 @@ fn run_step(f: StepFile) -> Result<i32> {
             args.extend(files);
             let rsp = format!("{obj}.rsp");
             std::fs::write(&rsp, args.iter().map(|a| path::quote(a)).collect::<Vec<_>>().join("\n"))?;
-            let rc = run_cmd(Command::new(&swiftc).arg(format!("@{rsp}")))?;
+            let rc = crate::dev::exit_code(Command::new(&swiftc).arg(format!("@{rsp}")))?;
             if rc != 0 {
                 return Ok(rc);
             }
@@ -283,7 +270,7 @@ fn run_step(f: StepFile) -> Result<i32> {
             let _ = std::fs::remove_file(&out);
             let rsp = format!("{out}.rsp");
             std::fs::write(&rsp, objs.iter().map(|o| path::quote(o)).collect::<Vec<_>>().join("\n"))?;
-            return run_cmd(Command::new(&ar).args(["crs", "--format=darwin", &out, &format!("@{rsp}")]));
+            return crate::dev::exit_code(Command::new(&ar).args(["crs", "--format=darwin", &out, &format!("@{rsp}")]));
         }
         Step::Link { clang, flags, objs, libs, out, filelist } => {
             mkdirs(path::dirname(&out))?;
@@ -301,7 +288,7 @@ fn run_step(f: StepFile) -> Result<i32> {
                 }
             }
             args.extend(["-o".into(), out]);
-            return run_cmd(Command::new(&clang).args(args));
+            return crate::dev::exit_code(Command::new(&clang).args(args));
         }
         Step::Resources { files, dest, stamp, sdk, platform_dir, appicon, accent, min, family, partial, ibtool_tmp } => {
             resources(&files, &dest, &sdk, &platform_dir, &appicon, &accent, &min, &family, &partial, &ibtool_tmp)?;
@@ -383,7 +370,7 @@ fn run_step(f: StepFile) -> Result<i32> {
                 }
             }
             mkdirs(path::dirname(&dst))?;
-            write_plist(Path::new(&dst), info)?;
+            crate::mksimdevice::write_binary(Path::new(&dst), info)?;
             if !pkginfo.is_empty() {
                 std::fs::write(&pkginfo, "APPL????")?;
             }

@@ -45,8 +45,8 @@ pub fn scheme(d: &Path, flag: &str, path: &Path) -> Result<String> {
 
 /// A build of the project in D for PLATFORM (ios, tvos, watchos, xros): a simulator's, or (DEVICE) an unsigned device
 /// build that x86Sim converts for its simulator at install. CONFIG: the build configuration, None for the scheme's own
-/// (its Run configuration, as Xcode's Run builds it). The .app
-pub fn build(d: &Path, platform: &str, device: bool, config: Option<&str>, say: Say) -> Result<PathBuf> {
+/// (its Run configuration, as Xcode's Run builds it). SETTINGS: KEY=VALUE build settings, given to xcodebuild. The .app
+pub fn build(d: &Path, platform: &str, device: bool, config: Option<&str>, settings: &[String], say: Say) -> Result<PathBuf> {
     let (flag, path) = container(d).context("no .xcodeproj or .xcworkspace")?;
     anyhow::ensure!(crate::dev::setup::swiftbuild::sweetpad().is_some(), "Swift Build is not installed: x86sim dev setup swiftbuild");
     let s = scheme(d, flag, &path)?;
@@ -59,9 +59,9 @@ pub fn build(d: &Path, platform: &str, device: bool, config: Option<&str>, say: 
     };
     let dest = format!("generic/platform={}{}", crate::sim::platform_name(platform), if device { "" } else { " Simulator" });
     let cfg = config.unwrap_or("the scheme's Run configuration");
-    say(&format!("== build {s} ({dest}, {cfg}{})", if device { ", unsigned: converted for the simulator at install" } else { "" }));
+    say(&format!("== build {s} ({dest}, {cfg}{}){}", if device { ", unsigned: converted for the simulator at install" } else { "" }, settings.iter().map(|x| format!(" {x}")).collect::<String>()));
     let mut c = tool("xcodebuild");
-    c.args(build_args(flag, &path, &s, &dest, &crate::dev::project::derived_data(d), device, config)).current_dir(d);
+    c.args(build_args(flag, &path, &s, &dest, &crate::dev::project::derived_data(d), device, config)).args(settings).current_dir(d);
     let mut product = None;
     let rc = crate::dev::stream(c, &mut |l: &str| {
         if let Some(p) = l.strip_prefix("product: ") {

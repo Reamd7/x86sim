@@ -27,21 +27,31 @@ fn read(p: impl AsRef<Path>) -> Option<String> {
 
 /// The device's launchd_sim is alive (as the launcher's Monitor finds it)
 pub fn running(dev: &Path) -> bool {
+    launchd_pid(dev).is_some()
+}
+
+/// What the command line of the launchd_sim of the device folder `dir` (as written, or resolved) holds: its bootstrap
+/// plist in the Darling view
+pub(crate) fn launchd_marker(dir: impl std::fmt::Display) -> String {
+    format!("/Volumes/SystemRoot{dir}/data/var/run/launchd_bootstrap.plist")
+}
+
+/// The home marker is a hint. A cloned device can have its template's pid,
+/// a restarted device its last boot's, and the kernel can reuse a pid.
+/// Check the same comm and bootstrap path as in the full scan every time.
+pub(crate) fn launchd_pid(dev: &Path) -> Option<u32> {
     let real = realpath(dev);
-    let marks: Vec<String> = [real.as_path(), dev].iter().map(|d| format!("/Volumes/SystemRoot{}/data/var/run/launchd_bootstrap.plist", d.display())).collect();
-    let Ok(rd) = std::fs::read_dir("/proc") else { return false };
-    for e in rd.flatten() {
-        let n = e.file_name();
-        let Some(pid) = n.to_str().filter(|s| s.bytes().all(|b| b.is_ascii_digit())) else { continue };
-        if !read(format!("/proc/{pid}/comm")).is_some_and(|c| c.trim() == "launchd_sim") {
-            continue;
-        }
-        let Some(cl) = read(format!("/proc/{pid}/cmdline")) else { continue };
-        if marks.iter().any(|m| cl.contains(m.as_str())) {
-            return true;
-        }
-    }
-    false
+    let marks = [real.as_path(), dev].map(|d| launchd_marker(d.display()));
+    let matches = |pid: &u32| {
+        read(format!("/proc/{pid}/comm")).is_some_and(|c| c.trim() == "launchd_sim")
+            && read(format!("/proc/{pid}/cmdline")).is_some_and(|cl| marks.iter().any(|m| cl.contains(m.as_str())))
+    };
+    let hint = crate::boot::proc::pidfile(&crate::instance::home_marker(dev));
+    resolve_launchd(hint, matches, || crate::boot::proc::Proc::all().map(|p| p.0))
+}
+
+fn resolve_launchd<I: Iterator<Item = u32>>(hint: Option<u32>, matches: impl Fn(&u32) -> bool, all: impl FnOnce() -> I) -> Option<u32> {
+    hint.filter(&matches).or_else(|| all().find(matches))
 }
 
 fn ppid_of(pid: i64) -> Option<i64> {
@@ -106,9 +116,15 @@ impl Lifecycle {
     }
 }
 
-/// The configured device: $X86SIM_DEVICE (x86sim sets it to the device named), else config.sh's
+/// The configured device: $X86SIM_DEVICE (x86sim sets it to the device named; a device's name works too, #487), else
+/// config.sh's
 pub fn configured_device() -> PathBuf {
-    crate::config::get("X86SIM_DEVICE").map_or_else(|| crate::aot::repo_root().join("var/device-a64"), PathBuf::from)
+    let Some(v) = crate::config::get("X86SIM_DEVICE") else { return crate::aot::repo_root().join("var/device-a64") };
+    let p = PathBuf::from(&v);
+    if p.exists() || v.contains('/') {
+        return p;
+    }
+    crate::instance::find(&v).filter(|_| crate::instance::ambiguous(&v).is_none()).map_or(p, |i| i.dir)
 }
 
 /// A copied device's folder name from its name (device-a64-<slug>; create, clone, saved): lower case letters and digits, "-"
@@ -185,7 +201,28 @@ pub fn data_procs(dev: &Path) -> usize {
 /// running at the limit, killed (by its pid).
 pub fn run_within(cmd: &mut std::process::Command, limit: std::time::Duration) -> std::io::Result<Option<std::process::Output>> {
     use std::process::Stdio;
-    let mut c = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    wait_within(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?, limit)
+}
+
+/// [`run_within`], None also when it did not start
+pub fn output_within(cmd: &mut std::process::Command, limit: std::time::Duration) -> Option<std::process::Output> {
+    run_within(cmd, limit).ok().flatten()
+}
+
+/// [`output_within`] with `input` written to the command's stdin (then closed)
+pub fn output_within_input(cmd: &mut std::process::Command, input: &[u8], limit: std::time::Duration) -> Option<std::process::Output> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut c = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
+    let (mut sin, data) = (c.stdin.take()?, input.to_vec());
+    // a writer of its own: a command that answers before it read all of its input must not block us
+    std::thread::spawn(move || sin.write_all(&data));
+    wait_within(c, limit).ok().flatten()
+}
+
+/// Waits for a started command at most `limit`, reading its stdout / stderr (where piped) meanwhile, so a command with
+/// more output than a pipe holds does not stall. Ok(None): still running at the limit, killed (by its pid).
+pub fn wait_within(mut c: std::process::Child, limit: std::time::Duration) -> std::io::Result<Option<std::process::Output>> {
     let (o, e) = (crate::cancel::drain(c.stdout.take()), crate::cancel::drain(c.stderr.take()));
     let t0 = std::time::Instant::now();
     loop {
@@ -201,14 +238,42 @@ pub fn run_within(cmd: &mut std::process::Command, limit: std::time::Duration) -
     }
 }
 
-/// [`run_within`], None also when it did not start
-pub fn output_within(cmd: &mut std::process::Command, limit: std::time::Duration) -> Option<std::process::Output> {
-    run_within(cmd, limit).ok().flatten()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commands_within_a_time_limit() {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+        // more output than a pipe holds (64 KiB) on both streams: read meanwhile, not after the exit
+        let big = run_within(Command::new("sh").args(["-c", "head -c 300000 /dev/zero; head -c 200000 /dev/zero >&2"]), Duration::from_secs(20)).unwrap().unwrap();
+        assert!(big.status.success());
+        assert_eq!((big.stdout.len(), big.stderr.len()), (300_000, 200_000));
+        // input on stdin, larger than a pipe too
+        let input = b"line\n".repeat(40_000);
+        let o = output_within_input(&mut Command::new("cat"), &input, Duration::from_secs(20)).unwrap();
+        assert_eq!(o.stdout, input);
+        // still running at the limit: killed, None
+        let t0 = Instant::now();
+        assert!(output_within(Command::new("sleep").arg("30"), Duration::from_millis(200)).is_none());
+        assert!(t0.elapsed() < Duration::from_secs(10));
+        // a command started by the caller (its stdin fed there)
+        let c = Command::new("sh").args(["-c", "echo out; echo err >&2; exit 3"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let o = wait_within(c, Duration::from_secs(20)).unwrap().unwrap();
+        assert_eq!((o.status.code(), &o.stdout[..], &o.stderr[..]), (Some(3), &b"out\n"[..], &b"err\n"[..]));
+        // a program that is not there
+        assert!(run_within(&mut Command::new("/nonexistent/x86sim-test"), Duration::from_secs(1)).is_err());
+    }
+
+    #[test]
+    fn a_verified_marker_skips_the_scan_but_a_stale_or_absent_one_cannot_hide_a_boot() {
+        let matches = |p: &u32| *p == 43;
+        assert_eq!(resolve_launchd(Some(43), matches, || -> std::ops::Range<u32> { panic!("unnecessary scan") }), Some(43));
+        assert_eq!(resolve_launchd(Some(42), matches, || 39..48), Some(43));
+        assert_eq!(resolve_launchd(None, matches, || 39..48), Some(43));
+        assert_eq!(resolve_launchd(Some(42), matches, || 39..43), None);
+    }
 
     #[test]
     fn realpath_of_missing_paths() {

@@ -1,0 +1,25 @@
+# The change fits the project (tests/ci/fit.sh: knobs documented, architecture rules, guest binaries with their
+# sources, the pull request template): seconds, no build. Its own workflow so docs-only pull requests run it too (a
+# docs change can remove a knob's documentation), and an edited description re-runs it (a `Guest-binaries:` note in
+# the description is read from it).
+name: fit
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: fit-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  fit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # fetch-depth 2: a pull request's merge commit and the base it is compared with
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - run: tests/ci/fit.sh

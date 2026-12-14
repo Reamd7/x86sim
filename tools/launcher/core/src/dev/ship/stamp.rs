@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 /// even a dangling link, selects it (a broken xtool SDK fails rather than falling back)
 pub fn iphoneos_sdk() -> PathBuf {
     let b = std::env::var_os("DARWIN_SDK").map(PathBuf::from).unwrap_or_else(sdk_bundle);
-    let x = b.join("Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk");
+    let x = crate::dev::sdk_path(&b, "iPhoneOS");
     if x.symlink_metadata().is_ok() {
         x
     } else {

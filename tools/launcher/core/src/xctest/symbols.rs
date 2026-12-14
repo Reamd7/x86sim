@@ -174,7 +174,7 @@ fn normalize(p: &Path) -> String {
 
 /// The main executable of an .app (its Info.plist's CFBundleExecutable, else the bundle's name)
 pub fn app_executable(app: &Path) -> PathBuf {
-    let exe = super::targets::read_plist(&app.join("Info.plist")).ok().and_then(|d| d.get("CFBundleExecutable")?.as_string().map(String::from));
+    let exe = crate::mksimdevice::load_dict(&app.join("Info.plist")).ok().and_then(|d| d.get("CFBundleExecutable")?.as_string().map(String::from));
     app.join(exe.unwrap_or_else(|| app.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()))
 }
 
