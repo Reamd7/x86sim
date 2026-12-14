@@ -207,13 +207,13 @@ Apps (as xcrun simctl install/uninstall/launch)
                        LLDB on the app: attach to it running, or --launch it stopped before dyld; breakpoints, step,
                        bt all, variables (C / Objective-C; Swift values need swift-lldb), registers, memory
                        (--start / --cmd / --stop: the MCP server's session)
-  bluetooth [PHONE] add FILE.json | remove NAME | list [--json] | notify NAME CHARACTERISTIC VALUE [--text] | on | off
-                       | log [--follow] [--json] | clear | path
+  bluetooth [PHONE] add FILE.json | remove NAME | list | notify NAME CHARACTERISTIC VALUE [--text] | on | off
+                       | log [--follow] | clear
                        Bluetooth LE with virtual peripherals (JSON: name, advertisement, RSSI, services, characteristics
                        with properties, values and notify streams; docs/protocols/BLUETOOTH.md): apps' CBCentralManager
                        scans, connects, discovers, reads, writes and subscribes, an app's CBPeripheralManager advertises
                        to the others (host/bluetoothsim stands in for bluetoothd); notify sends a value to subscribed
-                       apps, remove disconnects, log shows what apps did
+                       apps, remove disconnects, log shows what apps did (JSON lines)
   audio [PHONE] record [--secs N] [--json] OUT.wav | record start OUT.wav [--max S] | record stop | record status
                        what the phone plays for N s (default 10, at most 3600; Ctrl-C ends it early; simaudio's tap,
                        every output stream mixed) as a 48 kHz stereo WAV, with peak / RMS and the stretches that had

@@ -184,7 +184,7 @@ fn leading(c: &str, a: &[String]) -> bool {
         "documents" | "docs" => not(&["list", "ls", "add", "remove", "rm"]),
         "net" => not(&["capture", "log", "ls", "show", "request", "clear", "mock", "mocks"]),
         "profile" | "debug" => n >= 2 && not(&[]),
-        "bluetooth" => not(&["add", "remove", "rm", "list", "ls", "notify", "on", "off", "log", "clear", "path"]),
+        "bluetooth" => not(&["add", "remove", "rm", "list", "ls", "notify", "on", "off", "log", "clear"]),
         "audio" => not(&["record"]),
         "test" | "xctest" => n >= 2 && not(&["fetch-platform"]) && !f.ends_with(".xctestrun"),
         "start" | "stop" | "restart" | "pause" | "resume" => not(&[]),

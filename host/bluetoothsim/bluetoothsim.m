@@ -4,8 +4,9 @@
 // app's CBCentralManager connects to com.apple.server.bluetooth.le.att.xpc (-[CBXpcConnection
 // initWithDelegate:queue:options:sessionType:]); no simulator runs bluetoothd, the connection is invalid at once and
 // -[CBManager xpcConnectionIsInvalid] sets the state to .unsupported. This job (x86sim-ctl boot:
-// com.x86sim.bluetoothsim, MachServices com.apple.server.bluetooth.le.att.xpc, started at the first lookup) answers that
-// connection with the messages bluetoothd sends, for peripherals described in JSON files (x86sim bluetooth add).
+// com.x86sim.bluetoothsim, MachServices com.apple.server.bluetooth.le.att.xpc, started at the first lookup; only on a
+// device with the "bluetooth" feature, which x86sim bluetooth add turns on) answers that connection with the messages
+// bluetoothd sends, for peripherals described in JSON files.
 //
 // Wire format (CoreBluetooth 2701.7.1 in the iOS 27.2 simulator runtime, CBXpcConnection): every message is
 // {kCBMsgId: int64, kCBMsgArgs: dictionary}; the ids are kXpcMsgNames' indexes (CBMsgIdCheckIn = 1, ...). A client
@@ -30,8 +31,8 @@
 // (+[NSError(CoreBluetooth) errorWithInfo:]: 1000 + an ATT error, e.g. 1002 read not permitted).
 //
 // State lives in <data>/x86sim-bluetooth (the device's data directory, SIMULATOR_SHARED_RESOURCES_DIRECTORY here):
-//   power             "on" / "off" (CBManager.state .poweredOn / .poweredOff); no file: .unsupported, as in Apple's
-//                     simulators, so nothing changes for a device where x86sim bluetooth was never used
+//   power             "off": CBManager.state .poweredOff; else .poweredOn. (A device without the "bluetooth" feature,
+//                     the default, has no such job: as in Apple's simulators, the service does not exist.)
 //   peripherals/*.json  one virtual peripheral each (docs/protocols/BLUETOOTH.md)
 //   commands/*.json   one-shot requests from x86sim bluetooth notify: {peripheral, characteristic, value (hex)}
 //   log.jsonl         what apps did (scan, connect, read, write, subscribe, notify, disconnect), one JSON line each
@@ -66,7 +67,7 @@ enum {
 	MsgValueWritten = 217, MsgValueNotifying = 219, MsgDescriptorsDiscovered = 220, MsgReadDescriptor = 221,
 	MsgWriteDescriptor = 222, MsgDescriptorUpdated = 223, MsgDescriptorWritten = 224,
 };
-enum { StateUnsupported = 2, StatePoweredOff = 4, StatePoweredOn = 5 };
+enum { StatePoweredOff = 4, StatePoweredOn = 5 };
 enum { ResultOK = 0, ResultDisconnected = 313, ResultInvalidHandle = 1001, ResultReadNotPermitted = 1002,
 	ResultWriteNotPermitted = 1003 };
 
@@ -481,7 +482,7 @@ static VPeripheral* parsePeripheral(NSString* path, NSString** why)
 
 static NSMutableArray<Client*>* clients;
 static NSMutableDictionary<NSString*, VPeripheral*>* peripherals;   // by file path
-static int state = StateUnsupported;
+static int state = StatePoweredOn;
 static FILE* logf_;
 // requests of a central to a peripheral manager, waiting for its respondToRequest: (transaction ID -> who asked)
 static NSMutableDictionary<NSNumber*, NSDictionary*>* transactions;
@@ -522,7 +523,7 @@ static void writeStatus(void)
 	NSMutableArray* ps = [NSMutableArray array];
 	for (VPeripheral* p in peripherals.allValues)
 		[ps addObject:@{ @"name": p.name, @"identifier": p.identifier.UUIDString, @"file": p.file.lastPathComponent }];
-	NSDictionary* s = @{ @"state": state == StatePoweredOn ? @"poweredOn" : state == StatePoweredOff ? @"poweredOff" : @"unsupported",
+	NSDictionary* s = @{ @"state": state == StatePoweredOn ? @"poweredOn" : @"poweredOff",
 		@"clients": cs, @"peripherals": ps, @"pid": @(getpid()) };
 	NSData* d = [NSJSONSerialization dataWithJSONObject:s options:NSJSONWritingPrettyPrinted error:nil];
 	NSString* tmp = [dir stringByAppendingPathComponent:@"status.json.new"];
@@ -1126,8 +1127,6 @@ static void message(Client* c, xpc_object_t m)
 static int readPower(void)
 {
 	NSString* s = [NSString stringWithContentsOfFile:[dir stringByAppendingPathComponent:@"power"] encoding:NSUTF8StringEncoding error:nil];
-	if (!s)
-		return StateUnsupported;
 	return [[s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] isEqualToString:@"off"] ? StatePoweredOff : StatePoweredOn;
 }
 
@@ -1147,7 +1146,7 @@ static void reload(void)
 			if (c.ready)
 				send(c, MsgStateUpdated, @{ @"kCBMsgArgState": @(ns) });
 		}
-		event(@"power", nil, @{ @"state": ns == StatePoweredOn ? @"on" : ns == StatePoweredOff ? @"off" : @"unsupported" });
+		event(@"power", nil, @{ @"state": ns == StatePoweredOn ? @"on" : @"off" });
 	}
 	NSString* pd = [dir stringByAppendingPathComponent:@"peripherals"];
 	NSMutableSet* seen = [NSMutableSet set];
@@ -1161,7 +1160,12 @@ static void reload(void)
 		if (old && [old.mtime isEqual:mt])
 			continue;
 		NSString* why = nil;
-		VPeripheral* p = parsePeripheral(path, &why);
+		VPeripheral* p = nil;
+		@try {   // a hand-written file with a wrong type (a string for a list) is a bad file, not a crash at every start
+			p = parsePeripheral(path, &why);
+		} @catch (id x) {
+			why = [x description];
+		}
 		if (!p) {
 			LOG("%s: %s", path.UTF8String, why.UTF8String);
 			event(@"bad-peripheral", nil, @{ @"file": f, @"error": why ?: @"?" });
@@ -1283,7 +1287,11 @@ static void newClient(xpc_connection_t conn)
 	xpc_connection_set_event_handler(conn, ^(xpc_object_t e) {
 		if (xpc_get_type(e) == XPC_TYPE_DICTIONARY) {
 			@autoreleasepool {
-				message(c, e);
+				@try {   // an argument of an unexpected type (an app's message) costs that message, not the job
+					message(c, e);
+				} @catch (id x) {
+					LOG("%s (pid %d): bad message: %s", c.name.UTF8String, c.pid, [x description].UTF8String);
+				}
 			}
 			return;
 		}

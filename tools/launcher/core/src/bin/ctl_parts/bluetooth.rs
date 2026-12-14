@@ -1,8 +1,8 @@
 //! x86sim ctl bluetooth: `x86sim bluetooth`, Bluetooth LE with virtual peripherals. host/bluetoothsim (the phone's
 //! com.x86sim.bluetoothsim job) stands in for bluetoothd's com.apple.server.bluetooth.le.att.xpc, which an app's
 //! CBCentralManager talks to; the peripherals are JSON files in <data>/x86sim-bluetooth/peripherals
-//! (docs/protocols/BLUETOOTH.md), which the job watches. `add FILE.json` puts one there (and turns the radio on: until
-//! then the phone answers .unsupported, as Apple's simulators), `remove NAME` takes it away (an app connected to it sees
+//! (docs/protocols/BLUETOOTH.md), which the job watches. `add FILE.json` puts one there (and turns on the device's
+//! "bluetooth" feature, off by default as Apple's simulators have none: from the next start), `remove NAME` takes it away (an app connected to it sees
 //! the peripheral disconnect), `notify NAME CHARACTERISTIC VALUE` sends a notification to every app subscribed to that
 //! characteristic, `on` / `off` set CBManager.state (.poweredOn / .poweredOff), `list` shows the peripherals and what
 //! apps do with them now, `log` what apps did (scan, connect, read, write, subscribe, notify, disconnect).
@@ -14,11 +14,21 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use x86sim_core::exit;
 use x86sim_core::simctl::Dev;
 
-const USAGE: &str = "x86sim bluetooth add FILE.json | remove NAME | list [--json] | notify NAME CHARACTERISTIC VALUE [--text] | on | off | log [--follow] [--json] | clear | path";
+const USAGE: &str = "x86sim bluetooth add FILE.json | remove NAME | list | notify NAME CHARACTERISTIC VALUE [--text] | on | off | log [--follow] | clear";
 const PROPERTIES: [&str; 8] = ["broadcast", "read", "writeWithoutResponse", "write", "notify", "indicate", "authenticatedSignedWrites", "extendedProperties"];
 
 pub fn dir(dev: &Dev) -> PathBuf {
     dev.data().join("x86sim-bluetooth")
+}
+
+/// Bluetooth is the device feature "bluetooth" (features-def.json; off: no service, as in Apple's simulator). Turning it
+/// on takes effect at the device's next start.
+fn enable(dev: &Dev) -> Result<()> {
+    if !x86sim_core::features::load(&dev.dir).enabled("bluetooth") {
+        x86sim_core::features::set(&dev.dir, "bluetooth", true)?;
+        println!("Bluetooth is now on for this phone, from its next start (x86sim restart)");
+    }
+    Ok(())
 }
 
 /// Writes a file the phone's job reads: it reacts to the rename (inotify), so it never sees half a file. The temporary
@@ -42,10 +52,9 @@ fn hex(s: &str) -> bool {
 
 /// A UUID as CoreBluetooth takes it: 16-bit ("180D"), 32-bit, or 128-bit
 fn uuid_ok(s: &str) -> bool {
-    let b = s.as_bytes();
     match s.len() {
         4 | 8 => s.chars().all(|c| c.is_ascii_hexdigit()),
-        36 => s.char_indices().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { c == '-' } else { c.is_ascii_hexdigit() }) && b.len() == 36,
+        36 => s.char_indices().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { c == '-' } else { c.is_ascii_hexdigit() }),
         _ => false,
     }
 }
@@ -112,11 +121,9 @@ pub fn main(a: Vec<String>) -> Result<i32> {
             std::fs::create_dir_all(&pd)?;
             std::fs::create_dir_all(d.join("commands"))?;
             put(&pd.join(format!("{}.json", file_name(&name))), text.as_bytes())?;
-            if !d.join("power").exists() {
-                put(&d.join("power"), b"on\n")?;
-            }
             let n = v["services"].as_array().map_or(0, Vec::len);
-            println!("{name}: added ({n} service{}); apps scanning see it now", if n == 1 { "" } else { "s" });
+            println!("{name}: added ({n} service{})", if n == 1 { "" } else { "s" });
+            enable(&dev)?;
             Ok(0)
         }
         Some("remove" | "rm") => {
@@ -132,6 +139,9 @@ pub fn main(a: Vec<String>) -> Result<i32> {
             std::fs::create_dir_all(&pd)?;
             std::fs::create_dir_all(d.join("commands"))?;
             put(&d.join("power"), format!("{p}\n").as_bytes())?;
+            if p == "on" {
+                enable(&dev)?;
+            }
             println!("bluetooth {p}");
             Ok(0)
         }
@@ -153,44 +163,31 @@ pub fn main(a: Vec<String>) -> Result<i32> {
             put(&d.join("commands").join(format!("{t}.json")), cmd.to_string().as_bytes())?;
             Ok(0)
         }
-        Some("log") => {
-            let follow = a.iter().any(|x| x == "--follow" || x == "-f");
-            let raw = a.iter().any(|x| x == "--json");
-            print_log(&d.join("log.jsonl"), follow, raw)
-        }
+        Some("log") => print_log(&d.join("log.jsonl"), a.iter().any(|x| x == "--follow" || x == "-f")),
         Some("clear") => {
             let _ = std::fs::remove_file(d.join("log.jsonl"));
             Ok(0)
         }
-        Some("path") => {
-            println!("{}", d.display());
-            Ok(0)
-        }
-        None | Some("list" | "ls" | "--json") => list(&d, a.iter().any(|x| x == "--json")),
+        None | Some("list" | "ls") => list(&dev, &d),
         Some(x) => bail!(exit::fail(2, format!("x86sim bluetooth: {x}? ({USAGE})"))),
     }
 }
 
-fn list(d: &Path, as_json: bool) -> Result<i32> {
-    let power = std::fs::read_to_string(d.join("power")).map(|s| s.trim().to_string()).unwrap_or_else(|_| "unsupported (never turned on)".into());
+fn list(dev: &Dev, d: &Path) -> Result<i32> {
+    let power = if !x86sim_core::features::load(&dev.dir).enabled("bluetooth") {
+        "none: the phone's bluetooth feature is off (add or on turns it on)".into()
+    } else {
+        std::fs::read_to_string(d.join("power")).map_or("on".into(), |s| s.trim().to_string())
+    };
     let status: Value = std::fs::read_to_string(d.join("status.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
-    let mut ps: Vec<(String, Value)> = std::fs::read_dir(d.join("peripherals"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-        .filter_map(|e| Some((e.file_name().to_string_lossy().into_owned(), serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok()?)))
-        .collect();
-    ps.sort_by(|a, b| a.0.cmp(&b.0));
-    if as_json {
-        println!("{}", serde_json::to_string_pretty(&json!({ "power": power, "peripherals": ps.iter().map(|p| &p.1).collect::<Vec<_>>(), "status": status }))?);
-        return Ok(0);
-    }
+    let mut files: Vec<PathBuf> = std::fs::read_dir(d.join("peripherals")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+    files.sort();
+    let ps: Vec<Value> = files.iter().filter_map(|f| serde_json::from_str(&std::fs::read_to_string(f).ok()?).ok()).collect();
     println!("power: {power}");
     if ps.is_empty() {
         println!("no peripherals (x86sim bluetooth add FILE.json)");
     }
-    for (_, p) in &ps {
+    for p in &ps {
         let name = p["name"].as_str().unwrap_or("?");
         let svcs: Vec<String> = p["services"]
             .as_array()
@@ -213,9 +210,9 @@ fn list(d: &Path, as_json: bool) -> Result<i32> {
     Ok(0)
 }
 
-fn print_log(path: &Path, follow: bool, raw: bool) -> Result<i32> {
+/// The log as the job writes it: one JSON object per line (docs/protocols/BLUETOOTH.md)
+fn print_log(path: &Path, follow: bool) -> Result<i32> {
     let mut pos = 0u64;
-    let mut t0: Option<f64> = None;
     loop {
         if let Ok(mut f) = std::fs::File::open(path) {
             if f.metadata().map(|m| m.len()).unwrap_or(0) < pos {
@@ -229,11 +226,7 @@ fn print_log(path: &Path, follow: bool, raw: bool) -> Result<i32> {
                     break; // a line still being written
                 }
                 pos += line.len() as u64;
-                if raw {
-                    print!("{line}");
-                } else if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                    println!("{}", describe(&v, &mut t0));
-                }
+                print!("{line}");
                 line.clear();
             }
         } else if !follow {
@@ -245,46 +238,6 @@ fn print_log(path: &Path, follow: bool, raw: bool) -> Result<i32> {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-}
-
-/// "+ 12.345 RadioLab write HeartSim 2A39 68656c6c6f "hello""
-pub fn describe(v: &Value, t0: &mut Option<f64>) -> String {
-    let t = v["t"].as_f64().unwrap_or(0.0);
-    let start = *t0.get_or_insert(t);
-    let s = |k: &str| v[k].as_str().map(str::to_string).unwrap_or_else(|| if v[k].is_null() { String::new() } else { v[k].to_string() });
-    let text = |h: &str| {
-        let b: Vec<u8> = (0..h.len() / 2).filter_map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).ok()).collect();
-        match std::str::from_utf8(&b) {
-            Ok(t) if !t.is_empty() && t.chars().all(|c| !c.is_control()) => format!(" \"{t}\""),
-            _ => String::new(),
-        }
-    };
-    let res = |v: &Value| match v["result"].as_i64() {
-        Some(0) | None => String::new(),
-        Some(r) => format!(" (error {r})"),
-    };
-    let who = if v["app"].is_string() { format!(" {}", s("app")) } else { String::new() };
-    let body = match v["event"].as_str().unwrap_or("?") {
-        "scan" => {
-            let svcs: Vec<String> = v["services"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
-            format!("scan {}{}", if svcs.is_empty() { "all".into() } else { svcs.join(",") }, if v["duplicates"] == true { " (duplicates)" } else { "" })
-        }
-        e @ ("read" | "write" | "write-without-response") => format!("{e} {} {} {}{}{}", s("peripheral"), s("characteristic"), s("value"), text(&s("value")), res(v)),
-        "notify" => format!("notify {} {} {}{} ({})", s("peripheral"), s("characteristic"), s("value"), text(&s("value")), s("from")),
-        e @ ("subscribe" | "unsubscribe") => format!("{e} {} {}{}", s("peripheral"), s("characteristic"), res(v)),
-        "disconnect" => format!("disconnect {} (by the {})", s("peripheral"), s("by")),
-        "discover-services" => format!("discover services {}: {}", s("peripheral"), v["services"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(",")),
-        e @ ("connect" | "connect-request") => format!("{} {}", if e == "connect" { "connected" } else { "connect" }, s("peripheral")),
-        "peripheral-added" | "peripheral-changed" | "peripheral-removed" => format!("{} {}", s("event").replace('-', " "), s("peripheral")),
-        "power" => format!("power {}", s("state")),
-        "advertise" => format!("advertise {} {}", s("peripheral"), v["services"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(",")),
-        "add-service" => format!("add service {} ({})", s("service"), v["characteristics"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")),
-        "checkin" => format!("checkin ({})", if v["type"] == 1 { "peripheral manager" } else { "central" }),
-        "notify-failed" => format!("notify {} {} failed: {}", s("peripheral"), s("characteristic"), s("error")),
-        "bad-peripheral" => format!("{}: {}", s("file"), s("error")),
-        e => e.to_string(),
-    };
-    format!("+{:7.3}{who} {body}", t - start)
 }
 
 #[cfg(test)]
@@ -302,14 +255,5 @@ mod tests {
         assert!(check(&json!({ "name": "x", "services": [{ "uuid": "180D", "characteristics": [{ "uuid": "2A37", "value": "abc" }] }] })).is_err());
         assert!(uuid_ok("6E400001-B5A3-F393-E0A9-E50E24DCCA9E") && !uuid_ok("6E400001B5A3F393E0A9E50E24DCCA9E"));
         assert_eq!(file_name("Heart/Rate"), "Heart_Rate");
-    }
-
-    #[test]
-    fn describes_events() {
-        let mut t0 = None;
-        let w = json!({ "t": 10.0, "event": "write", "app": "RadioLab", "peripheral": "HR", "characteristic": "2A39", "value": "68656c6c6f", "result": 0 });
-        assert_eq!(describe(&w, &mut t0), "+  0.000 RadioLab write HR 2A39 68656c6c6f \"hello\"");
-        let r = json!({ "t": 11.5, "event": "read", "app": "RadioLab", "peripheral": "HR", "characteristic": "2A38", "value": "", "result": 1002 });
-        assert_eq!(describe(&r, &mut t0), "+  1.500 RadioLab read HR 2A38  (error 1002)");
     }
 }

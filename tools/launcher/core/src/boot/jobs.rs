@@ -270,8 +270,9 @@ fn ours(platform: &str, hostdir: &str, fm: bool, hid: bool) -> Vec<String> {
     // Bluetooth LE (iOS; on demand: a CBManager's first lookup): host/bluetoothsim answers bluetoothd's
     // com.apple.server.bluetooth.le.att.xpc with the virtual peripherals of `x86sim bluetooth`. MobileGestalt says the
     // phone has Bluetooth, so CoreBluetooth connects there; with no such service the connection was invalid at once and
-    // every CBManager .unsupported. Until `x86sim bluetooth` is used on the device (no <data>/x86sim-bluetooth/power) the
-    // job answers just that, as Apple's simulators.
+    // every CBManager .unsupported, as in Apple's simulators. The device feature "bluetooth" (off by default; `x86sim
+    // bluetooth add` turns it on) drops the job when off: rapportd, sharingd and locationd connect at boot, so it would
+    // otherwise run on every phone.
     if platform == "ios" {
         v.push(format!("com.x86sim.bluetoothsim={}|mach:com.apple.server.bluetooth.le.att.xpc", h("bluetoothsim")));
     }

@@ -14,8 +14,9 @@ MobileGestalt answers `bluetooth` true in the simulator (the device type's capab
 service (on demand: the first `CBManager` starts it) and answers with bluetoothd's messages. Nothing in the app or its
 frameworks is changed.
 
-Until `x86sim bluetooth` is used on a device the job answers `.unsupported` too, as Apple's simulators: system
-daemons that check in at boot (sharingd, rapportd, locationd) and apps see no difference.
+The job runs only on a device with the `bluetooth` feature (off by default; `x86sim bluetooth add` or `on` turns it on,
+from the next start). Without it the service does not exist and every `CBManager` is `.unsupported`, as in Apple's
+simulators. With it the job runs from the boot on: rapportd, sharingd and locationd connect to it at boot (34 MB RSS).
 
 ## Files
 
@@ -23,10 +24,11 @@ Everything is in the device's data folder, `<device>/data/x86sim-bluetooth/` (th
 `SIMULATOR_SHARED_RESOURCES_DIRECTORY`):
 
 ```
-power               "on" or "off": CBManager.state .poweredOn / .poweredOff (no file: .unsupported)
+power               "off": CBManager.state .poweredOff; else (or no file) .poweredOn
 peripherals/*.json  one virtual peripheral each (x86sim bluetooth add / remove)
 commands/*.json     {"peripheral", "characteristic", "value"}: a notification to send (x86sim bluetooth notify)
-log.jsonl           what apps did, one JSON line each (x86sim bluetooth log)
+log.jsonl           what apps did, one JSON object per line: t, event, app, pid, peripheral, characteristic,
+                    value (hex), result (x86sim bluetooth log)
 status.json         clients, what they scan for, connections and subscriptions now (x86sim bluetooth list)
 ```
 
