@@ -40,9 +40,8 @@ pub struct Build {
 /// The LC_BUILD_VERSION of an app's executable (its arm64 slice)
 pub fn build_of(app: &Path) -> Option<Build> {
     let exe = plist::Value::from_file(app.join("Info.plist")).ok()?.as_dictionary()?.get("CFBundleExecutable")?.as_string().map(String::from)?;
-    let b = std::fs::read(app.join(exe)).ok()?;
-    let (o, n) = crate::macho::arm64_slice(&b)?;
-    let h = crate::macho::Header::parse(b.get(o..o + n)?)?;
+    let file = std::fs::File::open(app.join(exe)).ok()?;
+    let h = crate::macho::read_header(file).ok().flatten()?;
     Some(Build { platform: crate::macho::platform_name(h.platform?), minos: crate::macho::version(h.minos?), sdk: crate::macho::version(h.sdk?) })
 }
 
