@@ -320,7 +320,8 @@ role, RunningBoard's state as the openurl job reports it) and never while it is 
 touch; an app going to the background also raises the simulator's memory warning. Daemons every app launch talks to
 get a longer grace, as do all daemons while an app is in front; something relaunched right after a kill doubles its
 grace each time. While an `x86sim test` run holds a device (a shared lock on its `tmp/x86sim-xctest`), the test and
-install services (testmanagerd, installd, ...) are not reclaimed, also between its test processes. On iPad, chronod's
+install services (testmanagerd, installd, ...) are not reclaimed, also between its test processes, and other daemons
+have the longer grace, as with an app in front. On iPad, chronod's
 widget renderer runs as an app and is not taken for the app in front; the Live Activity renderer
 (WidgetRenderer_Activities) is never reclaimed, as SpringBoard does not launch it again. The grace times are
 `X86SIM_JETSAM_*` variables listed in `core/src/services/jetsam.rs`. `X86SIM_JETSAM=0` turns it off.
