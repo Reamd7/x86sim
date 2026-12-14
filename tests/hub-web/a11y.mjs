@@ -587,6 +587,17 @@ if (!only || only.some((p) => p.startsWith("viewer"))) {
         ok(sz.panels[1] > sz.panels[0] && sz.page[1] <= sz.page[0] + 1, `shell-${w}-${p}: only the panels scroll beside the screen, not the page area too`, JSON.stringify(sz));
         await vp(w, h);
       }
+      if (p === "phone" && w < 1024) {
+        // stacked under the screen, the device's panels scroll with the page: a wheel over them moves the page area
+        await ev("document.querySelector('main').scrollTo(0, 1e6)");
+        await sleep(100);
+        const y = await ev(`Math.round(Math.min(${h} - 10, Math.max(document.getElementById('dv-side').getBoundingClientRect().top + 10, 60)))`);
+        const over = await ev(`!!document.elementFromPoint(${w / 2}, ${y})?.closest('#dv-side')`), from = await ev("document.querySelector('main').scrollTop");
+        await wheel(w / 2, y, -300);
+        await sleep(200);
+        const to = await ev("document.querySelector('main').scrollTop");
+        ok(over && from > 0 && to < from, `shell-${w}-${p}: a wheel over the panels under the screen scrolls the page`, JSON.stringify({ y, over, from, to }));
+      }
     }
   }
   await vp(1280, 860);
