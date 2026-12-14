@@ -5,6 +5,51 @@ use std::process::Command;
 
 pub struct Proc(pub u32);
 
+/// A process by pid and start time (/proc/<pid>/stat field 22, clock ticks since boot): a reused pid is another
+/// process. Its text form is `pid:start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ProcId {
+    pub pid: u32,
+    pub start: u64,
+}
+
+impl ProcId {
+    /// The process running as `pid` now, None if it is gone (a zombie, exited and not yet waited for, is gone)
+    pub fn of(pid: u32) -> Option<ProcId> {
+        let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let mut rest = s.rsplit_once(')')?.1.split_whitespace();
+        if matches!(rest.next()?, "Z" | "X") {
+            return None;
+        }
+        Some(ProcId { pid, start: rest.nth(18)?.parse().ok()? })
+    }
+
+    /// From the i64 pair the limits' files keep; None when either cannot be a process's
+    pub fn from_i64(pid: i64, start: i64) -> Option<ProcId> {
+        Some(ProcId { pid: pid.try_into().ok()?, start: start.try_into().ok()? })
+    }
+
+    /// The same process still runs
+    pub fn alive(self) -> bool {
+        ProcId::of(self.pid) == Some(self)
+    }
+}
+
+impl std::fmt::Display for ProcId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.pid, self.start)
+    }
+}
+
+impl std::str::FromStr for ProcId {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> anyhow::Result<ProcId> {
+        let (pid, start) = s.split_once(':').ok_or_else(|| anyhow::anyhow!("{s:?}: not pid:start"))?;
+        Ok(ProcId { pid: pid.parse()?, start: start.parse()? })
+    }
+}
+
 impl Proc {
     pub fn all() -> impl Iterator<Item = Proc> {
         std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok().map(Proc))
@@ -29,7 +74,13 @@ impl Proc {
 
     pub fn var(&self, k: &str) -> Option<String> {
         let k = format!("{k}=");
-        self.env().into_iter().find_map(|kv| kv.strip_prefix(&k).map(str::to_string))
+        self.file("environ").split(|&b| b == 0).find_map(|kv| kv.strip_prefix(k.as_bytes()).map(|v| String::from_utf8_lossy(v).into_owned()))
+    }
+
+    /// Its environment has one of `want` (whole `K=V` entries), without decoding the rest: scope joins ask it of every
+    /// process on the host
+    pub(super) fn has_env(&self, want: &[String]) -> bool {
+        env_matches(&self.file("environ"), want)
     }
 
     pub fn alive(&self) -> bool {
@@ -59,6 +110,23 @@ impl Proc {
     }
 }
 
+fn env_matches(env: &[u8], want: &[String]) -> bool {
+    env.split(|&b| b == 0).any(|v| want.iter().any(|s| v == s.as_bytes()))
+}
+
+#[cfg(test)]
+mod env_tests {
+    use super::env_matches;
+
+    #[test]
+    fn scope_membership_requires_a_whole_variable() {
+        let want = ["DPREFIX=/sim/one".into(), "SIMULATOR_UDID=abc".into()];
+        assert!(env_matches(b"OTHER=\xff\0DPREFIX=/sim/one\0", &want));
+        assert!(env_matches(b"SIMULATOR_UDID=abc", &want));
+        assert!(!env_matches(b"DPREFIX=/sim/one-two\0A64_DPREFIX=/sim/one\0SIMULATOR_UDID=ab\0", &want));
+    }
+}
+
 fn split0(b: &[u8]) -> Vec<String> {
     b.split(|c| *c == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).into_owned()).collect()
 }
@@ -78,12 +146,62 @@ pub fn kill(pid: u32, sig: i32) {
     unsafe { libc::kill(pid as i32, sig) };
 }
 
-/// Ends the process of `pidfile` if it still runs `comm`; the pidfile goes either way
-pub fn end_pidfile(pidfile: &Path, comm: &str) {
-    if let Some(p) = self::pidfile(pidfile).filter(|p| is(*p, comm)) {
-        kill(p, libc::SIGTERM);
+/// A pidfd of `pid` (pidfd_open): it keeps naming that process after its pid is reused, and polls readable once the
+/// process ends. Err(ENOSYS) on a kernel before 5.3.
+pub fn pidfd(pid: u32) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    let pid = libc::pid_t::try_from(pid).map_err(|_| std::io::Error::from_raw_os_error(libc::ESRCH))?;
+    // SAFETY: pidfd_open takes a pid and no flags; a successful call returns a new descriptor, owned from here on
+    match unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } {
+        -1 => Err(std::io::Error::last_os_error()),
+        fd => Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) }),
     }
-    let _ = std::fs::remove_file(pidfile);
+}
+
+/// Waits up to `timeout` for any of `procs` to end (not at all when one has already); a kernel without pidfds sleeps
+/// the whole `timeout`
+pub fn wait_any(procs: &[ProcId], timeout: std::time::Duration) {
+    use std::os::fd::AsRawFd;
+    let mut fds = vec![];
+    for &p in procs {
+        // (opened first: a process that ends after this check still wakes the poll)
+        fds.extend(pidfd(p.pid).ok());
+        if !p.alive() {
+            return;
+        }
+    }
+    if fds.is_empty() {
+        std::thread::sleep(timeout);
+        return;
+    }
+    let mut pollfds: Vec<_> = fds.iter().map(|fd| libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 }).collect();
+    // SAFETY: pollfds is writable for the stated number of elements.
+    unsafe { libc::poll(pollfds.as_mut_ptr(), pollfds.len() as libc::nfds_t, timeout.as_millis().min(i32::MAX as u128) as i32) };
+}
+
+/// Sends SIGTERM to `p` if `matches` says it is the process meant. It is pinned (a pidfd) before the check, so a stale
+/// pidfile or a pid reused between reading /proc and the signal never selects another process; a kernel without pidfds
+/// checks its start time instead.
+pub(super) fn end_if(p: &Proc, matches: impl FnOnce(&Proc) -> bool) {
+    use std::os::fd::AsRawFd;
+    if p.0 <= 1 || p.0 == std::process::id() {
+        return;
+    }
+    match pidfd(p.0) {
+        Ok(fd) => {
+            if matches(p) {
+                // SAFETY: the pidfd still refers to the original task. No siginfo or flags.
+                unsafe { libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), libc::SIGTERM, std::ptr::null::<libc::siginfo_t>(), 0) };
+            }
+        }
+        Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => {
+            let Some(id) = ProcId::of(p.0) else { return };
+            if matches(p) && id.alive() {
+                kill(p.0, libc::SIGTERM);
+            }
+        }
+        Err(_) => {}
+    }
 }
 
 /// Same file: text, else both resolved (a socket already gone compares by its directory)
@@ -96,6 +214,30 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
 
 pub fn realpath(p: &Path) -> PathBuf {
     crate::devlife::realpath(p)
+}
+
+/// A caller (for instance a shell in a cleanup trap) can ignore or block SIGTERM.
+/// Both survive exec and setsid. A later stop would remove the pidfiles and leave
+/// jetsam, simaudio and mDNS running through every subsequent boot.
+pub(super) fn enable_stop_signal() -> std::io::Result<()> {
+    // SAFETY: the boot runs in its own process. Restore only the signal stop uses,
+    // before starting any threads or children. The sets are initialized before use.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = libc::SIG_DFL;
+        libc::sigemptyset(&mut action.sa_mask);
+        if libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut()) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut term = std::mem::zeroed();
+        libc::sigemptyset(&mut term);
+        libc::sigaddset(&mut term, libc::SIGTERM);
+        let err = libc::pthread_sigmask(libc::SIG_UNBLOCK, &term, std::ptr::null_mut());
+        if err != 0 {
+            return Err(std::io::Error::from_raw_os_error(err));
+        }
+    }
+    Ok(())
 }
 
 /// Starts `cmd` so that it is not this process's child (no zombie, and a stop that ends this process's children
@@ -146,5 +288,72 @@ pub fn spawn_detached(cmd: &mut Command, setsid: bool, oom: bool) -> std::io::Re
     match got? {
         4 => Ok(pid as u32),
         _ => Err(std::io::Error::other("detached spawn: no pid")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn proc_ids_tell_a_reused_pid_and_read_back_their_text() {
+        let me = ProcId::of(std::process::id()).unwrap();
+        assert!(me.alive());
+        assert!(!ProcId { start: me.start + 1, ..me }.alive());
+        assert_eq!(me.to_string().parse::<ProcId>().unwrap(), me);
+        assert_eq!("12:345".parse::<ProcId>().unwrap(), ProcId { pid: 12, start: 345 });
+        for bad in ["bad", "12", "12:", ":3", "-1:3", "1:2:3"] {
+            assert!(bad.parse::<ProcId>().is_err(), "{bad}");
+        }
+        assert_eq!(ProcId::from_i64(12, 345), Some(ProcId { pid: 12, start: 345 }));
+        assert_eq!(ProcId::from_i64(-1, 345), None);
+        assert_eq!(ProcId::from_i64(1 << 40, 345), None);
+        assert_eq!(ProcId::from_i64(12, -1), None);
+        let mut child = Command::new("cat").stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let id = ProcId::of(child.id()).unwrap();
+        drop(child.stdin.take());
+        while ProcId::of(child.id()).is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!id.alive(), "a zombie is gone");
+        child.wait().unwrap();
+    }
+
+    /// a take waiting for a pool member's reset wakes when the worker ends, not at the end of its wait
+    #[test]
+    fn wait_any_wakes_when_a_process_ends() {
+        use std::time::{Duration, Instant};
+        let mut child = Command::new("sleep").arg("0.2").spawn().unwrap();
+        let id = ProcId::of(child.id()).unwrap();
+        let t0 = Instant::now();
+        wait_any(&[id], Duration::from_secs(30));
+        assert!(t0.elapsed() < Duration::from_secs(20), "{:?}", t0.elapsed());
+        child.wait().unwrap();
+        // one that is gone already (a reused pid is another process): at once
+        let t0 = Instant::now();
+        wait_any(&[ProcId { start: id.start + 1, ..ProcId::of(std::process::id()).unwrap() }], Duration::from_secs(30));
+        assert!(t0.elapsed() < Duration::from_secs(20));
+        assert!(pidfd(u32::MAX).is_err());
+    }
+
+    #[test]
+    fn boot_services_can_be_stopped_even_in_a_cleanup_trap() {
+        // Change the child's signal handling only. An ignored or blocked TERM
+        // would let the shell reach exit 0 instead of terminating on the signal.
+        let mut child = Command::new("sh");
+        child.args(["-c", "kill -TERM $$; exit 0"]);
+        // SAFETY: async-signal-safe calls in the child before exec.
+        unsafe {
+            child.pre_exec(|| {
+                libc::signal(libc::SIGTERM, libc::SIG_IGN);
+                let mut term = std::mem::zeroed();
+                libc::sigemptyset(&mut term);
+                libc::sigaddset(&mut term, libc::SIGTERM);
+                libc::pthread_sigmask(libc::SIG_BLOCK, &term, std::ptr::null_mut());
+                enable_stop_signal()
+            });
+        }
+        assert_eq!(child.status().unwrap().signal(), Some(libc::SIGTERM));
     }
 }

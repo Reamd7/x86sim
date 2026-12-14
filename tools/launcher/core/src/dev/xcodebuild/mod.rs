@@ -445,7 +445,7 @@ fn test(x: &mut Ctx, run: bool, mut build: bool, chain: bool) -> Result<i32> {
             }
             // UI-test targets are copies of Xcode's XCTRunner.app: SDKs built before that was kept lack it
             if let Some(plat) = sim_platform(x.a.sdk()) {
-                if !sweetpad::sdk_bundle()?.join(format!("Developer/Platforms/{plat}.platform/Developer/Library/Xcode/Agents/XCTRunner.app")).is_dir() {
+                if !crate::dev::platform_dir(&sweetpad::sdk_bundle()?, plat).join("Developer/Library/Xcode/Agents/XCTRunner.app").is_dir() {
                     say(&format!(
                         "the Darwin SDK has no {plat}.platform/Developer/Library/Xcode/Agents/XCTRunner.app, which UI-test targets are made from: rebuild it from Xcode.xip (x86sim dev setup sdk --xip PATH)"
                     ));

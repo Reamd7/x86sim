@@ -118,7 +118,7 @@ pub fn watch(inst: &Instance, test: bool) -> Verdict {
     let (mut seen, mut new_at) = (std::collections::HashSet::new(), Instant::now());
     let mut boot = None;
     loop {
-        let Some(st) = mon.poll(std::slice::from_ref(inst)).into_iter().next() else { return Verdict::Off };
+        let Some(st) = mon.poll_boot(inst) else { return Verdict::Off };
         match st.phase {
             Phase::Running if !test => return home_input(inst),
             Phase::Off | Phase::Stopping if t0.elapsed() > Duration::from_secs(60) || st.phase == Phase::Stopping => return Verdict::Off,

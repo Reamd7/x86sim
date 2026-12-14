@@ -20,15 +20,17 @@ pub fn runtimes() -> Vec<(String, PathBuf)> {
     v
 }
 
-pub fn devices() -> Vec<(String, PathBuf)> {
-    let dir = repo_root().join("var");
-    let mut v: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)
+pub(crate) fn device_dirs(var: &Path) -> impl Iterator<Item = PathBuf> {
+    std::fs::read_dir(var)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().starts_with("device-a64") && e.path().join("sim.env").exists())
-        .map(|e| (device_label(&e.path()), e.path()))
-        .collect();
+        .map(|e| e.path())
+}
+
+pub fn devices() -> Vec<(String, PathBuf)> {
+    let mut v: Vec<(String, PathBuf)> = device_dirs(&repo_root().join("var")).map(|d| (device_label(&d), d)).collect();
     v.sort();
     v
 }
@@ -256,7 +258,7 @@ fn load_models() -> Vec<(String, String)> {
 /// "iPhone 17 Pro Max · Pro Max" from the device's sim.env (model) and name file (else the folder name)
 fn device_label(dir: &Path) -> String {
     let folder = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let name = std::fs::read_to_string(dir.join("name")).map(|s| s.trim().to_string()).unwrap_or(folder);
+    let name = crate::instance::name_file(dir).unwrap_or(folder);
     let env = std::fs::read_to_string(dir.join("sim.env")).unwrap_or_default();
     let model = env.lines().find_map(|l| l.strip_prefix("SIMULATOR_MODEL_IDENTIFIER=")).unwrap_or("");
     if model.is_empty() {
@@ -301,13 +303,13 @@ pub fn start_wait(device: &Path, wait_s: u64) -> Result<u32> {
 /// `start_wait` as `who` in the queue (crate::queue)
 pub fn start_as(device: &Path, wait_s: u64, who: &crate::queue::Who) -> Result<u32> {
     let inst = crate::instance::load(device);
-    let others = crate::instance::Monitor::default().poll(&crate::instance::list());
+    let others = crate::instance::Monitor::lifecycle(&crate::instance::list());
     crate::instance::start_as(&inst, &others, wait_s, who)
 }
 
 pub fn stop(device: &Path) -> Result<()> {
     let inst = crate::instance::load(device);
-    let sts = crate::instance::Monitor::default().poll(std::slice::from_ref(&inst));
+    let sts = crate::instance::Monitor::lifecycle(std::slice::from_ref(&inst));
     crate::instance::stop(&inst, sts.first())
 }
 
@@ -322,7 +324,7 @@ pub fn user_systemd() -> bool {
 pub fn restart(device: &Path) -> Result<u32> {
     let inst = crate::instance::load(device);
     let all = crate::instance::list();
-    let sts = crate::instance::Monitor::default().poll(&all);
+    let sts = crate::instance::Monitor::lifecycle(&all);
     let st = sts.iter().find(|s| s.id == inst.id);
     let others: Vec<_> = sts.iter().filter(|s| s.id != inst.id).cloned().collect();
     crate::instance::restart(&inst, st, &others)
