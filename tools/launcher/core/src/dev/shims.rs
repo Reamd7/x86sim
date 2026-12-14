@@ -797,8 +797,8 @@ fn link_dead_strip(real: &Path, mut a: Vec<String>) -> Result<i32> {
 }
 
 /// `metal` / `metallib` for Swift Build's Metal compile and link tasks (it runs them by name from the SDK's
-/// Developer/usr/bin; xcrun from the platform's): Apple's own Metal toolchain under Darling (`x86sim dev setup metal`
-/// or `build/metal-toolchain.py`; same output as a Mac's)
+/// Developer/usr/bin; xcrun from the platform's): Apple's own Metal toolchain under Darling (`x86sim dev setup metal`;
+/// same output as a Mac's)
 pub fn metal(args: Vec<OsString>) -> Result<i32> {
     super::setup::metal::run("metal", &args)
 }
