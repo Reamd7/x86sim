@@ -1634,7 +1634,7 @@ pub fn log_sources(inst: &Instance, st: Option<&Status>) -> Vec<crate::logs::Src
     };
     // one mtlvk log per GPU this state dir's boots started a helper on (mtlvk<key>.log; auto's is mtlvk.log)
     let mut gpu_logs: Vec<PathBuf> = crate::gpu::pidfiles_in(&state_dir).into_iter().map(|p| p.with_extension("log")).filter(|p| p.file_name() != Some(std::ffi::OsStr::new("mtlvk.log"))).collect();
-    gpu_logs.insert(0, state_dir.join("mtlvk.log"));
+    gpu_logs.insert(0, crate::rundir::sockets(&state_dir).join("mtlvk.log"));
     let mut v = vec![
         Src::Dir("System", inst.log_dir.clone()),
         Src::Dir("Translator", prefix.join("private/var/tmp/x86sim-a64")),
@@ -1678,6 +1678,10 @@ pub fn delete_plan(inst: &Instance) -> Vec<PathBuf> {
     let own_state = repo_root().join("var").join(format!("run-a64{sfx}"));
     if inst.state_dir == own_state && inst.state_dir.exists() {
         v.push(inst.state_dir.clone());
+    }
+    let sockets = crate::rundir::sockets(&inst.state_dir);
+    if sockets.exists() {
+        v.push(sockets);
     }
     for ring in [inst.ring.clone(), ring_for(&inst.id)] {
         if ring.exists() && !v.contains(&ring) {

@@ -67,7 +67,7 @@ pub fn join(inst: &Instance, tx: SyncSender<Out>, codec: Codec) -> (Arc<Audio>, 
     let a = h
         .entry(inst.id.clone())
         .or_insert_with(|| {
-            let a = Arc::new(Audio { phone: inst.id.clone(), tap: inst.state_dir.join("simaudio-tap.sock"), subs: Mutex::new(vec![]), tap_w: Mutex::new(None), mic_owner: Mutex::new(None) });
+            let a = Arc::new(Audio { phone: inst.id.clone(), tap: crate::rundir::sockets(&inst.state_dir).join("simaudio-tap.sock"), subs: Mutex::new(vec![]), tap_w: Mutex::new(None), mic_owner: Mutex::new(None) });
             let a2 = a.clone();
             std::thread::Builder::new().name(format!("audio-{}", inst.id)).spawn(move || a2.run()).ok();
             a
@@ -410,7 +410,7 @@ pub fn record(inst: &Instance, secs: f64, stop: &dyn Fn() -> bool) -> std::io::R
 
 /// The phone's tap socket (simaudio's): there while the phone runs
 pub fn tap(inst: &Instance) -> PathBuf {
-    inst.state_dir.join("simaudio-tap.sock")
+    crate::rundir::sockets(&inst.state_dir).join("simaudio-tap.sock")
 }
 
 /// The longest recording (`x86sim audio record --secs`, MCP sim_record_audio secs): the mix is held in memory, an hour

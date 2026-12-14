@@ -681,12 +681,16 @@ fn runtime_job(c: &Ctx, flags: &mut Flags, job: &str, angels: &Path, udid: &str,
     write_xml(&dst.join(format!("{job}.plist")), v)
 }
 
-/// The device's own folder of angels inside its runtime's LaunchAngels: `.x86sim-<device folder>`
+/// The device's own folder of angels inside its runtime's LaunchAngels: `.x86sim-<hash of the device's path>-<device
+/// folder>`, so devices of the same name in other checkouts sharing the runtime never take each other's (#500)
 pub fn angels_dir(runtime: &Path, dev: &Path) -> PathBuf {
-    realpath(&runtime.join("System/Library/LaunchAngels")).join(format!("{ANGELS_PREFIX}{}", realpath(dev).file_name().unwrap_or_default().to_string_lossy()))
+    use std::os::unix::ffi::OsStrExt;
+    let dev = realpath(dev);
+    let name = format!("{:08x}-{}", crate::key::fnv32(dev.as_os_str().as_bytes()), dev.file_name().unwrap_or_default().to_string_lossy());
+    realpath(&runtime.join("System/Library/LaunchAngels")).join(format!("{ANGELS_PREFIX}{name}"))
 }
 
-/// [`angels_dir`]'s name before the device folder
+/// [`angels_dir`]'s name before the hash
 pub const ANGELS_PREFIX: &str = ".x86sim-";
 
 /// Makes or refreshes `dev` with these jobs; returns its UDID. `dev` must be a device already (crate::sim::is_device:
@@ -717,6 +721,11 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     let _ = std::fs::remove_dir_all(dev.join("LaunchAngels"));
     let angels = angels_dir(&runtime, &dev);
     let _ = std::fs::remove_dir_all(&angels);
+    // this device's from before #500 (`.x86sim-<device folder>`)
+    let legacy = angels.with_file_name(format!("{ANGELS_PREFIX}{}", dev.file_name().unwrap_or_default().to_string_lossy()));
+    if crate::devdelete::angels_owner(&legacy).is_some_and(|o| o == dev) {
+        let _ = std::fs::remove_dir_all(&legacy);
+    }
     std::fs::create_dir_all(&angels)?;
     let ring = frame_ring(env, &dev);
     // simctl's app commands: Apple's CoreSimulatorBridge or x86Sim's own in host/openurl (applesim::bridge), as the boot
@@ -819,7 +828,7 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
         if metal_all {
             names.push("com.apple.metal.simulator".into());
         }
-        let mtlvk = env.val("X86SIM_MTLVK_SOCKET").map(String::from).unwrap_or_else(|| state.join("mtlvk.sock").display().to_string());
+        let mtlvk = env.val("X86SIM_MTLVK_SOCKET").map(String::from).unwrap_or_else(|| crate::rundir::sockets(&state).join("mtlvk.sock").display().to_string());
         let mut menv = strings([("X86SIM_METAL_NAMES", &names.join(",")), ("OS_ACTIVITY_MODE", "disable"), ("X86SIM_MTLVK_SOCKET", &mtlvk)]);
         menv.extend(["X86SIM_VKMTL_LOG", "X86SIM_VKMTL_DUMP", "X86SIM_METAL_PROFILE"].into_iter().filter_map(|k| Some((k.to_string(), env.val(k)?.to_string()))));
         // RunAtLoad: started on demand under the JIT, CoreAnimation could time out waiting for it
@@ -861,7 +870,7 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     let host = |rel: &str| c.host_path(rel).map(dv);
     let rt = dv(realpath(&runtime));
     let home = dv(&data);
-    let audio_socket = env.val("X86SIM_AUDIO_SOCKET").map(String::from).unwrap_or_else(|| state.join("simaudio.sock").display().to_string());
+    let audio_socket = env.val("X86SIM_AUDIO_SOCKET").map(String::from).unwrap_or_else(|| crate::rundir::sockets(&state).join("simaudio.sock").display().to_string());
     // libsimshim (stand-ins for host services), libsimaudio (the audio devices), X86SIM_INSERT (diagnostics)
     let insert: Vec<String> = [host("host/simshim/compat/libsimshim.dylib"), host("host/simaudio/libsimaudio.dylib")]
         .into_iter()

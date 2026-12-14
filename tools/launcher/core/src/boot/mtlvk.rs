@@ -1,5 +1,5 @@
-//! The GPU helper (mtlvk) of a boot: one per GPU choice in a state dir (`<state>/mtlvk<key>.{sock,pid,log,gpu}`), shared
-//! by every phone that wants that GPU.
+//! The GPU helper (mtlvk) of a boot: one per GPU choice of a state dir (`<its socket dir>/mtlvk<key>.{sock,pid,log,gpu}`,
+//! crate::rundir::sockets), shared by every phone that wants that GPU.
 //!
 //! Its lifetime is its clients'. Killing an mtlvk another phone renders through crashed that phone's metalhostd ->
 //! backboardd -> SpringBoard and every app (a black screen with a spinner for ~30-60 s, open apps lost; software
