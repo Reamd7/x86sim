@@ -314,7 +314,9 @@ pool tools.
 
 The hub (`x86sim serve`, above) is also how devices are shared: the same page in any browser, here or elsewhere.
 A device's live screen comes with its controls. The screen streams as H.264 decoded by WebCodecs (JPEG where the browser
-lacks it, e.g. plain HTTP on the LAN); quality, size and frame rate are picked on the page.
+lacks it, e.g. plain HTTP on the LAN); resolution, quality and frame rate are picked on the page. The stream is the
+size the window shows the screen at, so the browser shows it pixel for pixel (Resolution: Auto, a shared link's default),
+or twice that, shown at half its size, for colour as fine as the display (Sharp, the default on this machine).
 
 - **Input**: click or drag to touch (edge swipes become Home, Control Center and Notification Center as on a
   device), real multi-touch from a touchscreen, Alt + drag to pinch or rotate, Shift + drag for a two-finger pan, the

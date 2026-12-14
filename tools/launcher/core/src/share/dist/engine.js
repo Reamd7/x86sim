@@ -89,6 +89,9 @@ class Engine {
     const p = prefsGet();
     this.codec = p.codec === "jpeg" || !this.canH264 ? "jpeg" : "h264";
     this.quality = p.quality ?? 1;
+    // in this machine's own browser (o.local: /api/me's local) nothing is saved by the smaller picture: Sharp;
+    // anywhere else, Auto (wantWidth)
+    this.res = p.res ?? (o.local ? 1 : 0);
     this.fps = p.fps ?? 30;
     this.volume = p.volume ?? 0.8;
     this.duoOK = !!(window.Duo3D && window.Duo3D.supported());
@@ -154,8 +157,9 @@ class Engine {
     this.fit();
   }
 
-  save() { try { localStorage.setItem("x86sim_prefs", JSON.stringify({ codec: this.codec, quality: this.quality, fps: this.fps, volume: this.volume })); } catch {} }
+  save() { try { localStorage.setItem("x86sim_prefs", JSON.stringify({ codec: this.codec, quality: this.quality, res: this.res, fps: this.fps, volume: this.volume })); } catch {} }
   setQuality(q) { this.quality = q; this.save(); this.connect(); }
+  setRes(r) { this.res = r; this.save(); this.connect(); }
   setCodec(c) { this.codec = c; this.save(); this.connect(); }
   setFps(f) { this.fps = f; this.save(); this.connect(); }
   setVolume(v) { this.volume = v; if (this.gain) this.gain.gain.value = v; this.save(); }
@@ -211,11 +215,15 @@ class Engine {
     }
     let cw = Math.max(50, Math.floor(w * s)), ch = Math.max(50, Math.floor(hh * s));
     // A stream made for this room (wantWidth: at most 15 of the display's pixels narrower) is shown pixel for pixel:
-    // the canvas is exactly the stream's size in the display's pixels. Stretched to fill the room, even by one pixel,
-    // the page resamples it and every edge blurs. Only while the stream fits the stage at that size (s * d >= 1, give or take rounding): a
-    // stream of another shape than the device's (an iPhone Duo's inner screen, open and flat) is fitted instead.
+    // the canvas is exactly the stream's size in the display's pixels, or exactly half of it (Sharp: each pixel is
+    // then the mean of four of the stream's, whatever filter the browser has). Stretched to fill the room, even by
+    // one pixel, the page resamples it and every edge blurs. Only while the stream fits the stage at that size
+    // (s * d * k >= 1, give or take rounding): a stream of another shape than the device's (an iPhone Duo's inner
+    // screen, open and flat) is fitted instead.
     const room = this.roomWidth(), d = window.devicePixelRatio || 1;
-    if (room && this.fw && this.fw <= room && room - this.fw < 16 && s * d > 0.999) { cw = this.fw / d; ch = this.fh / d; }
+    for (const k of [1, 2]) {
+      if (room && this.fw && this.fw % k === 0 && this.fh % k === 0 && this.fw / k <= room && room - this.fw / k < 16 && s * d * k > 0.999) { cw = this.fw / k / d; ch = this.fh / k / d; break; }
+    }
     canvas.style.width = cw + "px";
     canvas.style.height = ch + "px";
     if (typeof info?.corner === "number") wrap.style.setProperty("--sr", Math.max(2, info.corner * cornerSide(info.platform, cw, ch)) + "px");
@@ -236,8 +244,18 @@ class Engine {
     const css = Math.min(r.width - 24 - pw, (r.height - 24) * aspect) * (window.devicePixelRatio || 1);
     const cap = [540, 900, 1400][this.quality] ?? 900;
     if (this.duo) return Math.max(240, Math.min(cap, Math.round((r.width * (window.devicePixelRatio || 1)) / 16) * 16));
-    // the room's own width, down to the server's multiple of 16: fit then shows the stream pixel for pixel
+    // The room's own width, down to the server's multiple of 16: fit then shows the stream pixel for pixel. Sharp
+    // (res 1): twice that, shown at half its size. An H.264 stream carries colour at half the picture's size, so at
+    // the room's width coloured edges (icons, tinted text) are soft; at twice that the colour is as fine as the
+    // display. Where the device has fewer pixels than twice the room (a dense display, a large window), its own
+    // width, as the device draws it: the browser scales that down by less than two, which keeps more than the
+    // server's scaling to the room's width does.
     const room = this.roomWidth();
+    if (room && this.res === 1) {
+      const own = aspect >= 1 ? Math.max(scr[0], scr[1]) : Math.min(scr[0], scr[1]);
+      const two = Math.floor((2 * room) / 16) * 16;
+      return two <= own ? Math.max(240, two) : Math.ceil(own / 16) * 16;
+    }
     if (room) return Math.max(240, Math.floor(Math.min(cap, room) / 16) * 16);
     return Math.max(240, Math.min(cap, Math.round(css / 16) * 16));
   }
