@@ -84,6 +84,10 @@ pub fn repo_root() -> PathBuf {
 
 /// $X86SIM_SCRATCH as config.sh settles it (an AppImage install: its cache dir; a checkout: ~/scratch/x86sim)
 pub fn scratch() -> PathBuf {
+    // unit tests: one of their own under the temp dir unless X86SIM_SCRATCH names one, never the user's caches (#497)
+    if cfg!(test) {
+        return std::env::var_os("X86SIM_SCRATCH").map_or_else(|| std::env::temp_dir().join("x86sim-test-scratch"), PathBuf::from);
+    }
     crate::config::get("X86SIM_SCRATCH").map_or_else(|| std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("scratch/x86sim"), PathBuf::from)
 }
 
@@ -1680,12 +1684,12 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn F
     // #270: with no Darling (darling-prefix pointing at a missing /opt/x86sim/darling) every builder failed with only
     // "timeout: failed to execute process" in its log: say what is missing before starting any
     if jobs.iter().any(|j| !j.chunks.is_empty()) {
-        let darling = crate::config::get("X86SIM_DARLING").map(PathBuf::from).unwrap_or_else(|| repo.join("darling-prefix/bin/darling"));
+        let darling = crate::setup::darling_bin();
         if !darling.exists() {
             bail!("Darling is not there ({}): run `x86sim check` (no user namespaces here and no system install?)", darling.display());
         }
     }
-    let prefix_lock = if jobs.iter().any(|j| !j.chunks.is_empty()) { Some(Lock::acquire(&prefix_lock_path(cfg), "the builders' test prefix")?) } else { None };
+    let prefix_lock = if jobs.iter().any(|j| !j.chunks.is_empty()) { Some(PrefixHold(Lock::acquire(&prefix_lock_path(cfg), "the builders' test prefix")?, cfg)) } else { None };
     if prefix_lock.is_some() {
         // 2026-11-29: a darlingserver left without its .init.pid (its launcher killed while it started the container)
         // made every builder refuse to start ("only 0 of 1 chunks finished"). With the lock held nobody else is
@@ -1897,9 +1901,6 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn F
     if cancelled {
         stop_builders(&mut children);
     }
-    if prefix_lock.is_some() {
-        shutdown_test_prefix(cfg);
-    }
     drop(prefix_lock);
     if cancelled {
         prog.state = "cancelled".into();
@@ -1978,9 +1979,18 @@ fn stop_builders(children: &mut [(Child, PathBuf, usize)]) {
     }
 }
 
+/// The builders' test prefix, held: its Darling is shut down when the hold ends, an error return in the middle of a
+/// build too (#490: one left its darlingserver running), then the lock is released
+struct PrefixHold<'a>(#[allow(dead_code)] Lock, &'a Config);
+
+impl Drop for PrefixHold<'_> {
+    fn drop(&mut self) {
+        shutdown_test_prefix(self.1);
+    }
+}
+
 pub fn shutdown_test_prefix(cfg: &Config) {
-    let darling = repo_root().join("darling-prefix/bin/darling");
-    let _ = Command::new(darling).arg("shutdown").env("DPREFIX", &cfg.test_prefix).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let _ = Command::new(crate::setup::darling_bin()).arg("shutdown").env("DPREFIX", &cfg.test_prefix).stdout(Stdio::null()).stderr(Stdio::null()).status();
     // `darling shutdown` waits for the server it names in .init.pid; one without a valid .init.pid it does not see:
     // the next build (any runtime: they share the prefix) would refuse to start. End that one too.
     match free_test_prefix(&cfg.test_prefix, std::time::Duration::ZERO) {
@@ -2072,7 +2082,7 @@ fn free_test_prefix(prefix: &Path, grace: std::time::Duration) -> Result<Option<
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     // the container's launchd may have outlived its server: `darling shutdown` ends that one (launcherFindOrphanedInit)
-    let darling = repo_root().join("darling-prefix/bin/darling");
+    let darling = crate::setup::darling_bin();
     if darling.exists() && !cfg!(test) {
         let _ = Command::new(darling).arg("shutdown").env("DPREFIX", prefix).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }

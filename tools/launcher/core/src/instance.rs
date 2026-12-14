@@ -287,6 +287,8 @@ pub fn orphans() -> Vec<PathBuf> {
                     names.extend(in_var(Path::new(&d)));
                 }
             }
+            // the scratch (and its prefixes) is shared by every root: a phone of another root's devices is not ours (#446)
+            "darlingserver" if p.var("X86SIM_DEVICE").is_some_and(|d| in_var(Path::new(&d)).is_none()) => {}
             "darlingserver" => {
                 let pre = p.argv().get(1).map(PathBuf::from);
                 if let Some(sfx) = pre.filter(|pre| pre.parent().is_some_and(|d| crate::boot::proc::same_path(d, &sc))).and_then(|pre| pre.file_name()?.to_string_lossy().strip_prefix("a64prefix-").map(String::from)) {
