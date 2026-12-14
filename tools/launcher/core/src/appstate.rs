@@ -650,19 +650,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn launch_and_exit_checks_follow_only_the_original_process() {
+    fn scan_rows_give_the_process_identity() {
+        // launch checks and kill_app make a ProcId from a scan row: its start must be the one ProcId reads (ProcId's
+        // own checks, a reused pid and a zombie, are boot::proc's tests)
         let pid = std::process::id();
-        let watch = ProcId { pid, start: scan()[&pid].start };
-        assert!(watch.alive());
-        assert!(!ProcId { start: watch.start + 1, ..watch }.alive());
-        let mut child = std::process::Command::new("cat").stdin(std::process::Stdio::piped()).spawn().unwrap();
-        let host = child.id();
-        let watch = ProcId::of(host).unwrap();
-        let before = watch.alive();
-        drop(child.stdin.take());
-        child.wait().unwrap();
-        assert!(before);
-        assert!(!watch.alive());
+        assert_eq!(Some(ProcId { pid, start: scan()[&pid].start }), ProcId::of(pid));
     }
 
     #[test]
