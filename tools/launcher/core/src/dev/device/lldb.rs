@@ -340,7 +340,7 @@ pub fn shadow() -> Result<(PathBuf, PathBuf)> {
     for p in ls(&cache).into_iter().filter(|p| name(p).starts_with(".build.") || name(p).starts_with(".old.")) {
         let _ = std::fs::remove_dir_all(p);
     }
-    let tmp = crate::dev::setup::pods::tempdir(&cache, ".build")?;
+    let tmp = crate::dev::tempdir(&cache, ".build")?;
     build_shadow(&real, &rd, &lib, pkg.as_deref(), copy == "1", &tmp.0)?;
     std::fs::write(tmp.0.join(".stamp"), &stamp)?;
     // an lldb still running from the old tree keeps its mapped files

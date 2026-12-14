@@ -10,8 +10,8 @@
 //! This is the one implementation: `build/metal-toolchain.py fetch` and `build/linux-metal.sh` (xcrun's `metal` /
 //! `metallib` in the Linux build of x86Sim itself) run `x86sim dev setup metal` and `x86sim tool metal|metallib`.
 use super::super::status::Piece;
-use super::super::{data_dir, home, sdk_bundle, shims, stream, which};
-use super::{pods::tempdir, tc_command, Say};
+use super::super::{data_dir, home, sdk_bundle, shims, stream, tempdir, which};
+use super::{tc_command, Say};
 use crate::aot::{repo_root, scratch};
 use anyhow::{bail, Context, Result};
 use std::ffi::{OsStr, OsString};

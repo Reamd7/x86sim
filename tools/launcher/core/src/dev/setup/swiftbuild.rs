@@ -2,8 +2,8 @@
 //! (pinned, checksummed), in $XDG_DATA_HOME/omarchy-apple-dev/swiftbuild/sweetpad-<version> with `current` pointing at
 //! it; and what Swift Build looks for in the Darwin SDK bundle besides what xtool puts there.
 use super::super::status::Piece;
-use super::super::{data_dir, home, pins, sdk_bundle, stream};
-use super::{download, pods::tempdir, sdk};
+use super::super::{data_dir, home, pins, sdk_bundle, stream, tempdir};
+use super::{download, sdk};
 use crate::dev::sh;
 use anyhow::Result;
 use std::path::{Path, PathBuf};

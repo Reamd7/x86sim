@@ -6,6 +6,7 @@
 pub mod dotnet;
 pub mod flutter;
 pub mod gen;
+pub mod js;
 pub mod kmp;
 pub mod pods;
 pub mod rust;

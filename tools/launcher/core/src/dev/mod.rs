@@ -108,6 +108,22 @@ pub fn work_dir() -> PathBuf {
     scratch().join("dev")
 }
 
+/// A directory removed when dropped
+pub(crate) struct TempDir(pub PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(crate) fn tempdir(parent: &Path, prefix: &str) -> Result<TempDir> {
+    let d = parent.join(format!("{prefix}.{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d)?;
+    Ok(TempDir(d))
+}
+
 fn settings_path() -> PathBuf {
     xdg("XDG_CONFIG_HOME", ".config").join("x86sim/develop.json")
 }

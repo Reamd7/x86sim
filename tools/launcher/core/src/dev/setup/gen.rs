@@ -3,8 +3,7 @@
 //! (Project.swift; the project is written by XcodeGen). Each lives in $XDG_DATA_HOME/omarchy-apple-dev/NAME/NAME-<version>
 //! with `current` pointing at it.
 use super::super::status::Piece;
-use super::super::{assets, data_dir, pins, stream, which};
-use super::pods::tempdir;
+use super::super::{assets, data_dir, pins, stream, tempdir, which};
 use crate::dev::sh;
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};

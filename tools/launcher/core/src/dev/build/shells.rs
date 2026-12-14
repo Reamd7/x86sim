@@ -12,9 +12,9 @@
 //!                 (a game whose packages ship device-only iOS plugins does not link for the simulator, with Xcode either).
 use super::{path_first, titled, xcode, Say};
 use crate::dev::project::{has_dep, package_json, shell_native_dir};
-use crate::dev::setup::pods::{bin_dir as pod_bin, pod, pod_home, tempdir};
+use crate::dev::setup::pods::{bin_dir as pod_bin, pod, pod_home};
 use crate::dev::tools::{self, Place};
-use crate::dev::{assets, data_dir, pins, stream, Kind};
+use crate::dev::{assets, data_dir, pins, stream, tempdir, Kind};
 use anyhow::{bail, Context, Result};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -51,7 +51,7 @@ fn prepare(d: &Path, kind: Kind, device: bool, say: Say) -> Result<()> {
         Kind::Unity => return unity_export(d, &native, device, say),
         _ => {}
     }
-    let js = super::pods::node_modules(d, say)?;
+    let js = super::js::node_modules(d, say)?;
     let pm = js.pm.as_str();
     let mut pj = package_json(d).unwrap_or_default();
     let cmd = |args: &[&str]| {
