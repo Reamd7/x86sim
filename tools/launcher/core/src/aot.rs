@@ -503,11 +503,12 @@ pub fn plan(p: &Paths, cfg: &Config) -> Result<Plan> {
     // AOT cache 1: the cache dir (and its image) is shared by every phone of the runtime, so an app key resolves under
     // any phone's data: before, an update run for one phone left every other phone's apps out of the image. Only the
     // phone the builders run for (cfg.device) can have its apps' chunks built; another phone's built chunks are kept.
-    let datas = app_data_dirs(cfg.device.as_deref());
+    let datas = std::cell::OnceCell::new();
     let mut foreign: HashSet<String> = HashSet::new();
     for pl in &placements {
         let resolved = if pl.key.starts_with("Containers/") {
             let mut hit = None;
+            let datas = datas.get_or_init(|| app_data_dirs(cfg.device.as_deref()));
             for (i, d) in datas.iter().enumerate() {
                 let path = d.join(&pl.key);
                 if let Some(pf) = discover::placed_source(pl, &path)? {
@@ -628,8 +629,11 @@ pub fn plan(p: &Paths, cfg: &Config) -> Result<Plan> {
 /// Data dirs an app key ("Containers/...") can resolve under: this build's phone first, then every phone of the repo
 /// (var/device-*/data), each once.
 pub fn app_data_dirs(device: Option<&Path>) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = device.map(|d| d.join("data")).into_iter().collect();
-    let mut all: Vec<PathBuf> = std::fs::read_dir(repo_root().join("var"))
+    app_data_dirs_in(device, &repo_root().join("var"))
+}
+
+fn app_data_dirs_in(device: Option<&Path>, var: &Path) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = std::fs::read_dir(var)
         .into_iter()
         .flatten()
         .flatten()
@@ -638,13 +642,10 @@ pub fn app_data_dirs(device: Option<&Path>) -> Vec<PathBuf> {
         .filter(|d| d.is_dir())
         .collect();
     all.sort();
-    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    for d in all {
-        if !v.iter().any(|x| canon(x) == canon(&d)) {
-            v.push(d);
-        }
-    }
-    v
+    let mut seen = HashSet::new();
+    device.map(|d| d.join("data")).into_iter().chain(all)
+        .filter(|d| seen.insert(std::fs::canonicalize(d).unwrap_or_else(|_| d.clone())))
+        .collect()
 }
 
 pub const COLD_SUFFIX: &str = "#cold";
@@ -2453,6 +2454,20 @@ fn first_worker_error(work: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_dirs_prefer_the_build_phone_and_keep_one_path_per_device() {
+        let var = std::env::temp_dir().join(format!("x86sim-app-dirs-{}", std::process::id()));
+        let a = var.join("device-a");
+        let b = var.join("device-b");
+        let alias = var.join("device-c");
+        std::fs::create_dir_all(a.join("data")).unwrap();
+        std::fs::create_dir_all(b.join("data")).unwrap();
+        std::os::unix::fs::symlink(&b, &alias).unwrap();
+        assert_eq!(app_data_dirs_in(Some(&alias), &var), [alias.join("data"), a.join("data")]);
+        assert_eq!(app_data_dirs_in(None, &var), [a.join("data"), b.join("data")]);
+        std::fs::remove_dir_all(var).unwrap();
+    }
 
     // 2026-11-29: a phone boot killed an AOT builder's `darling shell` while it started the test prefix; its
     // darlingserver ran on without .init.pid and every later build refused to start. A stand-in server (a script named
