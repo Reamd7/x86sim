@@ -147,7 +147,7 @@ Paths are relative to `tools/launcher/core/src` (written "core/") unless they st
 |---|---|---|
 | Process identity, /proc reads | `boot/proc.rs`: `Proc(pid)` with `.comm()`, `.argv()`, `.env()`, `.var()`, `.alive()`, `.zombie()`, `.ppid()`, `.cgroup()`, `.status()`; also `proc::is`, `proc::pidfile`. pid + start-time identity belongs here as one type (copies elsewhere today — `pool::proc_start`, `limits::proc_start`, simctl's `AppProcess`, appstate's `Process`, the boot's `"pid:start"` — are being folded into it) | A new `/proc/<pid>/stat` parser or a new pid+start struct |
 | Spawn / kill by PID | `boot::proc::spawn_detached`, `proc::kill(pid, sig)`; `cancel::output(cmd)` (a cancellable `output()`); `devlife::run_within` / `output_within` (with a time limit); under dev/: `dev::sh` (must succeed), `dev::exit_code`, `dev::stream` (output to `say`), `dev::output` | `pkill`, pattern kills, another `run(cmd)` helper |
-| A phone's cgroup / scope | `oom::unit(state_dir)` → `oom::cgroup_dir(unit)`; the pids of a scope (recursive): `services/jetsam.rs` `cgroup_pids` (make it `pub(crate)` rather than copy it); scope creation: `boot::container::scope`; freeze: `pause.rs` | A new `scope_pids` |
+| A phone's cgroup / scope | `oom::unit(state_dir)` → `oom::cgroup_dir(unit)`; a process's phone scope: `oom::phone_scope(Proc::cgroup())`; the pids of a scope (recursive): `oom::cgroup_pids`; scope creation: `boot::container::scope`; freeze: `pause.rs` | A new `scope_pids` |
 | Device lookup | `instance::find(key)` (folder, name in any case, or path), `instance::by_id(id)` (folder only), `instance::list()`; `sim::device_dirs(var)` / `sim::devices()`; `sim::is_device`; `instance::pick` (also suffix or UDID); `simdevice::find(arg, scan)` (simctl's `<device>`, incl. `booted`); `mksimdevice::udid(dev)` | Another `var/device-*` scan or name → dir map |
 | A device's settings | `instance::load_settings` / `save_settings` (BootSettings); `features.rs` (`features.json`; presets `apply_preset`); `jitconf.rs` (`translator.conf`); `simctl::Dev::sim_env(key)` | Reading `sim.env` by hand |
 | Config and knobs | `config::get("X86SIM_…")`; inside the boot, its config's `var(k)` (the boot's knobs, `A64_*` and `X86SIM_*`, are listed in boot/mod.rs's module doc) | Parsing `x86sim.env` in Rust; a new env switch for something a command already does (e.g. `x86sim aot features preset lean`, `pool up --preset`) |
@@ -181,7 +181,7 @@ Paths are relative to `tools/launcher/core/src` (written "core/") unless they st
 ### Before adding X, check Y
 
 - **Process identity (pid + start) or a /proc read:** check `boot/proc.rs`.
-- **"Which pids are in this phone's scope":** check `oom::cgroup_dir` and jetsam's `cgroup_pids`.
+- **"Which pids are in this phone's scope":** check `oom::cgroup_dir`, `oom::phone_scope` and `oom::cgroup_pids`.
 - **"Find the device for this name/id/folder":** check `instance::find` / `by_id` / `pick`, `sim::device_dirs` and
   `simdevice::find`. Each one answers its question already.
 - **A glob or wildcard:** check `dev/glob.rs` (`fnmatch`, `matches(name, pat)`, `path_matches`).

@@ -174,8 +174,7 @@ impl Guest {
     fn of(dev: &Dev) -> Option<Self> {
         let pid = crate::devlife::launchd_pid(&dev.dir)?;
         let ns = std::fs::read_link(format!("/proc/{pid}/ns/pid")).ok()?;
-        let scope = crate::boot::proc::Proc(pid).cgroup().filter(|cg| cg.ends_with(".scope") && cg.contains("/x86sim.slice/x86sim-"))
-            .map(|cg| Path::new("/sys/fs/cgroup").join(cg.trim_start_matches('/')).join("cgroup.procs"));
+        let scope = crate::boot::proc::Proc(pid).cgroup().and_then(|cg| crate::oom::phone_scope(&cg));
         Some(Self { ns, scope })
     }
 
@@ -184,8 +183,8 @@ impl Guest {
             let ns = std::fs::read_link(format!("/proc/{pid}/ns/pid")).ok()?;
             (ns == self.ns).then(|| check(pid)).flatten()
         };
-        if let Some(list) = self.scope.as_ref().and_then(|p| std::fs::read_to_string(p).ok()) {
-            if let Some(found) = list.split_whitespace().filter_map(|p| p.parse().ok()).find_map(&mut candidate) {
+        if let Some(list) = self.scope.as_deref().and_then(crate::oom::cgroup_pids) {
+            if let Some(found) = list.into_iter().find_map(&mut candidate) {
                 return Some(found);
             }
         }

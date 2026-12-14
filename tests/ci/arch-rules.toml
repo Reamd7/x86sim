@@ -8,13 +8,11 @@ name = "cgroup-membership"
 # which processes are in a phone's scope: cgroup.procs, and a process's own cgroup from /proc/<pid>/cgroup
 pattern = 'cgroup\.procs|/proc/[^"\s]*/cgroup\b|file\("cgroup"\)'
 files = ["*.rs", "*.c", "*.py", "shell"]
-fix = "find a process's cgroup with boot::proc::Proc::cgroup() and a scope's processes with the existing readers listed in tests/ci/arch-rules.toml (services/jetsam.rs cgroup_pids), not a new cgroup.procs / /proc/<pid>/cgroup reader"
+fix = "find a process's cgroup with boot::proc::Proc::cgroup() and a scope's processes with the existing readers listed in tests/ci/arch-rules.toml (oom::phone_scope / oom::cgroup_pids), not a new cgroup.procs / /proc/<pid>/cgroup reader"
 allow = [
   "tools/launcher/core/src/boot/proc.rs",       # Proc::cgroup(): the process-to-cgroup helper
   "tools/launcher/core/src/boot/container.rs",  # join_scope: moves the phone's processes into its scope (writes cgroup.procs)
-  "tools/launcher/core/src/services/jetsam.rs", # phone_cgroup / cgroup_pids: the scope's processes, recursively (#308)
-  "tools/launcher/core/src/instance.rs",        # readiness_snapshot: one scope's pids (debt: could use jetsam's cgroup_pids)
-  "tools/launcher/core/src/simctl.rs",          # Guest::of: the launchd's scope first (debt: same)
+  "tools/launcher/core/src/oom.rs",             # phone_scope / cgroup_pids: a phone's scope and its processes, recursively (#308)
   "tools/launcher/core/src/cachefw.rs",         # its own cgroup's memory.max (room, not membership)
   "tools/launcher/core/src/boot/mtlvk.rs",      # a test: mtlvk starts outside the phone's scope
   "linux/mtlvk/src/conn.rs",                    # mtlvk (its own crate): the client's scope for its memory budget

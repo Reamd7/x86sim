@@ -280,30 +280,11 @@ fn proc_pids() -> Vec<String> {
     std::fs::read_dir("/proc").into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|p| p.parse::<u32>().is_ok()).collect()
 }
 
-/// #308: a phone's cgroup (its systemd scope, `.../x86sim.slice/x86sim-N.scope`, from the cgroup v2 line of
-/// /proc/<pid>/cgroup), or None for any other cgroup (no scope: X86SIM_IO_MAX=0, no systemd user manager)
-fn phone_cgroup(cgroup_text: &str) -> Option<PathBuf> {
-    let rel = cgroup_text.lines().find_map(|l| l.strip_prefix("0::"))?.trim().trim_start_matches('/');
-    let last = rel.rsplit('/').next()?;
-    (last.starts_with("x86sim-") && last.ends_with(".scope") && !last.starts_with("x86sim-mtlvk")).then(|| Path::new("/sys/fs/cgroup").join(rel))
-}
-
-/// The pids in a cgroup and the cgroups under it (None: unreadable, e.g. the scope is gone)
-fn cgroup_pids(dir: &Path) -> Option<Vec<String>> {
-    let mut out: Vec<String> = std::fs::read_to_string(dir.join("cgroup.procs")).ok()?.lines().map(str::trim).filter(|l| l.parse::<u32>().is_ok()).map(String::from).collect();
-    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        if e.file_type().is_ok_and(|t| t.is_dir()) {
-            out.extend(cgroup_pids(&e.path()).unwrap_or_default());
-        }
-    }
-    Some(out)
-}
-
 /// Whether the cgroup's list holds every container process a full /proc sweep found (one that ended since is no
 /// counter-example)
-fn cgroup_covers(listed: &[String], seen: &[String]) -> bool {
-    let listed: HashSet<&str> = listed.iter().map(String::as_str).collect();
-    seen.iter().all(|p| listed.contains(p.as_str()) || !Path::new(&format!("/proc/{p}")).exists())
+fn cgroup_covers(listed: &[u32], seen: &[String]) -> bool {
+    let listed: HashSet<u32> = listed.iter().copied().collect();
+    seen.iter().all(|p| p.parse().is_ok_and(|p| listed.contains(&p)) || !Path::new(&format!("/proc/{p}")).exists())
 }
 
 /// Darling's .init.pid names the server, not the container's pid 1. Verify
@@ -315,14 +296,13 @@ fn scoped_init(prefix: &str) -> Option<(String, String)> {
     if server.comm() != "darlingserver" || realpath(server.argv().get(1)?) != prefix {
         return None;
     }
-    let cg = phone_cgroup(&std::fs::read_to_string(format!("/proc/{}/cgroup", server.0)).ok()?)?;
-    for p in cgroup_pids(&cg)? {
-        let Ok(pid) = p.parse() else { continue };
+    let cg = crate::oom::phone_scope(&server.cgroup()?)?;
+    for pid in crate::oom::cgroup_pids(&cg)? {
         let child = HostProc(pid);
         if child.ppid() != server.0 || !child.status("NSpid").is_some_and(|s| is_guest_init(&s)) {
             continue;
         }
-        let ns = std::fs::read_link(format!("/proc/{p}/ns/pid")).ok()?;
+        let ns = std::fs::read_link(format!("/proc/{pid}/ns/pid")).ok()?;
         return Some((server.0.to_string(), ns.to_string_lossy().into_owned()));
     }
     None
@@ -417,8 +397,8 @@ impl Live {
     /// first minute, every FULL_EVERY s, no cgroup known, or it could not be read)
     fn sweep_pids(&mut self, t: f64) -> (Vec<String>, bool) {
         if let Some(cg) = self.cg.as_deref().filter(|_| t - self.full_t < FULL_EVERY && t - self.start >= NS_KEEP) {
-            if let Some(p) = cgroup_pids(cg).filter(|p| !p.is_empty()) {
-                return (p, false);
+            if let Some(p) = crate::oom::cgroup_pids(cg).filter(|p| !p.is_empty()) {
+                return (p.iter().map(u32::to_string).collect(), false);
             }
             self.cg = None;
         }
@@ -430,9 +410,9 @@ impl Live {
     /// container process the sweep found (a process that escaped it, e.g. outside join_scope's first 90 s, would
     /// otherwise go unseen); one that is not drops it until the next full sweep finds it whole again.
     fn check_cgroup(&mut self, seen: &[String]) {
-        let cg = self.server.as_ref().and_then(|s| std::fs::read_to_string(format!("/proc/{s}/cgroup")).ok()).and_then(|t| phone_cgroup(&t));
+        let cg = self.server.as_ref().and_then(|s| crate::boot::proc::Proc(s.parse().ok()?).cgroup()).and_then(|c| crate::oom::phone_scope(&c));
         let was = self.cg.is_some();
-        self.cg = cg.filter(|cg| cgroup_pids(cg).is_some_and(|listed| cgroup_covers(&listed, seen)));
+        self.cg = cg.filter(|cg| crate::oom::cgroup_pids(cg).is_some_and(|listed| cgroup_covers(&listed, seen)));
         if was != self.cg.is_some() {
             match &self.cg {
                 Some(cg) => info!("sweeps read the container's cgroup {}", cg.display()),
@@ -1197,29 +1177,9 @@ mod tests {
     }
 
     #[test]
-    fn phone_cgroup_and_its_pids() {
-        let scope = "/user.slice/user-1000.slice/user@1000.service/x86sim.slice/x86sim-42024.scope";
-        assert_eq!(phone_cgroup(&format!("0::{scope}\n")), Some(PathBuf::from(format!("/sys/fs/cgroup{scope}"))));
-        // not a phone: a login session, the GPU helper's own scope, the slice itself, cgroup v1
-        assert_eq!(phone_cgroup("0::/user.slice/user-1000.slice/session-2.scope\n"), None);
-        assert_eq!(phone_cgroup("0::/user.slice/user-1000.slice/user@1000.service/x86sim.slice/x86sim-mtlvk-1-2.scope\n"), None);
-        assert_eq!(phone_cgroup("0::/user.slice/user-1000.slice/user@1000.service/x86sim.slice\n"), None);
-        assert_eq!(phone_cgroup("1:name=systemd:/user.slice/x86sim-42.scope\n"), None);
-        assert_eq!(phone_cgroup("0::/\n"), None);
-
-        // a scope and a cgroup under it, as read from the files
-        let d = std::env::temp_dir().join(format!("x86sim-jetsam-cg-{}", std::process::id()));
-        std::fs::create_dir_all(d.join("sub")).unwrap();
-        std::fs::write(d.join("cgroup.procs"), "10\n11\n").unwrap();
-        std::fs::write(d.join("sub/cgroup.procs"), "12\n").unwrap();
-        let mut p = cgroup_pids(&d).unwrap();
-        p.sort();
-        assert_eq!(p, ["10", "11", "12"]);
-        assert!(cgroup_pids(&d.join("gone")).is_none());
-        std::fs::remove_dir_all(&d).unwrap();
-
+    fn cgroup_covers_the_sweep() {
         // every container process the full sweep saw must be listed; one that has ended since does not count
-        let listed = vec!["10".to_string(), "11".to_string()];
+        let listed = [10, 11];
         assert!(cgroup_covers(&listed, &["10".into(), "11".into()]));
         let me = std::process::id().to_string();
         assert!(!cgroup_covers(&listed, &["10".into(), me]));

@@ -964,8 +964,7 @@ fn readiness_snapshot(insts: &[Instance]) -> Option<Snapshot> {
     let mut rows = HashMap::new();
     for inst in insts {
         let unit = crate::oom::unit(&inst.state_dir)?;
-        let pids = std::fs::read_to_string(crate::oom::cgroup_dir(&unit).join("cgroup.procs")).ok()?;
-        let local = scan_pids(pids.split_whitespace().filter_map(|p| p.parse().ok()));
+        let local = scan_pids(crate::oom::cgroup_pids(&crate::oom::cgroup_dir(&unit))?.into_iter());
         if !scope_matches(&local, &inst.dir_forms()) {
             return None;
         }

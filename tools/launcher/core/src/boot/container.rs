@@ -178,13 +178,14 @@ fn same_boot(owner: Option<&str>) -> bool {
 /// them too). A process that ends during the scan is skipped (issue #122).
 pub fn join_scope(prefix: &Path, udid: &str) {
     let Some(cg) = Proc(std::process::id()).cgroup() else { return };
-    let procs = format!("/sys/fs/cgroup{cg}/cgroup.procs");
+    let scope = Path::new("/sys/fs/cgroup").join(cg.trim_start_matches('/'));
+    let procs = scope.join("cgroup.procs");
     let pre = prefix.to_string_lossy();
     let want = [format!("DPREFIX={pre}"), format!("A64_DPREFIX={pre}"), format!("__mldr_sockpath={pre}/.darlingserver.sock"), format!("SIMULATOR_UDID={udid}")];
     let want = if udid.is_empty() { &want[..3] } else { &want[..] };
     // Every 3 s during startup. Moving processes already in this scope
     // locks the cgroup for no benefit. Still check escapees on every pass.
-    let joined: std::collections::HashSet<u32> = std::fs::read_to_string(&procs).unwrap_or_default().lines().filter_map(|p| p.parse().ok()).collect();
+    let joined: std::collections::HashSet<u32> = crate::oom::cgroup_pids(&scope).unwrap_or_default().into_iter().collect();
     let owner = std::env::var("A64_SCOPE_OWNER").ok();
     let server = recorded_server(prefix);
     let mut buf = Vec::new();
