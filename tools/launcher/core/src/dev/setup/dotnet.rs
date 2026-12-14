@@ -9,7 +9,7 @@
 //!
 //! DOTNET_CHANNEL and IOS_MANIFEST_VERSION override the pinned channel and the matching workload.
 use super::super::{assets, data_dir, pins, sdk_bundle, stream, which};
-use super::pods::sh;
+use crate::dev::sh;
 use super::Say;
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};

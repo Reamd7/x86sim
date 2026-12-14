@@ -23,7 +23,7 @@
 //! Linux aarch64: JetBrains ships no Kotlin/Native for it; an unofficial aarch64 build ([kmp_arm64] in pins.toml,
 //! KMP_ARM64_VERSION / KMP_ARM64_SUMS for another) stands in, Gradle told it runs on x86_64.
 use super::super::project::{entries, env_file, env_setting};
-use super::super::{assets, command, home, pins, sdk_bundle, which, xdg};
+use super::super::{assets, command, home, pins, sdk_bundle, sh, which, xdg};
 use super::Say;
 use anyhow::{bail, Context, Result};
 use std::collections::{HashMap, HashSet};
@@ -41,10 +41,6 @@ pub fn gradle_root(d: &Path) -> Option<PathBuf> {
 
 fn cache() -> PathBuf {
     xdg("XDG_CACHE_HOME", ".cache").join("omarchy-apple-dev/kmp")
-}
-
-fn sh(c: &mut Command) -> Result<()> {
-    super::super::setup::pods::sh(c)
 }
 
 /// Builds the KMP app in D for TRIPLE (iOS simulator only: the framework is linked for ios_simulator_arm64)

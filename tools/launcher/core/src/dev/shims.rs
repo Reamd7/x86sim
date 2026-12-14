@@ -176,7 +176,7 @@ pub fn ditto(args: Vec<OsString>) -> Result<i32> {
         return Ok(64);
     }
     let dst = PathBuf::from(a.pop().unwrap());
-    let cp = |args: &[&std::ffi::OsStr]| -> Result<i32> { Ok(Command::new("cp").args(args).status()?.code().unwrap_or(1)) };
+    let cp = |args: &[&std::ffi::OsStr]| super::exit_code(Command::new("cp").args(args));
     for src in a {
         let s = Path::new(&src);
         let rc = if s.is_dir() {
@@ -821,10 +821,6 @@ pub fn otool(args: Vec<OsString>) -> Result<i32> {
     exec("llvm-otool", &args)
 }
 
-fn status(prog: &str, args: &[OsString]) -> Result<i32> {
-    Ok(Command::new(prog).args(args).status().with_context(|| prog.to_string())?.code().unwrap_or(1))
-}
-
 /// strip via llvm-strip, then the layout dyld insists on (align()); an image that can't be repaired is left
 /// unstripped: larger, but loadable
 pub fn strip(args: Vec<OsString>) -> Result<i32> {
@@ -847,7 +843,7 @@ pub(crate) fn strip_with(args: Vec<OsString>, objcopy: bool) -> Result<i32> {
     let input = input.context("no file")?;
     let output = output.unwrap_or(input);
     let keep = std::fs::read(input).with_context(|| input.to_string())?;
-    let rc = if objcopy && on_path("llvm-strip").is_none() { status("llvm-objcopy", &["-x".into(), input.into(), output.into()])? } else { status("llvm-strip", &args)? };
+    let rc = if objcopy && on_path("llvm-strip").is_none() { super::exit_code(Command::new("llvm-objcopy").args(["-x", input, output]))? } else { super::exit_code(Command::new("llvm-strip").args(&args))? };
     if rc != 0 {
         return Ok(rc);
     }
@@ -860,7 +856,7 @@ pub(crate) fn strip_with(args: Vec<OsString>, objcopy: bool) -> Result<i32> {
 
 /// install_name_tool via LLVM, then the layout dyld insists on (the image is the last argument, edited in place)
 pub fn install_name_tool(args: Vec<OsString>) -> Result<i32> {
-    let rc = status("llvm-install-name-tool", &args)?;
+    let rc = super::exit_code(Command::new("llvm-install-name-tool").args(&args))?;
     if rc != 0 {
         return Ok(rc);
     }

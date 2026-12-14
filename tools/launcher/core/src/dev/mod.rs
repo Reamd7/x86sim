@@ -215,6 +215,18 @@ pub(crate) fn output(prog: &Path, args: &[&str]) -> Option<String> {
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).to_string())
 }
 
+/// Runs C, its output as it is: an error unless it succeeded
+pub(crate) fn sh(c: &mut Command) -> Result<()> {
+    let s = c.status().with_context(|| format!("running {:?}", c.get_program()))?;
+    anyhow::ensure!(s.success(), "{:?} failed ({s})", c.get_program());
+    Ok(())
+}
+
+/// Runs C, its output as it is: its exit code (1 when a signal ended it)
+pub(crate) fn exit_code(c: &mut Command) -> Result<i32> {
+    Ok(c.status().with_context(|| format!("running {}", c.get_program().to_string_lossy()))?.code().unwrap_or(1))
+}
+
 /// The installed Swift: (path, version) of the swift on env()'s PATH
 pub fn swift() -> Option<(PathBuf, String)> {
     let p = which("swift")?;
@@ -906,5 +918,17 @@ mod tests {
         assert_eq!(v[101], "[Installing SDKs] 100%");
         assert_eq!(v.last().unwrap(), "[Cleaning up]");
         assert!(v.iter().all(|l| !l.contains('\r')));
+    }
+
+    /// A command that must succeed (sh) and one whose code is the answer (exit_code); a program that is not there is
+    /// an error naming it
+    #[test]
+    fn run_helpers() {
+        use std::process::Command;
+        assert!(super::sh(&mut Command::new("true")).is_ok());
+        assert!(super::sh(&mut Command::new("false")).unwrap_err().to_string().contains("\"false\" failed"));
+        assert_eq!(super::exit_code(Command::new("sh").args(["-c", "exit 3"])).unwrap(), 3);
+        let missing = super::exit_code(&mut Command::new("x86sim-no-such-program")).unwrap_err();
+        assert!(format!("{missing:#}").starts_with("running x86sim-no-such-program"), "{missing:#}");
     }
 }

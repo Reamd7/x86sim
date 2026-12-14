@@ -163,7 +163,7 @@ pub fn root_resources(target: &Path) -> Result<()> {
     let Some(b) = resource_bundle(target) else { return Ok(()) };
     let mut c = Command::new("cp");
     c.arg("-an").arg(b.join(".")).arg(format!("{}/", target.display()));
-    super::super::setup::pods::sh(&mut c)?;
+    crate::dev::sh(&mut c)?;
     let own_p = b.join("Info.plist");
     if !own_p.is_file() {
         return Ok(());

@@ -11,7 +11,8 @@
 //! SDKFREE_ACTOOL (no actool build), SDKFREE_TMP (the download's scratch dir).
 use super::super::status::Piece;
 use super::super::{assets, data_dir, home as user_home, pins, stream, which};
-use super::pods::{sh, tempdir};
+use super::pods::tempdir;
+use crate::dev::sh;
 use super::sdk::{fetch_commit, install};
 use super::{download, Say};
 use crate::dev::var as env;
