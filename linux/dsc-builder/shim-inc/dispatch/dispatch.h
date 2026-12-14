@@ -23,11 +23,35 @@ static inline dispatch_queue_t dispatch_queue_create(const char* l, dispatch_que
 static inline dispatch_queue_t dispatch_get_global_queue(long p, unsigned long f) { (void)p; (void)f; return DISPATCH_QUEUE_CONCURRENT; }
 static inline void dispatch_release(dispatch_object_t o) { (void)o; }
 static inline void dispatch_retain(dispatch_object_t o) { (void)o; }
-static inline void dispatch_sync(dispatch_queue_t q, void (^block)(void)) { (void)q; block(); }
-static inline void dispatch_async(dispatch_queue_t q, void (^block)(void)) { (void)q; block(); }
-static inline void dispatch_barrier_sync(dispatch_queue_t q, void (^block)(void)) { (void)q; block(); }
+// Blocks run on the calling thread, but dispatch_apply's workers are real threads: a serial queue (DISPATCH_QUEUE_SERIAL)
+// still excludes them from each other (Diagnostics::warning appends to a shared set through one from every worker), and
+// a once block runs once. Both locks are recursive (one process-wide each, defined in linux_support.cpp).
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern pthread_mutex_t x86sim_dispatch_serial_lock, x86sim_dispatch_once_lock;
+#ifdef __cplusplus
+}
+#endif
+static inline void x86sim_dispatch_run(dispatch_queue_t q, void (^block)(void)) {
+    if (q != DISPATCH_QUEUE_SERIAL) { block(); return; }
+    pthread_mutex_lock(&x86sim_dispatch_serial_lock);
+    block();
+    pthread_mutex_unlock(&x86sim_dispatch_serial_lock);
+}
+static inline void dispatch_sync(dispatch_queue_t q, void (^block)(void)) { x86sim_dispatch_run(q, block); }
+static inline void dispatch_async(dispatch_queue_t q, void (^block)(void)) { x86sim_dispatch_run(q, block); }
+static inline void dispatch_barrier_sync(dispatch_queue_t q, void (^block)(void)) {
+    (void)q;
+    pthread_mutex_lock(&x86sim_dispatch_serial_lock);
+    block();
+    pthread_mutex_unlock(&x86sim_dispatch_serial_lock);
+}
 static inline void dispatch_once(dispatch_once_t *p, void (^block)(void)) {
-    if (!__atomic_load_n(p, __ATOMIC_ACQUIRE)) { block(); __atomic_store_n(p, 1, __ATOMIC_RELEASE); }
+    if (__atomic_load_n(p, __ATOMIC_ACQUIRE)) return;
+    pthread_mutex_lock(&x86sim_dispatch_once_lock);
+    if (!__atomic_load_n(p, __ATOMIC_RELAXED)) { block(); __atomic_store_n(p, 1, __ATOMIC_RELEASE); }
+    pthread_mutex_unlock(&x86sim_dispatch_once_lock);
 }
 static inline void dispatch_apply(size_t iterations, dispatch_queue_t queue, void (^block)(size_t)) {
     if (iterations == 0) return;

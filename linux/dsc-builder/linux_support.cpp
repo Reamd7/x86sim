@@ -103,7 +103,11 @@ Error ChainedFixups::PointerFormat::writeChainEntry(const Fixup&, const void*, u
 
 #include <sys/socket.h>
 #include <sys/random.h>
+#include <pthread.h>
 extern "C" {
+// shim-inc/dispatch/dispatch.h: serial queues and dispatch_once
+pthread_mutex_t x86sim_dispatch_serial_lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+pthread_mutex_t x86sim_dispatch_once_lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 ssize_t __sendto(int fd, const void *buf, size_t n, int flags, const struct sockaddr *addr, socklen_t alen) {
     return sendto(fd, buf, n, flags, addr, alen);
 }
