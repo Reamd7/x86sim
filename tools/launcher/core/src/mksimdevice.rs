@@ -876,6 +876,12 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
             child.put(k, p);
         }
     }
+    // simmotion (CoreMotion's sensors in third-party apps, read from data/x86sim-motion: x86sim motion), dlopened by
+    // libsimshim; X86SIM_MOTION=0: none, as in Apple's simulator. iOS only (no build for the other platforms)
+    if let Some(p) = host("host/simmotion/libsimmotion.dylib").filter(|_| !env.is("X86SIM_MOTION", "0")) {
+        child.put("X86SIM_MOTION_DYLIB", p);
+        child.put("X86SIM_MOTION_DIR", dv(data.join("x86sim-motion")));
+    }
     let fw = format!("{rt}/System/Library/Frameworks");
     for (k, v) in [
         ("X86SIM_NET_DIR", &dv(data.join("x86sim-net"))),
