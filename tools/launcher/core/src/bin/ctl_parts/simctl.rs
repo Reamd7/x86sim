@@ -174,6 +174,7 @@ pub fn main(a: Vec<String>) -> Result<i32> {
             }
             let i = x86sim_core::apps::install_at(&dev.dir, app.trim_end_matches('/'))?;
             i.converted.iter().flat_map(|p| &p.notes).for_each(|n| eprintln!("devapp: {n}"));
+            i.notes.iter().for_each(|n| eprintln!("x86sim install: {n}"));
             out(&i.answer)
         }
         Cmd::Uninstall { bundle } => out(&x86sim_core::apps::uninstall_at(&dev.dir, &bundle)?),

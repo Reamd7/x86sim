@@ -27,6 +27,45 @@ pub struct Installed {
     /// what the app's executable was built for (its LC_BUILD_VERSION)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build: Option<Build>,
+    /// what this device lacks for parts of the app (install_notes)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+/// The WidgetKit extensions of an app (PlugIns/*.appex whose NSExtensionPointIdentifier is
+/// com.apple.widgetkit-extension): their bundle names, sorted
+pub fn widget_extensions(app: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(app.join("PlugIns"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            plist::Value::from_file(e.path().join("Info.plist")).ok().and_then(|v| {
+                Some(v.as_dictionary()?.get("NSExtension")?.as_dictionary()?.get("NSExtensionPointIdentifier")?.as_string()? == "com.apple.widgetkit-extension")
+            }) == Some(true)
+        })
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+/// What an install says the device lacks for the app: widgets and Live Activities need the device's "widgets" feature
+/// (chronod and the widget renderers), off by default. Without it the widget gallery lists none of the app's widgets
+/// and ActivityKit takes its Live Activities (Activity.request succeeds) but nothing draws them.
+fn install_notes(dev: &Path, app: &Path) -> Vec<String> {
+    let ext = widget_extensions(app);
+    if ext.is_empty() || crate::features::load(dev).enabled("widgets") {
+        return vec![];
+    }
+    let cost = crate::features::defs().features.iter().find(|f| f.id == "widgets").map_or(0, |f| f.cost_mb);
+    vec![format!(
+        "{} has a WidgetKit extension ({}): its widgets and Live Activities need the device's widgets feature, which is off: \
+         x86sim aot --device {} features set widgets on, then restart the device (about {cost} MB more)",
+        app.file_name().unwrap_or_default().to_string_lossy(),
+        ext.join(", "),
+        dev.display()
+    )]
 }
 
 /// An executable's LC_BUILD_VERSION: the platform, the minimum OS it runs on and the SDK it was linked with
@@ -180,7 +219,8 @@ pub fn install_at(dev: &Path, input: &str) -> Result<Installed> {
     let r = crate::devapp::prepare(&src, &work).and_then(|p| {
         anyhow::ensure!(p.app.join("Info.plist").is_file(), "{input}: not an app (no Info.plist)");
         let answer = install_app(dev, &p.app)?;
-        Ok(Installed { bundle_id: bundle_id(&p.app).unwrap_or_default(), answer, build: build_of(&p.app), converted: p.converted.then_some(p) })
+        let notes = install_notes(dev, &p.app);
+        Ok(Installed { bundle_id: bundle_id(&p.app).unwrap_or_default(), answer, build: build_of(&p.app), notes, converted: p.converted.then_some(p) })
     });
     let _ = std::fs::remove_dir_all(&work);
     r
@@ -281,4 +321,50 @@ pub fn list(inst: &Instance) -> Result<String> {
 pub fn terminate(inst: &Instance, bundle_id: &str) -> Result<String> {
     crate::simctl::terminate(&crate::simctl::Dev::of(inst), bundle_id).map_err(|e| anyhow::anyhow!("terminate {bundle_id}: {e}"))?;
     Ok(String::new())
+}
+
+#[cfg(test)]
+mod widget_tests {
+    use super::*;
+
+    /// An app with a WidgetKit extension and another extension; NAME.app under a fresh temp dir
+    fn app_with_extensions(tag: &str) -> PathBuf {
+        let app = std::env::temp_dir().join(format!("x86sim-widgets-{tag}-{}/Lab.app", std::process::id()));
+        for (name, point) in [("Widgets", "com.apple.widgetkit-extension"), ("Notify", "com.apple.usernotifications.service")] {
+            let x = app.join(format!("PlugIns/{name}.appex"));
+            std::fs::create_dir_all(&x).unwrap();
+            let mut ext = plist::Dictionary::new();
+            ext.insert("NSExtensionPointIdentifier".into(), point.into());
+            let mut d = plist::Dictionary::new();
+            d.insert("NSExtension".into(), plist::Value::Dictionary(ext));
+            plist::Value::Dictionary(d).to_file_xml(x.join("Info.plist")).unwrap();
+        }
+        app
+    }
+
+    #[test]
+    fn widget_extensions_by_extension_point() {
+        let app = app_with_extensions("ext");
+        assert_eq!(widget_extensions(&app), ["Widgets.appex"]);
+        assert!(widget_extensions(&app.join("PlugIns/Widgets.appex")).is_empty());
+        std::fs::remove_dir_all(app.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn install_notes_only_while_widgets_are_off() {
+        let app = app_with_extensions("notes");
+        let dev = app.parent().unwrap().join("device");
+        std::fs::create_dir_all(&dev).unwrap();
+        // the default (off): one note naming the extension and the command
+        let n = install_notes(&dev, &app);
+        assert_eq!(n.len(), 1);
+        assert!(n[0].starts_with("Lab.app has a WidgetKit extension (Widgets.appex)") && n[0].contains("features set widgets on"), "{}", n[0]);
+        crate::features::set(&dev, "widgets", true).unwrap();
+        assert!(install_notes(&dev, &app).is_empty());
+        // an app without one: nothing either way
+        crate::features::set(&dev, "widgets", false).unwrap();
+        std::fs::remove_dir_all(app.join("PlugIns/Widgets.appex")).unwrap();
+        assert!(install_notes(&dev, &app).is_empty());
+        std::fs::remove_dir_all(app.parent().unwrap()).unwrap();
+    }
 }
