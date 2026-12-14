@@ -969,10 +969,6 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     if iosurfaced.is_none() {
         sim.put("IOSURFACE_REMOTE_EMULATED", "1".into());
     }
-    // metalhostd runs in the simulator: simshim skips sim2host framing for com.apple.metal.simulator*
-    if !metal.is_empty() {
-        sim.put("X86SIM_METAL_IN_SIM", "1".into());
-    }
     for k in ["X86SIM_SIMSHIM_XPC_LOG", "X86SIM_SHIMLOG"] {
         if env.val(k).is_some() {
             sim.put(k, "1".into());
