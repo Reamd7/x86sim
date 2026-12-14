@@ -1054,6 +1054,7 @@ __attribute__((constructor)) static void shim_mtlerr_setup(void)
 // in host/simshim/arm64/compat). Both through SHIM_REAL (#231).
 extern void* dlopen_from(const char* path, int mode, void* addressInCaller) __attribute__((weak_import));
 static void shim_motion_load(void);
+static void shim_camera_load(void);
 static void* shim_metal_dlopen(const char* path, int mode)
 {
 	void* caller = __builtin_return_address(0);
@@ -1062,8 +1063,10 @@ static void* shim_metal_dlopen(const char* path, int mode)
 		shim_mtllib_added(NULL, 0);
 	if (h && shim_mtlerr_on && !__atomic_load_n(&shim_mtlerr_done, __ATOMIC_ACQUIRE))
 		shim_mtlerr_added(NULL, 0);
-	if (h)
+	if (h) {
 		shim_motion_load();
+		shim_camera_load();
+	}
 	return h;
 }
 DYLD_INTERPOSE(shim_metal_dlopen, dlopen)
@@ -1711,6 +1714,43 @@ static void shim_motion_load(void)
 __attribute__((constructor)) static void shim_motion_init(void)
 {
 	shim_motion_load();
+}
+
+// x86Sim: the virtual camera (`x86sim camera`, host/simcam, docs/protocols/CAMERA.md). Apple's simulator CMCapture lists
+// no capture device and its capture session never runs (simcam.m says why); libsimcam stands in for both. As
+// libsimmotion, it goes only into third-party apps and their extensions, and only into one that has CMCapture (loaded
+// by AVFoundation's capture classes): at launch here, or right after the dlopen that brought it (shim_metal_dlopen).
+// X86SIM_CAMERA_DYLIB is set by mksimdevice with the device feature "camera".
+static int shim_camera_wanted = -1, shim_camera_loaded;
+
+static void shim_camera_load(void)
+{
+	if (shim_camera_wanted < 0) {
+		const char* lib = getenv("X86SIM_CAMERA_DYLIB");
+		char exe[1024];
+		uint32_t exelen = sizeof exe;
+		shim_camera_wanted = lib && *lib && _NSGetExecutablePath(exe, &exelen) == 0 && strstr(exe, "/Containers/Bundle/Application/");
+	}
+	if (!shim_camera_wanted || __atomic_load_n(&shim_camera_loaded, __ATOMIC_ACQUIRE))
+		return;
+	int found = 0;
+	for (uint32_t i = 0; i < _dyld_image_count() && !found; i++) {
+		const char* n = _dyld_get_image_name(i);
+		size_t l = n ? strlen(n) : 0;
+		found = l >= 10 && !strcmp(n + l - 10, "/CMCapture");
+	}
+	if (!found || __atomic_exchange_n(&shim_camera_loaded, 1, __ATOMIC_ACQ_REL))
+		return;
+	if (!dlopen(getenv("X86SIM_CAMERA_DYLIB"), RTLD_NOW | RTLD_LOCAL)) {
+		char b[512];
+		int k = snprintf(b, sizeof b, "simshim: simcam: %s\n", dlerror() ?: "dlopen failed");
+		write(2, b, k);
+	}
+}
+
+__attribute__((constructor)) static void shim_camera_init(void)
+{
+	shim_camera_load();
 }
 
 // x86Sim (Web Inspector): webinspectord's debugger socket. The job (com.apple.webinspectord) declares a launchd socket
