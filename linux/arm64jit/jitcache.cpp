@@ -19,6 +19,7 @@
 // absolute host Imm64s (objc counters, RSB patch sites, …). Relative jumps to terminal handlers
 // stay valid when prelude_size matches. FastDispatch is cleared and refills on use.
 #include "a64.h"
+#include "live_profile.h"
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <algorithm>
@@ -419,46 +420,29 @@ std::atomic<u64> g_live_saved{0};
 // format 1 have zeros there and only live translations: read with flags 1, age 0). Several processes of one program
 // (WebContent) share the file: the last writer's view wins.
 constexpr u32 kLiveKeep = 8;
-struct LiveEnt {
-    u32 flags, age;
-};
 static std::mutex g_live_mu;
-static std::unordered_map<u64, LiveEnt> *g_live_set;  // this session's view (file entries aged once + what it used)
+static live::Profile *g_live_set;  // session history, aged only at its first read
 static void save_live(Dynarmic::A64::Jit::SharedCode &sc, const char *why) {
     if (!live_on()) return;
     const u64 n = Dynarmic::A64::Jit::GetSharedStats(sc).blocks;
     if (n < g_live_saved.load() + 500) return;
     std::lock_guard lk(g_live_mu);
-    g_live_saved = n;
+    if (n < g_live_saved.load() + 500) return;  // another saver finished while we waited
     std::string path = g_path.substr(0, g_path.size() - 4) + ".live";
     if (!g_live_set) {
-        g_live_set = new std::unordered_map<u64, LiveEnt>;
+        g_live_set = new live::Profile;
         if (FILE *f = fopen(path.c_str(), "rb")) {
             uint8_t h[160];
             u64 m = 0;
             if (fread(h, 1, 160, f) == 160 && !memcmp(h, "A64JC06", 8) && (memcpy(&m, h + 40, 8), m < (1u << 26))) {
-                const bool v2 = h[48] == 2;
-                g_live_set->reserve(m);
-                uint8_t e[24];
-                for (u64 i = 0; i < m && fread(e, 1, 24, f) == 24; i++) {
-                    u64 x;
-                    LiveEnt le{1, 0};
-                    memcpy(&x, e, 8);
-                    if (v2) memcpy(&le, e + 8, 8);
-                    le.age++;  // one more session; reset below for what this one uses
-                    if (le.age <= kLiveKeep) (*g_live_set)[x] = le;
-                }
+                *g_live_set = live::read(f, m, h[48] == 2, kLiveKeep);
             }
             fclose(f);
         }
     }
-    for (u64 d : Dynarmic::A64::Jit::GetDynamicDescriptors(sc, kCacheLo, kCacheHi)) (*g_live_set)[d] = {1, 0};
-    for (u64 d : Dynarmic::A64::Jit::GetUsedImageDescriptors(sc, kCacheLo, kCacheHi)) {
-        auto [it, fresh] = g_live_set->try_emplace(d, LiveEnt{0, 0});
-        if (!fresh) it->second.age = 0;
-    }
-    std::vector<std::pair<u64, LiveEnt>> d(g_live_set->begin(), g_live_set->end());
-    std::sort(d.begin(), d.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    auto translated = Dynarmic::A64::Jit::GetDynamicDescriptors(sc, kCacheLo, kCacheHi);
+    auto used = Dynarmic::A64::Jit::GetUsedImageDescriptors(sc, kCacheLo, kCacheHi);
+    live::merge(*g_live_set, std::move(translated), std::move(used));
     const std::string tmp = path + ".tmp." + std::to_string(getpid());
     FILE *f = fopen(tmp.c_str(), "wb");
     if (!f) return;
@@ -466,24 +450,17 @@ static void save_live(Dynarmic::A64::Jit::SharedCode &sc, const char *why) {
     memcpy(h, "A64JC06", 8);
     memcpy(h + 8, g_uuid, 16);
     memcpy(h + 24, &g_build, 8);
-    const u64 cnt = d.size();
+    const u64 cnt = g_live_set->size();
     memcpy(h + 40, &cnt, 8);
     h[48] = 2;
-    fwrite(h, 1, 160, f);
-    uint8_t e[24]{};
     size_t live_n = 0, cur = 0;
-    for (const auto &[x, le] : d) {
-        memcpy(e, &x, 8);
-        memcpy(e + 8, &le, 8);
-        fwrite(e, 1, 24, f);
-        live_n += le.flags & 1;
-        cur += le.age == 0;
-    }
-    const bool ok = fclose(f) == 0;
-    if (ok && rename(tmp.c_str(), path.c_str()) == 0)
-        logf("jitcache: %s live save: %zu descriptors (%zu used this session, %zu ever translated live) to %s", why, d.size(), cur, live_n, path.c_str());
-    else
+    const bool ok = fwrite(h, 1, sizeof h, f) == sizeof h && live::write(f, *g_live_set, live_n, cur);
+    if (fclose(f) == 0 && ok && rename(tmp.c_str(), path.c_str()) == 0) {
+        g_live_saved = n;
+        logf("jitcache: %s live save: %zu descriptors (%zu used this session, %zu ever translated live) to %s", why, g_live_set->size(), cur, live_n, path.c_str());
+    } else {
         unlink(tmp.c_str());
+    }
 }
 
 static bool autosave_on() {
