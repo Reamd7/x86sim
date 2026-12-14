@@ -187,7 +187,8 @@ Paths are relative to `tools/launcher/core/src` (written "core/") unless they st
 - **A fix in Darling, dynarmic or metal2vulkan behaviour:** make it in `external/<repo>` on its `x86sim` branch, not
   as a wrapper here. If you need a temporary workaround here, add a WORKAROUNDS.md row.
 - **A guest binary:** build it with `build/mac-build-arm64-shims.sh <name>` on Linux and commit that output.
-- **Running a command:** check `cancel::output` and `devlife::run_within` before writing another `run(cmd)`.
+- **Running a command:** check `cancel::output` and `devlife::run_within` (and its `output_within_input`, `wait_within`) before
+  writing another `run(cmd)` or a `try_wait` loop with a deadline.
 - **A temp or work dir:** check `aot::scratch()`. For sockets, check `rundir::run_dir()`.
 
 ## 8. Reviewing pull requests
