@@ -249,7 +249,7 @@ impl Ctx<'_, '_> {
     }
 
     fn read_plist(&self, name: &str) -> plist::Dictionary {
-        crate::simctl::plist_dict(&self.data().join("Library/Preferences").join(name)).unwrap_or_default()
+        crate::mksimdevice::read_dict(&self.data().join("Library/Preferences").join(name)).unwrap_or_default()
     }
 
     /// Sets (Some) or removes (None) keys of a preferences plist in the device's data (cfprefsd reads it at the next
@@ -845,7 +845,7 @@ pub fn app_bundle(dev: &Path, bid: &str) -> Option<(PathBuf, String)> {
     let installed = ls(dev.join("data/Containers/Bundle/Application")).flat_map(ls);
     let apps = installed.chain(ls(rr.join("Applications"))).chain(ls(rr.join("System/Library/CoreServices")));
     apps.filter(|p| p.extension().is_some_and(|x| x == "app") && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).find_map(|app| {
-        let info = crate::simctl::plist_dict(&app.join("Info.plist"))?;
+        let info = crate::mksimdevice::read_dict(&app.join("Info.plist"))?;
         (info.get("CFBundleIdentifier")?.as_string()? == bid).then(|| {
             let exe = info.get("CFBundleExecutable").and_then(|v| v.as_string()).filter(|s| !s.is_empty()).map(String::from);
             let exe = exe.unwrap_or_else(|| app.file_stem().unwrap_or_default().to_string_lossy().into_owned());

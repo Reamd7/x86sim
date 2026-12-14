@@ -1069,22 +1069,17 @@ pub fn file_url(path: &str) -> String {
     format!("file://{enc}/")
 }
 
-/// A property list file's top dictionary (XML or binary)
-pub fn plist_dict(p: &Path) -> Option<plist::Dictionary> {
-    plist::Value::from_file(p).ok()?.into_dictionary()
-}
-
 /// The app's English InfoPlist strings (InfoPlist~<device>.strings first, as the bundle loader picks them)
 pub fn bundle_strings(app: &Path, suffix: &str) -> plist::Dictionary {
     let names = [format!("InfoPlist~{suffix}.strings"), "InfoPlist.strings".to_string()];
-    ["en.lproj", "English.lproj", "Base.lproj"].iter().flat_map(|lp| names.iter().map(move |n| app.join(lp).join(n))).find_map(|p| plist_dict(&p)).unwrap_or_default()
+    ["en.lproj", "English.lproj", "Base.lproj"].iter().flat_map(|lp| names.iter().map(move |n| app.join(lp).join(n))).find_map(|p| crate::mksimdevice::read_dict(&p)).unwrap_or_default()
 }
 
 /// simctl appinfo's dictionary for an app, from host/openurl's LSApplicationProxy answer and the bundle's files
 /// (CFBundleName, SBAppTags, App Clip). Paths are this computer's, as get_app_container prints them.
 pub fn appinfo_dict(dev: &Dev, info: &Value) -> Value {
     let path = linux_path(info["Path"].as_str().unwrap_or(""));
-    let plist = plist_dict(&Path::new(&path).join("Info.plist")).unwrap_or_default();
+    let plist = crate::mksimdevice::read_dict(&Path::new(&path).join("Info.plist")).unwrap_or_default();
     let suffix = dev.sim_env("SIMULATOR_LEGACY_ASSET_SUFFIX").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "iphone".into());
     let loc = bundle_strings(Path::new(&path), &suffix);
     let s = |d: &plist::Dictionary, k: &str| d.get(k).and_then(|v| v.as_string()).filter(|v| !v.is_empty()).map(String::from);
@@ -1149,7 +1144,7 @@ pub fn install_app_data(dev: &Dev, pkg: &str) -> Result<()> {
         );
         return Err(bad(&why, "Provide a path to a valid app data package.", "Failed to install the requested app data package"));
     }
-    let bid = plist_dict(&infop).and_then(|p| p.get("CFBundleIdentifier")?.as_string().map(String::from)).unwrap_or_default();
+    let bid = crate::mksimdevice::read_dict(&infop).and_then(|p| p.get("CFBundleIdentifier")?.as_string().map(String::from)).unwrap_or_default();
     let r = if bid.is_empty() { json!({}) } else { request(dev, "container", json!({"bundle": bid}), 60)? };
     if !ok(&r) {
         let why = "The app data package corresponds to an app that isn't currently installed.";

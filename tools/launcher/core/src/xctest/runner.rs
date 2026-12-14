@@ -600,7 +600,7 @@ impl<'c> Runner<'c> {
         }
         let mut sc = Scheme::default();
         for x in &paths {
-            let info = super::targets::read_plist(&x.join("Info.plist")).unwrap_or_default();
+            let info = crate::mksimdevice::load_dict(&x.join("Info.plist")).unwrap_or_default();
             let exe = info.get("CFBundleExecutable").and_then(|v| v.as_string()).map(String::from).unwrap_or_else(|| x.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
             if !sc.image_names.contains(&exe) {
                 sc.image_names.push(exe);

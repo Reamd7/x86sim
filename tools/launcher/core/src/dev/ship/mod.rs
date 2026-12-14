@@ -91,11 +91,7 @@ enum Cmd {
 
 // --- helpers ---------------------------------------------------------------------------------------------------------
 
-pub(crate) fn dict(p: &Path) -> Result<plist::Dictionary> {
-    plist::Value::from_file(p).with_context(|| format!("reading {}", p.display()))?.into_dictionary().with_context(|| format!("{} is not a dictionary", p.display()))
-}
-
-pub(crate) use xtool::{write_binary, xml};
+pub(crate) use xtool::{dict, write_binary, xml};
 
 /// The entries of D named PREFIX*SUFFIX, sorted
 pub(crate) fn glob_dir(d: &Path, prefix: &str, suffix: &str) -> Vec<PathBuf> {

@@ -201,7 +201,7 @@ const PLUTIL_USAGE: &str = "plutil (x86Sim): -lint, -p, -convert xml1|binary1|js
 -replace / -insert keypath -type value (or -bool -integer -float -string -date -data -xml -json), -remove keypath, -create xml1|binary1. \
 Key paths use dots; array members are numbers.";
 
-use super::build::xtool::sorted;
+use crate::mksimdevice::sorted;
 use crate::dev::tools::strings;
 use plist::Value as P;
 
@@ -289,10 +289,7 @@ fn dump(v: &P, fmt: &str) -> Result<Vec<u8>> {
         "json" => serde_json::to_writer(&mut out, &Json(v))?,
         // (keys sorted at every level: plistlib writes them so)
         "binary1" => plist::to_writer_binary(&mut out, &sorted(v.clone()))?,
-        "xml1" => {
-            plist::to_writer_xml(&mut out, &sorted(v.clone()))?;
-            out.push(b'\n');
-        }
+        "xml1" => out = crate::mksimdevice::xml(v.clone())?,
         "raw" => match v {
             P::Boolean(b) => out.extend(if *b { "true" } else { "false" }.bytes()),
             P::Data(d) => out.extend(base64::engine::general_purpose::STANDARD.encode(d).bytes()),
