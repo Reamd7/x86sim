@@ -317,7 +317,7 @@ pub fn build_and_register(src: &Source, say: Say) -> Result<PathBuf> {
             }
             let ssu = app.join("Contents/Frameworks/SiriSSUKitModel.framework/Versions/A/Resources");
             if ssu.is_dir() {
-                super::pods::sh(Command::new("cp").arg("-R").arg(&ssu).arg(side("SiriSSUKitModel")))?;
+                crate::dev::sh(Command::new("cp").arg("-R").arg(&ssu).arg(side("SiriSSUKitModel")))?;
             }
         }
         Source::Xip(x) => {
@@ -577,7 +577,7 @@ pub fn install_oam(say: Say) -> Result<()> {
     for patch in &patches {
         let applied = Command::new("git").arg("-C").arg(&src).args(["apply", "--reverse", "--check"]).arg(patch).stderr(Stdio::null()).status()?.success();
         if !applied {
-            super::pods::sh(Command::new("git").arg("-C").arg(&src).arg("apply").arg(patch))?;
+            crate::dev::sh(Command::new("git").arg("-C").arg(&src).arg("apply").arg(patch))?;
         }
     }
     say(&format!("Building OpenAppleMacrosServer {} (first run: about 5 minutes)", p.commit));
@@ -626,7 +626,7 @@ pub fn add_platform_support(xip: &Path) -> Result<usize> {
             if src.is_dir() && platform.is_dir() {
                 let _ = std::fs::remove_dir_all(&dest);
                 std::fs::create_dir_all(dest.parent().unwrap_or(&platform))?;
-                super::pods::sh(Command::new("cp").arg("-a").arg(&src).arg(&dest))?;
+                crate::dev::sh(Command::new("cp").arg("-a").arg(&src).arg(&dest))?;
             }
         }
     }

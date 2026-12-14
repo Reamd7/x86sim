@@ -121,11 +121,11 @@ pub(crate) fn files(d: &Path) -> Vec<PathBuf> {
 
 /// `cp -a`: modes, links and times kept
 pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<()> {
-    super::setup::pods::sh(Command::new("cp").arg("-a").arg(from).arg(to))
+    crate::dev::sh(Command::new("cp").arg("-a").arg(from).arg(to))
 }
 
 pub(crate) fn make_writable(d: &Path) -> Result<()> {
-    super::setup::pods::sh(Command::new("chmod").arg("-R").arg("u+w").arg(d))
+    crate::dev::sh(Command::new("chmod").arg("-R").arg("u+w").arg(d))
 }
 
 /// Removes a tree, read-only parts too (SwiftPM's outputs are)

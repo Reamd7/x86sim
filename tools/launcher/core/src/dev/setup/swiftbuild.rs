@@ -3,7 +3,8 @@
 //! it; and what Swift Build looks for in the Darwin SDK bundle besides what xtool puts there.
 use super::super::status::Piece;
 use super::super::{data_dir, home, pins, sdk_bundle, stream};
-use super::{download, pods::sh, pods::tempdir, sdk};
+use super::{download, pods::tempdir, sdk};
+use crate::dev::sh;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

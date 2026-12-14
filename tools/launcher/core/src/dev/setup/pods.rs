@@ -3,7 +3,7 @@
 //! `pod` tool runs it with what Podfiles and podspec hooks expect of a Mac answered on Linux (linux.rb and
 //! node-linux.js preloaded, the shims first on PATH); ~/.local/bin/pod links to its wrapper.
 use super::super::status::Piece;
-use super::super::{assets, command, data_dir, home, pins, stream, tools};
+use super::super::{assets, command, data_dir, home, pins, sh, stream, tools};
 use super::download;
 use anyhow::{Context, Result};
 use std::ffi::OsString;
@@ -131,12 +131,6 @@ pub(crate) fn tempdir(parent: &Path, prefix: &str) -> Result<TempDir> {
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d)?;
     Ok(TempDir(d))
-}
-
-pub(crate) fn sh(c: &mut Command) -> Result<()> {
-    let s = c.status().with_context(|| format!("running {:?}", c.get_program()))?;
-    anyhow::ensure!(s.success(), "{:?} failed ({s})", c.get_program());
-    Ok(())
 }
 
 /// `x86sim tool pod ARGS`: CocoaPods in its own Ruby
