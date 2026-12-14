@@ -17,11 +17,16 @@ pub fn darlingserver(prefix: &Path) -> Option<u32> {
     recorded_server(prefix).or_else(|| Proc::all().find(|p| is_server(p, prefix)).map(|p| p.0))
 }
 
-fn is_server(p: &Proc, prefix: &Path) -> bool {
-    p.comm() == "darlingserver" && p.argv().get(1).is_some_and(|a| Path::new(a) == prefix)
+/// A darlingserver of `prefix`: its argv[1] names the same directory (proc::same_path: the text, else both resolved, so
+/// a prefix reached through a symlink -- a worktree's `var` link, a moved home -- matches whichever form the boot gave
+/// darling and whichever form the caller holds)
+pub(crate) fn is_server(p: &Proc, prefix: &Path) -> bool {
+    p.comm() == "darlingserver" && p.argv().get(1).is_some_and(|a| proc::same_path(Path::new(a), prefix))
 }
 
-fn recorded_server(prefix: &Path) -> Option<u32> {
+/// The darlingserver <prefix>/.init.pid names, when that pid is still a darlingserver of `prefix` (no /proc scan):
+/// the boot's container stop and jetsam's container lookup (crate::services::jetsam) both take it from here
+pub(crate) fn recorded_server(prefix: &Path) -> Option<u32> {
     proc::pidfile(&prefix.join(".init.pid")).filter(|pid| is_server(&Proc(*pid), prefix))
 }
 
@@ -51,11 +56,13 @@ pub fn launchers(darling: &Path, dev: &Path, st: &Path, prefix: &Path) -> Vec<u3
 /// This prefix's darlingserver and the pid-1 launchd of its namespace (Darling processes run under mldr; this
 /// prefix's when its mount table has the prefix overlay mounted at exactly the prefix)
 fn leftovers(prefix: &Path) -> Vec<u32> {
-    let pre = prefix.to_string_lossy();
+    // the kernel's mount table names the resolved path: a prefix reached through a symlink matches by that one
+    let (pre, real) = (prefix.to_string_lossy(), proc::realpath(prefix));
+    let real = real.to_string_lossy();
     Proc::all()
         .filter(|p| match p.comm().as_str() {
-            "darlingserver" => p.argv().get(1).is_some_and(|a| *a == pre),
-            "mldr" => p.status("NSpid").is_some_and(|v| v.split_whitespace().last() == Some("1")) && p.mountinfo().lines().any(|l| l.split(' ').nth(4) == Some(&pre)),
+            "darlingserver" => is_server(p, prefix),
+            "mldr" => p.status("NSpid").is_some_and(|v| v.split_whitespace().last() == Some("1")) && p.mountinfo().lines().any(|l| l.split(' ').nth(4).is_some_and(|m| m == pre || m == real)),
             _ => false,
         })
         .map(|p| p.0)

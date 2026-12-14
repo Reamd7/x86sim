@@ -1636,11 +1636,7 @@ pub fn rename(inst: &Instance, name: &str) -> Result<()> {
 }
 
 fn darlingserver_uses(prefix: &Path) -> bool {
-    let want = prefix.to_string_lossy();
-    std::fs::read_dir("/proc").into_iter().flatten().flatten().any(|e| {
-        let p = e.path();
-        read(&format!("{}/comm", p.display())).trim() == "darlingserver" && read(&format!("{}/cmdline", p.display())).split('\0').nth(1) == Some(want.as_ref())
-    })
+    crate::boot::container::darlingserver(prefix).is_some()
 }
 
 /// What `delete` removes (for the confirmation and the MCP/CLI): the device dir and, when they are this phone's own,
