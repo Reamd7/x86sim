@@ -16,6 +16,7 @@
 // libraries, then runs _dyld_sim_prepare() and main under the JIT on this (the main) thread. dyld_sim maps the
 // runtime's prebuilt shared cache itself (fixed at 0x1C0000000) through the SyscallHelpers table we hand it.
 #include "a64.h"
+#include "fastdispatch_trim.h"
 namespace Dynarmic::Backend { bool IsJitCodeAddress(unsigned long host_pc); }
 #include "macho.h"
 #include <cerrno>
@@ -1613,13 +1614,9 @@ static void cow_diff_once() {
 // as one 16-byte access in shared mode, so a reader sees the entry or a miss). Under the shared emitter lock, which
 // GetBlock's fill holds. The next wakeup refills what it runs. X86SIM_A64_FDTRIM=0: off.
 static void fastdispatch_trim_locked(void *) {
-    if (FILE *f = fopen("/proc/self/maps", "r")) {
-        char l[512];
-        while (fgets(l, sizeof l, f)) {
-            unsigned long a, b;
-            if (!strstr(l, "[anon:a64:fastdispatch]") || sscanf(l, "%lx-%lx", &a, &b) != 2) continue;
-            madvise((void *)a, b - a, MADV_DONTNEED);
-        }
+    static FastDispatchTrim table;
+    if (FILE *f = fopen("/proc/self/maps", "re")) {
+        table.trim(f);
         fclose(f);
     }
 }
