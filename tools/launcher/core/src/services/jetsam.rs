@@ -15,7 +15,7 @@
 //! Inputs, from Darling's libsystem_kernel: private/var/run/x86sim-suspended/<pid> and x86sim-jetsam/<pid> ("<band>
 //! <dirty flags: 1 tracked, 2 idle exit, 4 dirty> <user data> <darwin bg> <role>"). The policy runs over a [`World`]:
 //! the phone ([`Live`]) or a recorded scenario (`--simulate`, tests/cli/jetsam-guards.py).
-use super::{now, realpath};
+use super::now;
 use indexmap::IndexMap;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -294,12 +294,9 @@ fn cgroup_covers(listed: &[u32], seen: &[String]) -> bool {
 /// Darling's .init.pid names the server, not the container's pid 1. Verify
 /// the server, its prefix and its direct child in a nested pid namespace.
 /// While the scope is still being joined, use the regular discovery scan.
-fn scoped_init(prefix: &str) -> Option<(String, String)> {
-    use crate::boot::proc::{pidfile, Proc as HostProc};
-    let server = HostProc(pidfile(&Path::new(prefix).join(".init.pid"))?);
-    if server.comm() != "darlingserver" || realpath(server.argv().get(1)?) != prefix {
-        return None;
-    }
+fn scoped_init(prefix: &Path) -> Option<(String, String)> {
+    use crate::boot::proc::Proc as HostProc;
+    let server = HostProc(crate::boot::container::recorded_server(prefix)?);
     let cg = crate::oom::phone_scope(&server.cgroup()?)?;
     for pid in crate::oom::cgroup_pids(&cg)? {
         let child = HostProc(pid);
@@ -364,8 +361,8 @@ impl Live {
     }
 
     fn container_ns_scan(&mut self) -> Option<String> {
-        let prefix = realpath(&self.cfg.prefix);
-        if let Some((server, ns)) = scoped_init(&prefix) {
+        let prefix = Path::new(&self.cfg.prefix);
+        if let Some((server, ns)) = scoped_init(prefix) {
             self.server = Some(server);
             return Some(ns);
         }
@@ -375,11 +372,8 @@ impl Live {
             let Ok(st) = std::fs::read_to_string(format!("/proc/{p}/stat")) else { continue };
             let Some(ppid) = stat_fields(&st).and_then(|f| f.get(1).map(|s| s.to_string())) else { continue };
             kids.entry(ppid).or_default().push(p.clone());
-            if st.starts_with(&format!("{p} (darlingserver) ")) {
-                let cmd = std::fs::read(format!("/proc/{p}/cmdline")).unwrap_or_default();
-                if cmd.split(|&b| b == 0).nth(1).is_some_and(|a| realpath(&String::from_utf8_lossy(a)) == prefix) {
-                    servers.push(p);
-                }
+            if st.starts_with(&format!("{p} (darlingserver) ")) && p.parse().is_ok_and(|pid| crate::boot::container::is_server(&crate::boot::proc::Proc(pid), prefix)) {
+                servers.push(p);
             }
         }
         // per namespace: how many of a server's children are in it, and the server

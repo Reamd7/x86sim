@@ -127,13 +127,15 @@ fn spawn(bin: &Path, base: &Path, env: &[(String, String)], append_log: bool, in
         }
     }
     let pid = proc::spawn_detached(&mut cmd, true, false).ok()?;
+    // pid and start time (kept across systemd-run's exec of mtlvk): a reused pid is not it
+    let id = proc::ProcId::of(pid);
     let _ = std::fs::write(with(base, "pid"), format!("{pid}\n"));
     for _ in 0..50 {
         if with(base, "sock").exists() {
             break;
         }
         // systemd-run that could not make the scope exits without running mtlvk
-        if in_scope && !Path::new(&format!("/proc/{pid}")).exists() {
+        if in_scope && !id.is_some_and(proc::ProcId::alive) {
             tracing::warn!("mtlvk: no scope of its own ({} did not start it): running it here", unit(base));
             return None;
         }

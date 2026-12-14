@@ -117,7 +117,7 @@ pub fn save(phone: &str, name: &str, replace: bool) -> Result<String> {
         let _l = Lifecycle::take(&src, "save")?;
         copy(&src, &dst.join("device"))?;
     }
-    let from = crate::instance::name_file(&src).unwrap_or_else(|| src.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    let from = crate::instance::device_name(&src);
     let home = src.join(".home-reached").exists();
     let created = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let m = Meta { name: name.into(), from: from.clone(), from_path: src.display().to_string(), model: read(&src.join("model")), runtime: read(&src.join("runtime")), home_reached: home, created };

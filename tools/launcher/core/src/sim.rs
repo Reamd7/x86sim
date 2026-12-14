@@ -5,19 +5,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// The runtimes that boot (their dyld cache is on disk), labelled "iOS 27.2 (24B8117)", in crate::host::runtimes's
+/// order
 pub fn runtimes() -> Vec<(String, PathBuf)> {
-    let dir = repo_root().join("runtimes");
-    let mut v: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let rr = e.path().join("RuntimeRoot");
-            crate::dyldcache::Cache::cache_dir(&rr).join(crate::dyldcache::CACHE_NAME).exists().then(|| (runtime_label(&e.file_name().to_string_lossy()), rr))
-        })
-        .collect();
-    v.sort();
-    v
+    crate::host::runtimes().into_iter().filter(|r| r.present).map(|r| (runtime_label(&r.dir), r.root)).collect()
 }
 
 pub(crate) fn device_dirs(var: &Path) -> impl Iterator<Item = PathBuf> {
@@ -255,10 +246,9 @@ fn load_models() -> Vec<(String, String)> {
     keyed.into_iter().map(|k| k.1).collect()
 }
 
-/// "iPhone 17 Pro Max · Pro Max" from the device's sim.env (model) and name file (else the folder name)
+/// "iPhone 17 Pro Max · Pro Max" from the device's sim.env (model) and name (crate::instance::device_name)
 fn device_label(dir: &Path) -> String {
-    let folder = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let name = crate::instance::name_file(dir).unwrap_or(folder);
+    let name = crate::instance::device_name(dir);
     let env = std::fs::read_to_string(dir.join("sim.env")).unwrap_or_default();
     let model = env.lines().find_map(|l| l.strip_prefix("SIMULATOR_MODEL_IDENTIFIER=")).unwrap_or("");
     if model.is_empty() {
