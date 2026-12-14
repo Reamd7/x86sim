@@ -8,7 +8,8 @@
 // ("guest stack overflow", every frame in libsimshim). Now every hooked call returns, through hook and interposer once.
 // Usage: shimrebind.sim <guest path of libsimshim.dylib>: runs itself again with it in DYLD_INSERT_LIBRARIES. Prints
 // "shimrebind: ok" and exits 0; exits 1 if a hook was not reached or a call failed (a recursion dies of the overflow).
-// Built on Linux like the other probes (build/mac-build-arm64-tests.sh); run: tests/arm64/run.sh shimrebind.sim
+// Built on Linux like the other probes (build/mac-build-arm64-tests.sh; for tvOS or watchOS, the same line with
+// -sdk appletvsimulator / watchsimulator); run: tests/arm64/run.sh shimrebind.sim
 // <guest path>/host/simshim/arm64/compat/libsimshim.dylib
 #include <arpa/inet.h>
 #include <dlfcn.h>
@@ -88,7 +89,10 @@ int main(int argc, char **argv) {
         if (argc < 2) { printf("usage: shimrebind.sim <guest path of libsimshim.dylib>\n"); return 2; }
         setenv("DYLD_INSERT_LIBRARIES", argv[1], 1);
         setenv("SHIMREBIND_CHILD", argv[1], 1);
-        execv(argv[0], argv);
+        // execv by name: tvOS's and watchOS's headers mark it unavailable (__TVOS_PROHIBITED), but their libSystem
+        // has it, so the same source builds for every simulator platform (#469)
+        int (*exec_v)(const char *, char *const *) = (int (*)(const char *, char *const *)) dlsym(RTLD_DEFAULT, "execv");
+        if (exec_v) exec_v(argv[0], argv);
         printf("shimrebind: exec failed: %d\n", errno);
         return 2;
     }
