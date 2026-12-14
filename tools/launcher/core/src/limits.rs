@@ -236,6 +236,13 @@ impl Claim {
 
 type Claims = BTreeMap<String, Claim>;
 
+/// The devices (real paths) a boot was let through for that is still starting: their valid claims. Read without the
+/// lock (claims.json is replaced whole), for a status only, never for a decision.
+pub(crate) fn starting() -> std::collections::HashSet<String> {
+    let t = now();
+    read_claims(&state_dir()).into_iter().filter(|(_, c)| c.valid(t)).map(|(d, _)| d).collect()
+}
+
 fn read_claims(d: &Path) -> Claims {
     std::fs::read(d.join("claims.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
