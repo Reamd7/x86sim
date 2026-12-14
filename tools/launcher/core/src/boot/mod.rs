@@ -1025,8 +1025,7 @@ impl Boot {
                 let f = jc.join("aot/resident.txt");
                 let sock = format!("__mldr_sockpath={}/.darlingserver.sock", prefix.display());
                 let mut names: std::collections::BTreeSet<String> = std::fs::read_to_string(&f).unwrap_or_default().lines().map(str::to_string).collect();
-                let mut buf = Vec::new();
-                names.extend(Proc::all().filter(|p| p.has_env(std::slice::from_ref(&sock), &mut buf)).filter_map(|p| p.argv().first()?.rsplit('/').next().map(str::to_string)));
+                names.extend(Proc::all().filter(|p| p.has_env(std::slice::from_ref(&sock))).filter_map(|p| p.argv().first()?.rsplit('/').next().map(str::to_string)));
                 let tmp = f.with_extension(format!("txt.{}", std::process::id()));
                 if std::fs::write(&tmp, names.into_iter().filter(|n| !n.is_empty()).map(|n| n + "\n").collect::<String>()).is_ok() {
                     let _ = std::fs::rename(&tmp, &f);

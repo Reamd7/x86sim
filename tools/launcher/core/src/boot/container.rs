@@ -188,9 +188,8 @@ pub fn join_scope(prefix: &Path, udid: &str) {
     let joined: std::collections::HashSet<u32> = crate::oom::cgroup_pids(&scope).unwrap_or_default().into_iter().collect();
     let owner = std::env::var("A64_SCOPE_OWNER").ok();
     let server = recorded_server(prefix);
-    let mut buf = Vec::new();
     for p in Proc::all().filter(|p| !joined.contains(&p.0)) {
-        let mine = server.map_or_else(|| is_server(&p, prefix), |pid| pid == p.0) || p.has_env(want, &mut buf);
+        let mine = server.map_or_else(|| is_server(&p, prefix), |pid| pid == p.0) || p.has_env(want);
         if !mine {
             continue;
         }
