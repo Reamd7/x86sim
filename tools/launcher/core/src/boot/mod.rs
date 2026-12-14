@@ -158,7 +158,8 @@ impl Cfg {
     fn set_slim_park(&mut self, f: &jobs::Features) {
         let key = "X86SIM_A64_SLIM_PARK";
         let mut list = self.var(key);
-        if list.is_empty() && self.or("A64_SLIM", "1") == "1" && self.or("A64_JOBS", "std") != "full" {
+        // A list given to the boot wins, an empty one too (park nothing), as arm64host now reads it
+        if !self.is_set(key) && self.or("A64_SLIM", "1") == "1" && self.or("A64_JOBS", "std") != "full" {
             let base = if self.is_set("A64_PARK") { self.var("A64_PARK") } else { "WidgetRenderer".into() };
             let extra = self.var("A64_PARK_EXTRA");
             list = base.split(',').chain(extra.split(',')).chain(f.park.iter().map(String::as_str))
@@ -1432,6 +1433,10 @@ mod tests {
         explicit.set(key, "Manual");
         explicit.set_slim_park(&f);
         assert_eq!(explicit.env[key], "Manual");
+        let mut none = cfg();
+        none.set(key, "");
+        none.set_slim_park(&f);
+        assert_eq!(none.env[key], "");
     }
 
     #[test]
