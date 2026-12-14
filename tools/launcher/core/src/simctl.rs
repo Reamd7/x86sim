@@ -239,14 +239,10 @@ impl AppWatch {
 
 /// "/<ext>.appex/<executable>" of each com.apple.watchkit extension in APP's PlugIns
 fn watchkit_extension_exes(app: &Path) -> Vec<String> {
-    let rd = std::fs::read_dir(app.join("PlugIns")).into_iter().flatten().flatten();
-    rd.filter_map(|e| {
-        let d = plist::Value::from_file(e.path().join("Info.plist")).ok()?.into_dictionary()?;
-        let point = d.get("NSExtension")?.as_dictionary()?.get("NSExtensionPointIdentifier")?.as_string()?;
-        let exe = d.get("CFBundleExecutable")?.as_string()?;
-        (point == "com.apple.watchkit").then(|| format!("/{}/{exe}", e.file_name().to_string_lossy()))
-    })
-    .collect()
+    crate::apps::extensions_at(app, "com.apple.watchkit")
+        .into_iter()
+        .filter_map(|(name, d)| Some(format!("/{name}/{}", d.get("CFBundleExecutable")?.as_string()?)))
+        .collect()
 }
 
 /// Darwin pid of the running app, from /proc, or None. The app's process passes through other command lines, all one

@@ -53,11 +53,15 @@ const RESIDENT: &str = "UserFontManager,fontservicesd,nsurlsessiond,axassetsd,as
 /// reclaimed even while dirty (an XPC transaction nobody ends; RAM 4, RAM 10)
 const DIRTY_OK: &str = "siriactionsd,corespeechd";
 /// system apps and UI angels: never reclaimed, never "the app in front" (Platforms 1/2, RAM 14: visionOS shell apps,
-/// watch / TV home, the iPad widget renderer)
+/// watch / TV home, the iPad widget renderer). WidgetRenderer_Activities draws every Live Activity (Lock Screen, Dynamic
+/// Island) in scenes SpringBoard hosts; while none shows (its app in front, or a scene not made yet) it looked like a
+/// background app, was killed after 30 s, and SpringBoard never launched it again: every Live Activity after that,
+/// the running ones and new ones, failed its scene ("Scene activation failed") and stayed blank until a reboot.
 #[rustfmt::skip]
 const NEVER: &[&str] = &[
     "SpringBoard.app/", "PosterBoard.app/", "InputUI.app/", "Campo.app/", "Carousel.app/", "ClockFace.app/",
     "PineBoard.app/", "HeadBoard.app/", "TVSystemUIService.app/", "WidgetRenderer_Default.app/", "SurfBoard.app/",
+    "WidgetRenderer_Activities.app/",
     "RealityEnvironment.app/", "RealityLauncher.app/", "RealityChrome.app/", "RealityHUD.app/", "RealityKeyboard.app/",
     "RealityNotifications.app/", "RealityCoverSheet.app/", "RealityControlCenter.app/", "RealityBreakthrough.app/",
     "RealityWidgets.app/",
