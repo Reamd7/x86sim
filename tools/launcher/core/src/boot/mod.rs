@@ -719,6 +719,13 @@ impl Boot {
         // mksimdevice passes the JIT flags to Bootstrap.Child as well as sim.env.
         // Compute this before writing either, and give jetsam the same list.
         self.cfg.set_slim_park(&f);
+        // An arm64host older than this boot takes an empty list for none and reads the shared file a boot before this
+        // one wrote, so a phone that parks nothing (A64_SLIM=0, A64_JOBS=full, an empty X86SIM_A64_SLIM_PARK) would
+        // park that list. As before, such a boot removes the file.
+        let scratch = self.cfg.var("X86SIM_SCRATCH");
+        if self.cfg.var("X86SIM_A64_SLIM_PARK").is_empty() && !scratch.is_empty() {
+            let _ = std::fs::remove_file(Path::new(&scratch).join("a64-slim-park"));
+        }
         // Speed 21: os_log DT mode (formatted text of every log call on the job's stderr log) is off by default: it was
         // ~25% of SpringBoard's CPU per tap. X86SIM_NODT= (empty) brings it back, X86SIM_NODT=all,-<label> for one job.
         let mut env = self.cfg.env.clone();
