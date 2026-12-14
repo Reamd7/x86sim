@@ -3,7 +3,7 @@
 //! Requests go to host/openurl in the device (crate::openurl), which does what CoreSimulatorBridge does on a Mac.
 //! The commands that answer as Apple's simctl does fail as it does: its message and exit status ([`sim_error`]).
 use crate::appstate::linux_path;
-use crate::boot::proc::ProcId;
+use crate::boot::proc::{Proc, ProcId};
 use crate::exit::fail;
 use crate::instance::Instance;
 use anyhow::{Context, Result};
@@ -61,10 +61,6 @@ impl Dev {
     pub fn running(&self) -> bool {
         crate::devlife::running(&self.dir)
     }
-}
-
-fn proc_pids() -> impl Iterator<Item = u32> {
-    std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok())
 }
 
 /// The pid inside Darling's pid namespace of a Linux process (the last NSpid of its status)
@@ -188,7 +184,7 @@ impl Guest {
                 return Some(found);
             }
         }
-        proc_pids().find_map(candidate)
+        Proc::all().find_map(|p| candidate(p.0))
     }
 }
 
@@ -1208,7 +1204,7 @@ fn copy_tree(s: &Path, t: &Path) -> std::io::Result<()> {
 /// Ends the device's cfprefsd processes (TERM, by pid; launchd starts them on demand, clients reconnect)
 fn restart_cfprefsd(dev: &Dev) {
     let mark = format!("{DVIEW}{}/data", crate::devlife::realpath(&dev.dir).display());
-    for p in proc_pids() {
+    for p in Proc::all().map(|p| p.0) {
         let comm = std::fs::read_to_string(format!("/proc/{p}/comm")).unwrap_or_default();
         let cl = std::fs::read(format!("/proc/{p}/cmdline")).unwrap_or_default();
         let env = std::fs::read(format!("/proc/{p}/environ")).unwrap_or_default();
