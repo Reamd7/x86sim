@@ -149,7 +149,7 @@ pub fn cc_pods(name: &str, args: Vec<OsString>) -> Result<i32> {
     let a = strings(args.clone());
     let targeted = a.iter().any(|x| matches!(x.as_str(), "-target" | "--target" | "-arch" | "-isysroot") || x.starts_with("--target=") || x.starts_with("-target="));
     if a.iter().any(|x| x == "-dynamiclib") && !targeted {
-        let sdk = super::darwin_bundle().join("Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk");
+        let sdk = super::sdk_path(&super::darwin_bundle(), "MacOSX");
         let mac: Vec<OsString> = vec![
             "-target".into(),
             format!("{}{}", super::macos::TRIPLE, super::macos::MACOS_MIN).into(),

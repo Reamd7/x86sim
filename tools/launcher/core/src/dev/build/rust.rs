@@ -44,7 +44,7 @@ pub fn ios_sdk(device: bool) -> Result<IosSdk> {
     let bundle = std::env::var_os("DARWIN_SDK_BUNDLE").map(PathBuf::from).unwrap_or_else(sdk_bundle);
     anyhow::ensure!(bundle.is_dir(), "no Darwin SDK ({}): x86sim dev setup sdk", bundle.display());
     let (plat, var, target, suffix) = if device { ("iPhoneOS", "IOS_DEVICE_SDK", "aarch64-apple-ios", "") } else { ("iPhoneSimulator", "IOS_SIM_SDK", "aarch64-apple-ios-sim", "-simulator") };
-    let sdk = std::env::var_os(var).map(PathBuf::from).unwrap_or_else(|| bundle.join(format!("Developer/Platforms/{plat}.platform/Developer/SDKs/{plat}.sdk")));
+    let sdk = std::env::var_os(var).map(PathBuf::from).unwrap_or_else(|| crate::dev::sdk_path(&bundle, plat));
     anyhow::ensure!(sdk.is_dir(), "{} is missing: x86sim dev setup sdk", sdk.display());
     let ld = Some(bundle.join("toolset/bin/ld64.lld")).filter(|p| p.is_file()).or_else(|| which("ld64.lld")).context("no ld64.lld")?;
     Ok(IosSdk { sdk, ld, triple: format!("arm64-apple-ios{}{suffix}", min_os()), target })

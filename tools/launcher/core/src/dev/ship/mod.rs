@@ -192,7 +192,7 @@ fn module_name(exe: &str) -> String {
 /// Step 5: Metadata.appintents for the app and each extension from swift-build's .swiftconstvalues
 fn app_intents(d: &Path, app: &Path, env: &std::collections::HashMap<String, String>) -> Result<()> {
     let ssu = ssu_resources(env);
-    let sdk_root = super::sdk_bundle().join("Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk");
+    let sdk_root = super::sdk_path(&super::sdk_bundle(), "iPhoneOS");
     let inter = d.join(".build/out/Intermediates.noindex");
     let mut all = files(&inter);
     // the order find | sort gave (it orders the enums in the metadata)

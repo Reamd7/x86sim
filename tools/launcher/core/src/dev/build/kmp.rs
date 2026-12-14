@@ -309,7 +309,7 @@ fn arm64_deps(deps: &Path, wanted: &[&str], say: Say) -> Result<()> {
 /// The newest <Platform>N.sdk of a platform in the SDK bundle
 fn platform_sdk(bundle: &Path, plat: &str) -> Option<PathBuf> {
     let key = |p: &PathBuf| p.file_name().unwrap().to_string_lossy()[plat.len()..].trim_end_matches(".sdk").split('.').map(|x| x.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
-    entries(&bundle.join(format!("Developer/Platforms/{plat}.platform/Developer/SDKs")))
+    entries(&crate::dev::sdks_dir(bundle, plat))
         .into_iter()
         .filter(|p| p.file_name().unwrap().to_string_lossy().strip_prefix(plat).is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()) && r.ends_with(".sdk")))
         .max_by_key(key)

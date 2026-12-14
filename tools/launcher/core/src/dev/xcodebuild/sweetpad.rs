@@ -12,13 +12,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 
-/// The Darwin SDK bundle (dev::darwin_bundle(): $SWEETPAD_DARWIN_SDK / $DARWIN_SDK_BUNDLE, else SwiftPM's)
+/// The Darwin SDK bundle (dev::darwin_bundle(): $SWEETPAD_DARWIN_SDK / $DARWIN_SDK_BUNDLE, else SwiftPM's); exit 65
+/// without it, as xcodebuild's build failures
 pub fn sdk_bundle() -> Result<PathBuf> {
-    let b = crate::dev::darwin_bundle();
-    if b.is_dir() {
-        return Ok(b);
-    }
-    die(&format!("no Darwin SDK bundle at {} (x86sim dev setup sdk registers it in SwiftPM's swift-sdks)", b.display()), 65)
+    crate::dev::darwin_bundle_dir().or_else(|why| die(&why, 65))
 }
 
 pub fn sweetpad() -> Result<PathBuf> {

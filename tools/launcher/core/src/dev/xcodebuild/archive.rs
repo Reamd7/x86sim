@@ -24,7 +24,7 @@ pub fn xcode_version() -> (String, String) {
 pub fn sdk_version(sdk: &str) -> String {
     let vs: Vec<String> = sim_platform(sdk)
         .and_then(|plat| {
-            let d = sweetpad::sdk_bundle().ok()?.join(format!("Developer/Platforms/{plat}.platform/Developer/SDKs"));
+            let d = crate::dev::sdks_dir(&sweetpad::sdk_bundle().ok()?, plat);
             Some(
                 std::fs::read_dir(d)
                     .ok()?
@@ -69,7 +69,7 @@ pub fn sdks() -> Vec<Sdk> {
         ("XRSimulator", "Simulator - visionOS", "xrsimulator"),
         ("MacOSX", "macOS", "macosx"),
     ] {
-        let pp = b.join(format!("Developer/Platforms/{plat}.platform"));
+        let pp = crate::dev::platform_dir(&b, plat);
         for s in glob(pp.join(format!("Developer/SDKs/{plat}*.sdk"))) {
             let n = s.file_name().unwrap().to_string_lossy();
             if !n[plat.len()..].starts_with(|c: char| c.is_ascii_digit()) {

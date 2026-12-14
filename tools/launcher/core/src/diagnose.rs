@@ -263,7 +263,7 @@ fn runtime_match_list() -> String {
         ("watchos", "WatchOS", "watchos", "com.apple.platform.watchos"),
         ("xros", "XROS", "xros", "com.apple.platform.xros"),
     ] {
-        let Some(sdks) = bundle.as_ref().map(|b| b.join(format!("Developer/Platforms/{pdir}.platform/Developer/SDKs"))) else { continue };
+        let Some(sdks) = bundle.as_ref().map(|b| crate::dev::sdks_dir(b, pdir)) else { continue };
         let mut found: Vec<PathBuf> = std::fs::read_dir(&sdks)
             .into_iter()
             .flatten()
