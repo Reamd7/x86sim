@@ -4,7 +4,8 @@
 //!   (icons / dock, > 5%) for a black wallpaper; tvOS: the dim grey shelf, under 90% dark;
 //! - app: a light-mode app page (> 60% bright) and, with a reference `stats`, different from it (mean abs diff > 20).
 //!
-//! `wait home` also waits for the device's input (crate::health).
+//! `wait home` also waits for the device's input, and `wait home|app` for its app list to answer once (crate::health,
+//! #442, #443).
 use crate::ring::{self, Frame};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -120,8 +121,9 @@ impl Source {
         check(self.stats(), kind, reference, is_tvos(&self.device))
     }
 
-    /// `wait home|app <secs>`: polls every 2 s until the check passes, the device's input too for `home` (for the rest
-    /// of the time, at least 30 s: it comes up with backboardd, before home). The verdict and the line to print.
+    /// `wait home|app <secs>`: polls every 2 s until the check passes, then the device's input for `home` and one answer
+    /// of its app list (for the rest of the time, at least 30 s: they come up around home). The verdict and the line
+    /// to print.
     pub fn wait(&self, kind: &str, secs: f64, reference: Option<&Value>) -> (bool, String) {
         if self.ring.is_none() && !self.device.join("sim.env").is_file() {
             return (false, format!("no device {} (x86sim device list)", self.device.display()));
@@ -129,11 +131,16 @@ impl Source {
         let end = Instant::now() + Duration::from_secs_f64(secs.max(0.0));
         loop {
             let (ok, info) = self.check(kind, reference);
-            if ok && kind == "home" {
-                let left = end.saturating_duration_since(Instant::now()).max(Duration::from_secs(30));
-                let inp = crate::health::wait_input(&crate::instance::load(&self.device), left);
-                if !inp.ready() && !matches!(inp, crate::health::InputState::None(_)) {
-                    return (false, format!("{info}; input {}", inp.describe()));
+            if ok {
+                let (inst, left) = (crate::instance::load(&self.device), || end.saturating_duration_since(Instant::now()).max(Duration::from_secs(30)));
+                if kind == "home" {
+                    let inp = crate::health::wait_input(&inst, left());
+                    if !inp.ready() && !matches!(inp, crate::health::InputState::None(_)) {
+                        return (false, format!("{info}; input {}", inp.describe()));
+                    }
+                }
+                if !crate::health::apps_answer(&inst, left()) {
+                    return (false, format!("{info}; its app list did not answer"));
                 }
             }
             if ok || Instant::now() > end {

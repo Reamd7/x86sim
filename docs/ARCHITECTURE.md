@@ -205,7 +205,7 @@ every change to what a key holds.
 5. watches the phone: it restarts its mtlvk if it goes, checks the AOT image once the phone is idle, records the
    page-cache ranges for the next boot's prefetch (core `services/prefetch.rs`: the next boot reads the early ones in
    first-touch order, less what is in the page cache already), and restarts a boot that stalls before home (core
-   bootwatch.rs).
+   bootwatch.rs; on a loaded host its clocks run at a tenth, so a boot waiting on disk or CPU is not a stall).
 
 Darling's own macOS launchd jobs that the simulator never needs at load start on demand (usernoted, the macOS
 locationd, launchservicesd, securityd, aslmanager, diskarbitrationd) or not at all (eventmonitor, settingsd);

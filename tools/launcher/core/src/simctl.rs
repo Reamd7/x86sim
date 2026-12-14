@@ -993,24 +993,22 @@ pub fn spawn_exit(st: Option<i32>) -> i32 {
     }
 }
 
-/// simctl spawn: a program file here is copied into the device's tmp and run; otherwise `prog` is the runtime's (a
-/// path in its root, or a name in its PATH, e.g. `spawn log stream`). Its wait status (run_in_device).
+/// simctl spawn: a program file here runs in place, through the phone's view of the host (`/Volumes/SystemRoot<path>`),
+/// so the libraries next to it load as on a Mac (#445); otherwise `prog` is the runtime's (a path in its root, or a
+/// name in its PATH, e.g. `spawn log stream`). An argument that is a host path (one here, not in the runtime) is
+/// passed through that view too, as a Mac's simulator sees the Mac's files. Its wait status (run_in_device).
 pub fn spawn(dev: &Dev, prog: &str, args: &[String], env: &Map<String, Value>, timeout: f64, out: &mut dyn FnMut(&[u8]), err: &mut dyn FnMut(&str)) -> Result<Option<i32>> {
+    let root = dev.sim_env("SIMULATOR_ROOT").unwrap_or_default();
+    let host = |a: &str| a.starts_with('/') && !a.starts_with(DVIEW) && Path::new(a).exists() && !Path::new(&format!("{}{a}", root.strip_prefix(DVIEW).unwrap_or(&root))).exists();
+    let args: &[String] = &args.iter().map(|a| if host(a) { format!("{DVIEW}{a}") } else { a.clone() }).collect::<Vec<_>>();
     if !Path::new(prog).is_file() {
         let envf = dev.dir.join("sim.env");
         std::fs::metadata(&envf).with_context(|| format!("x86sim spawn: {}", envf.display()))?;
-        let root = dev.sim_env("SIMULATOR_ROOT").unwrap_or_default();
         let path = runtime_program(&root, prog).ok_or_else(|| fail(2, format!("x86sim spawn: no {prog} here or in the simulator")))?;
         return run_in_device(dev, &path, args, env, timeout, out, err);
     }
-    let rel = format!("tmp/x86sim-spawn-{}-{}", rand_hex(8), Path::new(prog).file_name().unwrap_or_default().to_string_lossy());
-    let local = dev.data().join(&rel);
-    std::fs::copy(prog, &local).with_context(|| format!("x86sim spawn: {prog}"))?;
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o755));
-    let r = run_in_device(dev, &rel, args, env, timeout, out, err);
-    let _ = std::fs::remove_file(&local);
-    r
+    let host = std::fs::canonicalize(prog).with_context(|| format!("x86sim spawn: {prog}"))?;
+    run_in_device(dev, &format!("{DVIEW}{}", host.display()), args, env, timeout, out, err)
 }
 
 /// simctl's answer for a command that needs the device booted, when it is not: SimError 405, exit 149
