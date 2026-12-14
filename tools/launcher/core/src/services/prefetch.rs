@@ -4,6 +4,7 @@
 //! page cache, `warm_early`) or asks the kernel for them (`apply`). A FILE ending in "/" stands for every mapped file
 //! under it; files whose size changed since the record are skipped.
 use super::realpath;
+use crate::instance::Instance;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
@@ -31,8 +32,21 @@ fn page() -> u64 {
     (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).max(4096) as u64
 }
 
-/// Each file (in the order first wanted) with one byte per page: 1 = present in some process's mapping of it
-pub fn used_pages(paths: &[String]) -> Vec<(String, Vec<u8>)> {
+/// The processes to sample: every one for a standalone record; for a boot (`boot`), its phone's alone (other phones'
+/// mappings would prefetch their apps at this phone's next boot). That is the boot's scope (oom::cgroup_pids, Darling's
+/// own startup pages too) once it holds this phone's launchd_sim, so a stale scope never counts; else launchd_sim and
+/// everything below it (no scope: X86SIM_IO_MAX=0, no systemd user manager).
+fn sources(boot: Option<&Instance>) -> Vec<u32> {
+    let Some(inst) = boot else { return crate::boot::proc::Proc::all().map(|p| p.0).collect() };
+    let scope = crate::oom::unit(&inst.state_dir).and_then(|u| crate::oom::cgroup_pids(&crate::oom::cgroup_dir(&u)));
+    match (scope, crate::devlife::launchd_pid(&inst.dir)) {
+        (Some(pids), Some(l)) if pids.contains(&l) => pids,
+        _ => crate::appstate::phone_pids(inst, &crate::appstate::scan()),
+    }
+}
+
+/// Each file (in the order first wanted) with one byte per page: 1 = present in a sampled process's mapping of it
+fn used_pages(paths: &[String], boot: Option<&Instance>) -> Vec<(String, Vec<u8>)> {
     let pg = page();
     let mut used: Vec<(String, Vec<u8>)> = vec![];
     // mapped path -> index in `used`
@@ -45,7 +59,8 @@ pub fn used_pages(paths: &[String]) -> Vec<(String, Vec<u8>)> {
         at.insert(realpath(p), i);
     }
     let dirs: Vec<String> = paths.iter().filter(|p| p.ends_with('/')).map(|p| realpath(p) + "/").collect();
-    for pid in std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok()) {
+    let mut buf = Vec::new();
+    for pid in sources(boot) {
         let Ok(maps) = std::fs::read_to_string(format!("/proc/{pid}/maps")) else { continue };
         let mut pm: Option<Option<File>> = None;
         for l in maps.lines() {
@@ -68,8 +83,12 @@ pub fn used_pages(paths: &[String]) -> Vec<(String, Vec<u8>)> {
             let hex = |s: &str| u64::from_str_radix(s, 16).ok();
             let (Some((lo, hi)), Some(off)) = (range.split_once('-').and_then(|(a, b)| Some((hex(a)?, hex(b)?))), hex(off)) else { continue };
             let Some(pmf) = pm.get_or_insert_with(|| File::open(format!("/proc/{pid}/pagemap")).ok()) else { break };
-            let mut buf = vec![0u8; ((hi - lo) / pg * 8) as usize];
-            if pmf.read_exact_at(&mut buf, lo / pg * 8).is_err() {
+            let len = ((hi - lo) / pg * 8) as usize;
+            if buf.len() < len {
+                buf.resize(len, 0);
+            }
+            let buf = &mut buf[..len];
+            if pmf.read_exact_at(buf, lo / pg * 8).is_err() {
                 continue;
             }
             let (o, mask) = ((off / pg) as usize, &mut used[i].1);
@@ -121,7 +140,11 @@ fn write_hot(hot: &str, out: &[Entry]) -> std::io::Result<()> {
 }
 
 pub fn record(hot: &str, files: &[String]) -> std::io::Result<()> {
-    let out: Vec<Entry> = used_pages(&existing(files))
+    record_for(hot, files, None)
+}
+
+pub(crate) fn record_for(hot: &str, files: &[String], boot: Option<&Instance>) -> std::io::Result<()> {
+    let out: Vec<Entry> = used_pages(&existing(files), boot)
         .into_iter()
         .filter_map(|(path, mask)| {
             let size = std::fs::metadata(&path).ok()?.len();
@@ -130,14 +153,34 @@ pub fn record(hot: &str, files: &[String]) -> std::io::Result<()> {
             Some(Entry { path, size, ranges, timed: vec![] })
         })
         .collect();
+    if boot.is_some() && out.iter().all(|e| e.ranges.is_empty()) {
+        return Ok(()); // stopped mid-sample: keep the previous useful record
+    }
     write_hot(hot, &out)
 }
 
 /// (step, the pages first present then) of one file
 type Steps = Vec<(u64, Vec<u8>)>;
 
+/// Reuse the current mask in place instead of allocating another one per
+/// shared cache file and sample. Only first touches get a timestamp.
+fn first_touches(seen: &mut Vec<u8>, mask: &mut [u8]) -> bool {
+    seen.resize(seen.len().max(mask.len()), 0);
+    let mut any = false;
+    for (old, m) in seen.iter_mut().zip(mask) {
+        *m &= !*old;
+        *old |= *m;
+        any |= *m != 0;
+    }
+    any
+}
+
 /// As record, sampled every `step` s for `secs` s: each range with the time it was first seen
 pub fn record_seq(hot: &str, secs: f64, step: f64, files: &[String]) -> std::io::Result<()> {
+    record_seq_for(hot, secs, step, files, None)
+}
+
+pub(crate) fn record_seq_for(hot: &str, secs: f64, step: f64, files: &[String], boot: Option<&Instance>) -> std::io::Result<()> {
     let files = existing(files);
     let mut seen: HashMap<String, Vec<u8>> = HashMap::new();
     // per path, in the order they first had pages: (step, pages first present then)
@@ -145,14 +188,10 @@ pub fn record_seq(hot: &str, secs: f64, step: f64, files: &[String]) -> std::io:
     let t0 = Instant::now();
     loop {
         let t = t0.elapsed().as_secs_f64();
-        for (p, mask) in used_pages(&files) {
-            let s = seen.entry(p.clone()).or_default();
-            let new: Vec<u8> = mask.iter().enumerate().map(|(i, c)| c & !s.get(i).unwrap_or(&0)).collect();
-            if !new.contains(&1) {
+        for (p, mut new) in used_pages(&files, boot) {
+            if !first_touches(seen.entry(p.clone()).or_default(), &mut new) {
                 continue;
             }
-            s.resize(s.len().max(mask.len()), 0);
-            s.iter_mut().zip(&mask).for_each(|(a, b)| *a |= b);
             match first.iter_mut().find(|f| f.0 == p) {
                 Some(f) => f.1.push(((t / step) as u64, new)),
                 None => first.push((p, vec![((t / step) as u64, new)])),
@@ -174,6 +213,9 @@ pub fn record_seq(hot: &str, secs: f64, step: f64, files: &[String]) -> std::io:
         })
         .collect();
     let total: u64 = out.iter().flat_map(|e| &e.ranges).map(|r| r[1] - r[0]).sum();
+    if boot.is_some() && total == 0 {
+        return Ok(());
+    }
     tracing::info!("{} files, {} MB by {secs:.0} s", out.len(), total >> 20);
     write_hot(hot, &out)
 }
@@ -279,6 +321,16 @@ pub fn apply(hot: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_touches_handle_unmaps_remaps_and_new_pages() {
+        let mut seen = vec![];
+        for (mut mask, want) in [(vec![1, 0, 1], vec![1, 0, 1]), (vec![1], vec![0]), (vec![], vec![]), (vec![0, 1, 1, 1], vec![0, 1, 0, 1])] {
+            assert_eq!(first_touches(&mut seen, &mut mask), want.contains(&1));
+            assert_eq!(mask, want);
+        }
+        assert_eq!(seen, [1, 1, 1, 1]);
+    }
 
     #[test]
     fn ranges_merge_close_runs() {
