@@ -625,20 +625,13 @@ pub fn plan(p: &Paths, cfg: &Config) -> Result<Plan> {
 }
 
 /// Data dirs an app key ("Containers/...") can resolve under: this build's phone first, then every phone of the repo
-/// (var/device-*/data), each once.
+/// (crate::sim::device_dirs: var/device-a64* with a sim.env, their data), each once.
 pub fn app_data_dirs(device: Option<&Path>) -> Vec<PathBuf> {
     app_data_dirs_in(device, &repo_root().join("var"))
 }
 
 fn app_data_dirs_in(device: Option<&Path>, var: &Path) -> Vec<PathBuf> {
-    let mut all: Vec<PathBuf> = std::fs::read_dir(var)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with("device"))
-        .map(|e| e.path().join("data"))
-        .filter(|d| d.is_dir())
-        .collect();
+    let mut all: Vec<PathBuf> = crate::sim::device_dirs(var).map(|d| d.join("data")).filter(|d| d.is_dir()).collect();
     all.sort();
     let mut seen = HashSet::new();
     device.map(|d| d.join("data")).into_iter().chain(all)
@@ -2455,13 +2448,19 @@ mod tests {
 
     #[test]
     fn app_dirs_prefer_the_build_phone_and_keep_one_path_per_device() {
-        let var = std::env::temp_dir().join(format!("x86sim-app-dirs-{}", std::process::id()));
-        let a = var.join("device-a");
-        let b = var.join("device-b");
-        let alias = var.join("device-c");
-        std::fs::create_dir_all(a.join("data")).unwrap();
-        std::fs::create_dir_all(b.join("data")).unwrap();
+        let var = scratch().join(format!("app-dirs-{}", std::process::id()));
+        let a = var.join("device-a64-a");
+        let b = var.join("device-a64-b");
+        let alias = var.join("device-a64-c");
+        for d in [&a, &b] {
+            std::fs::create_dir_all(d.join("data")).unwrap();
+            std::fs::write(d.join("sim.env"), "").unwrap();
+        }
         std::os::unix::fs::symlink(&b, &alias).unwrap();
+        // no devices: one without a sim.env (half made), one of another kind
+        std::fs::create_dir_all(var.join("device-a64-half/data")).unwrap();
+        std::fs::create_dir_all(var.join("device-x/data")).unwrap();
+        std::fs::write(var.join("device-x/sim.env"), "").unwrap();
         assert_eq!(app_data_dirs_in(Some(&alias), &var), [alias.join("data"), a.join("data")]);
         assert_eq!(app_data_dirs_in(None, &var), [a.join("data"), b.join("data")]);
         std::fs::remove_dir_all(var).unwrap();
