@@ -123,6 +123,9 @@ impl Source {
     /// `wait home|app <secs>`: polls every 2 s until the check passes, the device's input too for `home` (for the rest
     /// of the time, at least 30 s: it comes up with backboardd, before home). The verdict and the line to print.
     pub fn wait(&self, kind: &str, secs: f64, reference: Option<&Value>) -> (bool, String) {
+        if self.ring.is_none() && !self.device.join("sim.env").is_file() {
+            return (false, format!("no device {} (x86sim device list)", self.device.display()));
+        }
         let end = Instant::now() + Duration::from_secs_f64(secs.max(0.0));
         loop {
             let (ok, info) = self.check(kind, reference);
@@ -135,6 +138,10 @@ impl Source {
             }
             if ok || Instant::now() > end {
                 return (ok, info);
+            }
+            // a boot the watchdog left stalled comes no further (#440)
+            if let Some(why) = crate::bootwatch::stalled(&crate::instance::load(&self.device).state_dir).filter(|_| crate::devlife::running(&self.device)) {
+                return (false, format!("its boot {why}"));
             }
             std::thread::sleep(Duration::from_secs(2));
         }

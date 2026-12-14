@@ -691,6 +691,9 @@ pub fn passthrough(verb: &str, dir: &Path, args: &[String]) -> Result<Command> {
 pub fn pick_phone(key: Option<&str>) -> Result<Instance> {
     let names = || crate::instance::list().iter().map(|i| i.name.clone()).collect::<Vec<_>>().join(", ");
     if let Some(k) = key.filter(|k| !k.is_empty()) {
+        if let Some(e) = crate::instance::ambiguous_error(k) {
+            anyhow::bail!(e);
+        }
         return crate::instance::find(k).ok_or_else(|| anyhow::anyhow!("no device {k:?} (devices: {})", names()));
     }
     let running: Vec<_> = crate::instance::summaries_unprobed(0).into_iter().filter(|s| s.state != "off").collect();

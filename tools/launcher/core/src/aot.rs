@@ -87,8 +87,19 @@ pub fn scratch() -> PathBuf {
     crate::config::get("X86SIM_SCRATCH").map_or_else(|| std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("scratch/x86sim"), PathBuf::from)
 }
 
-/// The x86sim program: beside the running one (a build in place), else the repo's build
+static SELF_BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// The x86sim program names itself first: what it runs of its own is that very build, under any file name (a
+/// renamed copy ran the `x86sim` beside it, another build, #505)
+pub fn set_bin(exe: PathBuf) {
+    let _ = SELF_BIN.set(exe);
+}
+
+/// The x86sim program: the running one ([`set_bin`]), beside the running one (a build in place), else the repo's build
 pub fn bin() -> PathBuf {
+    if let Some(b) = SELF_BIN.get() {
+        return b.clone();
+    }
     std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("x86sim"))).filter(|p| p.is_file()).unwrap_or_else(|| repo_root().join("tools/launcher/target/release/x86sim"))
 }
 

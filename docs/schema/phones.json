@@ -387,6 +387,13 @@
             "null"
           ]
         },
+        "stalled": {
+          "description": "starting, but its boot stalled and the boot watchdog left it as it is: why (crate::bootwatch::stalled)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "state": {
           "description": "\"off\" | \"starting\" | \"running\" | \"stopping\", or \"unresponsive\": running, but SpringBoard has not answered for\na while (`hung`; sim_restart)",
           "type": "string"

@@ -492,7 +492,10 @@ impl Boot {
         std::env::set_current_dir(&root)?;
         std::fs::create_dir_all(&st)?;
         std::fs::create_dir_all(&dev)?;
-        let _ = std::fs::remove_file(failure_file(&st));
+        // the last boot's records: what is there afterwards is this boot's (its post-boot upkeep: #502)
+        for f in [failure_file(&st), crate::bootwatch::stall_file(&st), st.join("aot-maintain.log"), st.join("aot-status.txt"), st.join("aot-update.log")] {
+            let _ = std::fs::remove_file(f);
+        }
         // Speed 22: the booted device, for the CLI (input socket, logs) and the launcher
         std::fs::write(st.join("device"), format!("{}\n", dev.display()))?;
         for e in std::fs::read_dir(dev.join("data/var/log")).into_iter().flatten().flatten() {

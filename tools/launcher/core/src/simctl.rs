@@ -333,14 +333,25 @@ pub fn launch(dev: &Dev, l: &Launch) -> Result<i64> {
     if l.terminate {
         kw["terminate"] = json!(true);
     }
-    let r = check_bridge(request_launch(dev, kw)?, "launch", Some(&l.bundle))?;
+    let b = &l.bundle;
+    let r = match check_bridge(request_launch(dev, kw)?, "launch", Some(b)) {
+        // the Bridge gave up waiting on FrontBoard: the app may be up all the same, or it died; say why when its logs do
+        // (#444: an app without the scene lifecycle dies of a SIGTRAP on iOS 27)
+        Err(e) if e.to_string().contains("did not answer") => {
+            if let Some(p) = pidof(dev, b, 5.0)? {
+                return Ok(p as i64);
+            }
+            let why = crate::devctl::last_exit(&dev.dir, b).map(|w| format!(", its last run ended: {w}")).unwrap_or_default();
+            anyhow::bail!("{e:#}; {b} is not running{why} (x86sim logs {b})");
+        }
+        r => r?,
+    };
     let mut pid = r["pid"].as_f64().map(|p| p as i64).unwrap_or(-1);
     if r["waiting"].as_bool() == Some(true) {
         pid = pidof(dev, &l.bundle, 20.0)?.map_or(-1, |p| p as i64);
     }
     if pid <= 0 {
         // FrontBoard answered without a process: look for one a little longer, else this launch failed
-        let b = &l.bundle;
         pid = pidof(dev, b, 5.0)?.map(|p| p as i64).with_context(|| format!("x86sim launch: {b}: no process started (pid -1); see x86sim app-state {b} / x86sim logs {b}"))?;
     }
     Ok(pid)

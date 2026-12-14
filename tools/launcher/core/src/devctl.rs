@@ -901,6 +901,13 @@ fn last_crash(dev: &Path, exe: &str) -> Option<(PathBuf, String)> {
     })
 }
 
+/// Why the newest run of app `bid` that ended badly did, when its logs say: its abort's reason, else its crash's first
+/// line
+pub fn last_exit(dev: &Path, bid: &str) -> Option<String> {
+    let (_, exe) = app_bundle(dev, bid)?;
+    last_abort(dev, &exe).map(|(_, why)| why).or_else(|| last_crash(dev, &exe).and_then(|(_, t)| Some(t[crash_at(&t)?..].lines().next()?.trim().to_string())))
+}
+
 /// An abort_with_payload / abort_with_reason line as the translator and libsimshim log it: (namespace, code, why)
 pub fn parse_abort(l: &str) -> Option<(String, String, String)> {
     l.match_indices("abort_with_").find_map(|(at, m)| {

@@ -478,6 +478,21 @@ pub fn find(key: &str) -> Option<Instance> {
     }
 }
 
+/// The folders of the devices a name (any case) or folder suffix names, when more than one shares it (`find` takes
+/// the first of them): for callers that must not pick one silently
+pub fn ambiguous(key: &str) -> Option<Vec<PathBuf>> {
+    let k = key.trim();
+    let dirs = if k.contains('/') { vec![] } else { matching_dirs(&repo_root().join("var"), k) };
+    (dirs.len() > 1).then_some(dirs)
+}
+
+/// An error for a name [`ambiguous`] finds shared: the folders that have it
+pub fn ambiguous_error(key: &str) -> Option<String> {
+    let dirs = ambiguous(key)?;
+    let ids: Vec<String> = dirs.iter().map(|d| d.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+    Some(format!("{key:?} names {} devices ({}): name one by its folder", ids.len(), ids.join(", ")))
+}
+
 /// A member recorded by folder id. A different device with that name is
 /// never a substitute for a missing member.
 pub(crate) fn by_id(id: &str) -> Option<Instance> {
@@ -572,6 +587,9 @@ pub struct Summary {
     /// the kernel's OOM killer hit its boot (crate::oom): off, "lost at <time>: ..."; running, "OOM kill at ..."
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oom: Option<String>,
+    /// starting, but its boot stalled and the boot watchdog left it as it is: why (crate::bootwatch::stalled)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stalled: Option<String>,
 }
 
 /// Every phone's state; samples CPU over `sample_ms` (0: memory and state only). Probes each phone's SpringBoard
@@ -707,6 +725,7 @@ fn summaries_for(insts: Vec<Instance>, sample_ms: u64, probe: bool, poll: Poll<'
                 input: input.map(|st| st.describe()),
                 backboardd: bbd,
                 oom: if matches!(s.phase, Phase::Off | Phase::Running) { crate::oom::note(&s.state_dir, s.phase == Phase::Running) } else { None },
+                stalled: if s.phase == Phase::Starting { crate::bootwatch::stalled(&s.state_dir) } else { None },
             }
         })
         .collect()

@@ -287,6 +287,9 @@ fn bad_values(props: &Value, args: &Value) -> Option<String> {
 fn phone_of(a: &Value, cfg: &aot::Config) -> anyhow::Result<instance::Instance> {
     let key = a["phone"].as_str().or(a["device"].as_str());
     if let Some(k) = key {
+        if let Some(e) = instance::ambiguous_error(k) {
+            anyhow::bail!(e);
+        }
         return instance::find(k).ok_or_else(|| {
             let names = instance::list().iter().map(|i| i.name.clone()).collect::<Vec<_>>().join(", ");
             if names.is_empty() {

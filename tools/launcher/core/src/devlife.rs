@@ -116,9 +116,15 @@ impl Lifecycle {
     }
 }
 
-/// The configured device: $X86SIM_DEVICE (x86sim sets it to the device named), else config.sh's
+/// The configured device: $X86SIM_DEVICE (x86sim sets it to the device named; a device's name works too, #487), else
+/// config.sh's
 pub fn configured_device() -> PathBuf {
-    crate::config::get("X86SIM_DEVICE").map_or_else(|| crate::aot::repo_root().join("var/device-a64"), PathBuf::from)
+    let Some(v) = crate::config::get("X86SIM_DEVICE") else { return crate::aot::repo_root().join("var/device-a64") };
+    let p = PathBuf::from(&v);
+    if p.exists() || v.contains('/') {
+        return p;
+    }
+    crate::instance::find(&v).filter(|_| crate::instance::ambiguous(&v).is_none()).map_or(p, |i| i.dir)
 }
 
 /// A copied device's folder name from its name (device-a64-<slug>; create, clone, saved): lower case letters and digits, "-"

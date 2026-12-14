@@ -882,7 +882,8 @@ fn verdict(why: Vec<String>) -> Result<()> {
     if why.is_empty() {
         Ok(())
     } else {
-        Err(fail(EXIT_LIMIT, format!("host limit reached: {}", why.join("; "))))
+        // how to change one, said where it is hit (#452)
+        Err(fail(EXIT_LIMIT, format!("host limit reached: {} (x86sim limits set KEY=VALUE changes one; 0 turns it off)", why.join("; "))))
     }
 }
 
