@@ -379,7 +379,7 @@ pub fn verify(say: &mut dyn FnMut(&str)) -> Result<PathBuf> {
     say("== verify: new project");
     let p = new_project("Verify", &d, say)?;
     say("== verify: build");
-    let app = build(&p, &BuildOpts { platform: "ios".into(), release: false }, say);
+    let app = build(&p, &BuildOpts { platform: "ios".into(), ..Default::default() }, say);
     // a check, not a project of the user's: out of the recent list again
     let mut s = load_settings();
     let root = d.canonicalize().unwrap_or(d);

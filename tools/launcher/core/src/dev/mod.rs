@@ -450,11 +450,13 @@ pub fn new_project(name: &str, parent: &Path, say: &mut dyn FnMut(&str)) -> Resu
 // ---------------------------------------------------------------------------------------------------------------
 // build and run
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct BuildOpts {
     /// ios, tvos, watchos, xros (a phone's Instance::platform)
     pub platform: String,
     pub release: bool,
+    /// KEY=VALUE build settings for an Xcode project's build, as xcodebuild takes them
+    pub settings: Vec<String>,
 }
 
 /// One Swift build at a time on this computer (they are heavy): an flock on the work dir's build.lock
@@ -482,6 +484,7 @@ impl Drop for BuildLock {
 /// work_dir()/build-<name>.log. Returns the .app.
 pub fn build(dir: &Path, o: &BuildOpts, say: &mut dyn FnMut(&str)) -> Result<PathBuf> {
     let p = project(dir)?;
+    anyhow::ensure!(o.settings.is_empty() || p.kind.is_xcode() || p.kind.is_shell(), "{}: build settings ({}) apply to Xcode projects only (this one: {})", p.dir.display(), o.settings.join(" "), p.kind);
     // what x86sim dev setup installs, checked here so the error names the setup step
     match p.kind {
         Kind::Rust if o.platform == "ios" => {
@@ -501,7 +504,7 @@ pub fn build(dir: &Path, o: &BuildOpts, say: &mut dyn FnMut(&str)) -> Result<Pat
         }
         _ => {}
     }
-    let app = logged(&p, say, |say| build::build(&p, &o.platform, false, o.release, say))?;
+    let app = logged(&p, say, |say| build::build(&p, &o.platform, false, o.release, &o.settings, say))?;
     remember(&p.dir, None);
     Ok(app)
 }
@@ -509,7 +512,7 @@ pub fn build(dir: &Path, o: &BuildOpts, say: &mut dyn FnMut(&str)) -> Result<Pat
 /// An unsigned device build (React Native / Expo: what `x86sim dev device` signs and installs with xtool; Rust, .NET)
 pub fn device_build(dir: &Path, release: bool, say: &mut dyn FnMut(&str)) -> Result<PathBuf> {
     let p = project(dir)?;
-    logged(&p, say, |say| build::build(&p, "ios", true, release, say))
+    logged(&p, say, |say| build::build(&p, "ios", true, release, &[], say))
 }
 
 /// A build under the build lock, its output to `say` and to work_dir()/build-<name>.log
@@ -595,7 +598,7 @@ pub fn run(dir: &Path, inst: &Instance, o: &RunOpts, say: &mut dyn FnMut(&str)) 
     let app = if o.no_build {
         p.app.clone().context("no earlier build (xtool/<App>.app, target/ios-sim/<App>.app for Rust): build first")?
     } else {
-        build(&p.dir, &BuildOpts { platform: inst.platform.clone(), release: o.release }, say)?
+        build(&p.dir, &BuildOpts { platform: inst.platform.clone(), release: o.release, ..Default::default() }, say)?
     };
     let bundle_id = crate::apps::bundle_id(&app).unwrap_or(p.bundle_id.clone());
     // a Debug React Native / Expo build loads its JavaScript from Metro
@@ -728,8 +731,8 @@ pub fn mcp_tools() -> Vec<serde_json::Value> {
         json!({"name": "dev_new", "description": "Make a new SwiftUI app project (xtool new) in parent (default: ~/x86sim-apps), set up for every simulator platform. Returns its directory.",
                "inputSchema": {"type": "object", "properties": {"name": {"type": "string", "description": "a Swift identifier, e.g. HelloApp"}, "parent": {"type": "string"}}, "required": ["name"]}}),
         json!({"name": "dev_projects", "description": "Recently built app projects: name, kind, bundle id, directory, last build.", "inputSchema": {"type": "object", "properties": {}}}),
-        json!({"name": "dev_build", "description": "Build an app project for the simulator (xtool: xtool dev build, then the app laid out as Xcode does, icon included; an .xcodeproj / .xcworkspace: Swift Build; React Native / Expo: CocoaPods + xcbuild; a Rust cargo package: cargo for aarch64-apple-ios-sim; .NET for iOS: NativeAOT; Kotlin Multiplatform: the shared framework linked, then the xtool app; Flutter: a debug build with the simulator's JIT engine, as flutter run on a Mac, release refused), for a device's platform (or platform: ios, tvos, watchos, xros). Returns the .app path and the build log's tail.",
-               "inputSchema": {"type": "object", "properties": {"project": project, "phone": phone, "platform": {"type": "string", "enum": ["ios", "tvos", "watchos", "xros"]}, "release": {"type": "boolean"}}, "required": ["project"]}}),
+        json!({"name": "dev_build", "description": "Build an app project for the simulator (xtool: xtool dev build, then the app laid out as Xcode does, icon included; an .xcodeproj / .xcworkspace: Swift Build; React Native / Expo: CocoaPods + xcbuild; a Rust cargo package: cargo for aarch64-apple-ios-sim; .NET for iOS: NativeAOT; Kotlin Multiplatform: the shared framework linked, then the xtool app; Flutter: a debug build with the simulator's JIT engine, as flutter run on a Mac, release refused), for a device's platform (or platform: ios, tvos, watchos, xros). settings: KEY=VALUE build settings for an Xcode project's build, as xcodebuild takes them. Returns the .app path and the build log's tail.",
+               "inputSchema": {"type": "object", "properties": {"project": project, "phone": phone, "platform": {"type": "string", "enum": ["ios", "tvos", "watchos", "xros"]}, "release": {"type": "boolean"}, "settings": {"type": "array", "items": {"type": "string"}}}, "required": ["project"]}}),
         json!({"name": "dev_run", "description": "Build an app project for a device, install it and launch it (the edit-build-run loop). start=true boots the device first when it is off (minutes). args go to the app. Returns the bundle id, the install / launch answers and the log's tail.",
                "inputSchema": {"type": "object", "properties": {"project": project, "phone": phone, "start": {"type": "boolean"}, "release": {"type": "boolean"}, "no_build": {"type": "boolean"}, "args": args}, "required": ["project"]}}),
         json!({"name": "dev_test", "description": "Smoke-test an app project on a device: build, install, launch, wait secs (default 10), check it is still running, take a screenshot (PNG path in the answer). passed=false when the app died.",
@@ -828,7 +831,7 @@ pub fn mcp_call(name: &str, a: &serde_json::Value) -> Result<serde_json::Value> 
             } else {
                 "ios".into()
             };
-            let r = build(Path::new(&s("project")), &BuildOpts { platform, release: a["release"].as_bool().unwrap_or(false) }, &mut |l| log.push(l.to_string()));
+            let r = build(Path::new(&s("project")), &BuildOpts { platform, release: a["release"].as_bool().unwrap_or(false), settings: strs("settings") }, &mut |l| log.push(l.to_string()));
             let app = with_tail(r, &log)?;
             json!({"app": app, "bundle_id": crate::apps::bundle_id(&app), "log_tail": last_lines(&log, 25)})
         }

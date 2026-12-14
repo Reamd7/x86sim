@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// The shell's step, then the Xcode project's build: the .app
-pub fn build(d: &Path, kind: Kind, platform: &str, device: bool, release: bool, say: Say) -> Result<PathBuf> {
+pub fn build(d: &Path, kind: Kind, platform: &str, device: bool, release: bool, settings: &[String], say: Say) -> Result<PathBuf> {
     anyhow::ensure!(platform == "ios", "{kind} apps build for iPhone and iPad devices here (not {platform})");
     let device = device || kind == Kind::Godot || (kind == Kind::Unity && std::env::var("X86SIM_UNITY_DEVICE").is_ok_and(|v| v == "1"));
     prepare(d, kind, device, say)?;
@@ -32,7 +32,7 @@ pub fn build(d: &Path, kind: Kind, platform: &str, device: bool, release: bool, 
     // Debug or Release, as before (every shell's generated project has both); not the scheme's own configuration, as for
     // an Xcode project: what each export's scheme runs was not checked
     let config = if release { "Release" } else { "Debug" };
-    xcode::build(&native, platform, device, Some(config), say).map_err(|e| e.context("the Xcode project's build"))
+    xcode::build(&native, platform, device, Some(config), settings, say).map_err(|e| e.context("the Xcode project's build"))
 }
 
 /// The CocoaPods wrapper first on PATH, for CLIs that run `pod install`
