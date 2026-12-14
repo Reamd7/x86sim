@@ -32,22 +32,26 @@ pub struct Installed {
     pub notes: Vec<String>,
 }
 
-/// The WidgetKit extensions of an app (PlugIns/*.appex whose NSExtensionPointIdentifier is
-/// com.apple.widgetkit-extension): their bundle names, sorted
-pub fn widget_extensions(app: &Path) -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(app.join("PlugIns"))
+/// The extensions of an app at one extension point (PlugIns/*.appex whose NSExtensionPointIdentifier is `point`): each
+/// bundle's name (NAME.appex) and Info.plist, sorted by name
+pub fn extensions_at(app: &Path, point: &str) -> Vec<(String, plist::Dictionary)> {
+    let mut v: Vec<(String, plist::Dictionary)> = std::fs::read_dir(app.join("PlugIns"))
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| {
-            plist::Value::from_file(e.path().join("Info.plist")).ok().and_then(|v| {
-                Some(v.as_dictionary()?.get("NSExtension")?.as_dictionary()?.get("NSExtensionPointIdentifier")?.as_string()? == "com.apple.widgetkit-extension")
-            }) == Some(true)
+        .filter_map(|e| {
+            let d = plist::Value::from_file(e.path().join("Info.plist")).ok()?.into_dictionary()?;
+            let at = d.get("NSExtension")?.as_dictionary()?.get("NSExtensionPointIdentifier")?.as_string()? == point;
+            at.then(|| (e.file_name().to_string_lossy().into_owned(), d))
         })
-        .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
-    v.sort();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
     v
+}
+
+/// The WidgetKit extensions of an app (extension point com.apple.widgetkit-extension): their bundle names, sorted
+pub fn widget_extensions(app: &Path) -> Vec<String> {
+    extensions_at(app, "com.apple.widgetkit-extension").into_iter().map(|(n, _)| n).collect()
 }
 
 /// What an install says the device lacks for the app: widgets and Live Activities need the device's "widgets" feature
@@ -64,7 +68,7 @@ fn install_notes(dev: &Path, app: &Path) -> Vec<String> {
          x86sim aot --device {} features set widgets on, then restart the device (about {cost} MB more)",
         app.file_name().unwrap_or_default().to_string_lossy(),
         ext.join(", "),
-        dev.display()
+        crate::instance::name_file(dev).unwrap_or_else(|| dev.display().to_string())
     )]
 }
 
