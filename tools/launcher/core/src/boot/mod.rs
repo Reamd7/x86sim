@@ -694,7 +694,14 @@ impl Boot {
         }
         drop(held);
         match mtlvk::live(&m) {
-            Some(pid) => info!("mtlvk up (pid {pid}, GPU {}), Metal for: {}", self.cfg.or("MTLVK_DEVICE_ID", "auto"), self.cfg.var("X86SIM_METAL")),
+            Some(pid) => {
+                // the GPU it serves on, which is not the one asked for when that is missing (#506: cpu without lavapipe)
+                let (want, g) = (self.cfg.or("MTLVK_DEVICE_ID", "auto"), crate::gpu::helper_of_socket(&sock(&m)).unwrap_or_default());
+                info!("mtlvk up (pid {pid}, GPU {} [asked: {want}]), Metal for: {}", g.name, self.cfg.var("X86SIM_METAL"));
+                if want == "cpu" && !g.kind.is_empty() && g.kind != "cpu" {
+                    warn!("the phone renders on {}, not the CPU: {}", g.name, crate::gpu::NO_CPU_DEVICE);
+                }
+            }
             None => {
                 // without Metal Core Image has no images either, and UI tests' accessibility audits crash testmanagerd
                 if is_exec(&bin) {
