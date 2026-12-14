@@ -1,61 +1,49 @@
-//! x86sim ctl haptics: `x86sim haptics`, the virtual haptics device (libsimshim, X86SIM_HAPTICS). An app started with
-//! `x86sim haptics launch BUNDLEID` sees haptics hardware, as on an iPhone; what it would play lands in
-//! <data>/tmp/x86sim-haptics.jsonl, one JSON line each: a Core Haptics pattern (its AHAP) when a player starts, a pattern
-//! played from data or a URL, or UIKit's impact / notification / selection feedback. `log` prints it readably
-//! (--follow keeps printing, --json prints the lines as written), `clear` empties it.
+//! x86sim ctl haptics: `x86sim haptics`, the virtual haptics device (libsimshim's simshim_haptics.c). It is the device
+//! feature "haptics" (features-def.json; off by default: no haptics hardware, as in Apple's simulator); `on` / `off`
+//! set it, from the device's next start. With it on, third-party apps see haptics hardware, as on an iPhone, and what
+//! they would play lands in <data>/x86sim-haptics.jsonl, one JSON line each: a Core Haptics pattern (its AHAP) when a
+//! player starts, a pattern played from data or a URL, or UIKit's impact / notification / selection feedback. `log`
+//! prints it readably (--follow keeps printing, --json prints the lines as written), `clear` empties it.
 use anyhow::{bail, Result};
-use serde_json::{json, Map, Value};
+use serde_json::Value;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use x86sim_core::exit;
-use x86sim_core::simctl::{self, Dev, Launch};
+use x86sim_core::features;
+use x86sim_core::simctl::Dev;
 
-const USAGE: &str = "x86sim haptics launch BUNDLEID [ARGS] | log [--follow] [--json] | clear | path";
+const USAGE: &str = "x86sim haptics on | off | log [--follow] [--json] | clear";
 
 pub fn log_path(dev: &Dev) -> PathBuf {
-    dev.data().join("tmp").join("x86sim-haptics.jsonl")
-}
-
-/// The same file as the phone's processes see it (the host's root is /Volumes/SystemRoot in the guest)
-fn guest_path(p: &Path) -> String {
-    format!("/Volumes/SystemRoot{}", p.display())
+    dev.data().join("x86sim-haptics.jsonl")
 }
 
 pub fn main(a: Vec<String>) -> Result<i32> {
     let dev = Dev::configured();
     let path = log_path(&dev);
     match a.first().map(String::as_str) {
-        Some("launch") => {
-            let Some(bundle) = a.get(1).cloned() else { bail!(exit::fail(2, USAGE)) };
-            if let Some(d) = path.parent() {
-                std::fs::create_dir_all(d)?;
+        Some(w @ ("on" | "off")) => {
+            if features::load(&dev.dir).enabled("haptics") != (w == "on") {
+                features::set(&dev.dir, "haptics", w == "on")?;
+                println!("haptics are now {w} for this phone, from its next start (x86sim restart)");
             }
-            let mut env = Map::new();
-            env.insert("X86SIM_HAPTICS".into(), json!(guest_path(&path)));
-            let l = Launch { bundle: bundle.clone(), args: a[2..].to_vec(), env, stdout: None, stderr: None, wait_for_debugger: false, terminate: true };
-            let pid = simctl::launch(&dev, &l)?;
-            println!("{bundle}: {pid} (virtual haptics; x86sim haptics log --follow)");
             Ok(0)
         }
         Some("clear") => {
             let _ = std::fs::remove_file(&path);
             Ok(0)
         }
-        Some("path") => {
-            println!("{}", path.display());
-            Ok(0)
-        }
         None | Some("log") => {
             let follow = a.iter().any(|x| x == "--follow" || x == "-f");
             let raw = a.iter().any(|x| x == "--json");
-            print_log(&path, follow, raw)
+            print_log(&dev, &path, follow, raw)
         }
         Some(x) => bail!(exit::fail(2, format!("x86sim haptics: {x}? ({USAGE})"))),
     }
 }
 
-fn print_log(path: &Path, follow: bool, raw: bool) -> Result<i32> {
+fn print_log(dev: &Dev, path: &Path, follow: bool, raw: bool) -> Result<i32> {
     let mut pos = 0u64;
     let mut t0: Option<f64> = None;
     loop {
@@ -79,7 +67,8 @@ fn print_log(path: &Path, follow: bool, raw: bool) -> Result<i32> {
                 line.clear();
             }
         } else if !follow {
-            eprintln!("no haptics yet ({}): start the app with x86sim haptics launch BUNDLEID", path.display());
+            let why = if features::load(&dev.dir).enabled("haptics") { "no app has played any" } else { "the phone's haptics feature is off: x86sim haptics on" };
+            eprintln!("no haptics yet ({why})");
             return Ok(1);
         }
         if !follow {

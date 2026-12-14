@@ -121,6 +121,7 @@ x86sim audio record start out.wav             # in the background; audio record 
 x86sim bluetooth add heart.json               # a virtual Bluetooth LE peripheral apps can scan, connect to and read
 x86sim bluetooth notify HeartSim 2A37 0050    # a notification to the apps subscribed to that characteristic
 x86sim motion set landscapeleft               # what apps' CMMotionManager reads: held in an attitude, or play a recording
+x86sim haptics on                             # apps get a virtual haptics device; haptics log shows what they played
 x86sim account status                         # the Apple Account sign-in (Xcode downloads, signing)
 ```
 
@@ -188,6 +189,17 @@ features, `x86sim aot features set motion on`). `x86sim motion [PHONE] set ORIEN
 `play FILE.csv|FILE.json [--rate R] [--loop] [--wait]` plays a recording at its timestamps, `stop` goes back to lying
 face up, `status` says what apps read. Third-party apps only (system processes keep Apple's behaviour); iOS only. The
 recording format and how it works: [protocols/MOTION.md](protocols/MOTION.md).
+
+### Haptics
+
+Apple's simulators have no haptics hardware: `CHHapticEngine.capabilitiesForHardware().supportsHaptics` is false and
+UIKit's feedback generators do nothing; nor has a device here until its `haptics` feature is on (off by default; the
+hub's features, `x86sim aot features set haptics on`). `x86sim haptics [PHONE] on` turns it on (`off` turns it off;
+from the device's next start): third-party apps then see haptics hardware, as on an iPhone, and every Core Haptics
+pattern an app starts (its AHAP: events, parameters, curves) and every UIKit impact, notification and selection
+feedback is logged. `x86sim haptics log [--follow] [--json]` prints it (one line each, or the JSON lines as written),
+`clear` empties it. Nothing is felt or heard: there is no haptics server, the app gets a stand-in engine and player
+that report success.
 
 ### Apple TV screen size
 

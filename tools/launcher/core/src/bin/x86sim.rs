@@ -194,7 +194,7 @@ fn leading(c: &str, a: &[String]) -> bool {
         "profile" | "debug" => n >= 2 && not(&[]),
         "bluetooth" => not(&["add", "remove", "rm", "list", "ls", "notify", "on", "off", "log", "clear"]),
         "audio" => not(&["record"]),
-        "haptics" => not(&["launch", "log", "clear", "path"]),
+        "haptics" => not(&["on", "off", "log", "clear"]),
         "test" | "xctest" => n >= 2 && not(&["fetch-platform"]) && !f.ends_with(".xctestrun"),
         "start" | "stop" | "restart" | "pause" | "resume" => not(&[]),
         "wait" => not(&["home", "app"]) && f.parse::<f64>().is_err(),
@@ -544,7 +544,7 @@ mod tests {
         assert!(l("gpu", &["qa"]) && !l("gpu", &["list"]) && !l("gpu", &["--json"]));
         assert!(l("bluetooth", &["qa", "list"]) && !l("bluetooth", &["list"]) && !l("bluetooth", &["notify", "HR", "2A37", "01"]) && !l("bluetooth", &[]));
         assert!(l("audio", &["qa", "record", "o.wav"]) && !l("audio", &["record", "o.wav"]));
-        assert!(l("haptics", &["qa", "log"]) && !l("haptics", &["log"]) && !l("haptics", &["launch", "com.foo"]));
+        assert!(l("haptics", &["qa", "log"]) && !l("haptics", &["log"]) && !l("haptics", &["on"]));
         assert!(!l("compare", &["base.png", "--json"]) && l("compare", &["qa", "base.png"]));
         assert!(!l("test", &["a.xctestrun", "--json"]) && !l("test", &["--spm"]) && l("test", &["qa", "--spm"]));
         assert!(l("erase", &["qa"]) && !l("pbcopy", &["text"]) && !l("env", &["--dry-run"]) && !l("env", &["show"]));
