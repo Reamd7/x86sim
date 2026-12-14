@@ -862,7 +862,9 @@ impl Default for Record {
 
 /// An MP4 from the frame ring (simctl io recordVideo): constant frame rate, the newest frame repeated while nothing
 /// changes; until `stop()` or `secs`. ffmpeg runs in a session of its own and finishes the file after its input
-/// closes, whatever ends the recording. `say`: the progress lines. Answers the frames written.
+/// closes, whatever ends the recording. `say`: the progress lines. Answers the frames written. The caller ignores
+/// SIGPIPE: an ffmpeg that gives up (an encoder that fails) closes its input, and the next frame must fail the write
+/// rather than end the process before it can say the recording failed.
 pub fn record(ring: &Path, out: &Path, o: &Record, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<u64> {
     let (sw, hw) = match o.codec.as_str() {
         "h264" => ("libx264", "h264_nvenc"),
@@ -878,8 +880,9 @@ pub fn record(ring: &Path, out: &Path, o: &Record, stop: &dyn Fn() -> bool, say:
     // a one-frame encode at the recording's size and pixel format: what the encoder must manage for this file
     let works = |enc: &str| {
         let size = format!("color=c=black:s={cw}x{ch}");
-        ffmpeg(&["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", &size, "-frames:v", "1", "-c:v", enc, "-pix_fmt", "yuv420p", "-f", "null", "-"])
-            .is_ok_and(|o| o.status.success())
+        let mut probe = std::process::Command::new("ffmpeg");
+        probe.args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", &size, "-frames:v", "1", "-c:v", enc, "-pix_fmt", "yuv420p", "-f", "null", "-"]);
+        crate::devlife::output_within(&mut probe, Duration::from_secs(10)).is_some_and(|o| o.status.success())
     };
     // X86SIM_RECORD_ENCODER (cli/lib/config.sh): ffmpeg's encoder, no probe
     let forced = crate::config::get("X86SIM_RECORD_ENCODER");
@@ -901,10 +904,6 @@ pub fn record(ring: &Path, out: &Path, o: &Record, stop: &dyn Fn() -> bool, say:
     }
     let mut ff = cmd.spawn().context("x86sim io recordVideo: ffmpeg")?;
     say(&format!("x86sim: recording {} (Ctrl-C to stop)", out.display()));
-    // an ffmpeg that gives up (an encoder that fails) closes its input: the next frame must fail the write, not end
-    // this process by SIGPIPE (the CLI keeps its default action) before it can say the recording failed
-    // SAFETY: signal() with SIG_IGN; the previous action is put back below
-    let sigpipe = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
     let mut stdin = ff.stdin.take();
     let (mut frame, mut seq, mut n) = (f.bgra, f.seq, 0u64);
     // ffmpeg closed its input (it gave up: an encoder that fails), as opposed to stop() before the first frame
@@ -933,8 +932,6 @@ pub fn record(ring: &Path, out: &Path, o: &Record, stop: &dyn Fn() -> bool, say:
         }
     }
     drop(stdin);
-    // SAFETY: restores the action signal() returned above
-    unsafe { libc::signal(libc::SIGPIPE, sigpipe) };
     let status = ff.wait().context("x86sim io recordVideo: ffmpeg")?;
     // a failed encode leaves an empty file: say so instead of "wrote" (#371)
     let size = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);

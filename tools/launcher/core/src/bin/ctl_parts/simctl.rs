@@ -267,6 +267,8 @@ pub fn main(a: Vec<String>) -> Result<i32> {
         }
         Cmd::Io { cmd: IoCmd::RecordVideo { codec, secs, fps, out } } => {
             catch(&[libc::SIGINT, libc::SIGTERM]);
+            // SAFETY: signal() with SIG_IGN, for the rest of this command (sc::record)
+            unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
             sc::record(&sc::device_ring(&dev), &out, &sc::Record { codec, secs, fps }, &stopped, &mut |l| eprintln!("{l}"))?;
         }
         Cmd::Appinfo { bundle } => out(&sc::appinfo(&dev, &bundle)?),

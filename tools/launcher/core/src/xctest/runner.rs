@@ -1092,6 +1092,8 @@ impl<'c> Runner<'c> {
             .then(|| Recorder { ring: crate::simctl::device_ring(&self.d), folder: self.work.join(format!("rec-{stem}")), cur: None, done: vec![] });
         if let Some(rc) = &rec {
             let _ = std::fs::create_dir_all(&rc.folder);
+            // SAFETY: signal() with SIG_IGN, for the rest of the run (simctl::record)
+            unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
         }
         let log = self.out.join(format!("{stem}.log"));
         res.log = Some(log.display().to_string());
