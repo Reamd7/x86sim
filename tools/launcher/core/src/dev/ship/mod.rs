@@ -386,7 +386,7 @@ fn ship(d: &Path, a: &Args) -> Result<i32> {
     println!("== 7. Package");
     let name = app.file_stem().unwrap().to_string_lossy().into_owned();
     let ipa = std::path::absolute(d.join(format!("xtool/{name}.ipa")))?;
-    let stage = super::setup::pods::tempdir(&std::env::temp_dir(), &format!("x86sim-ship.{}", sign::uuid4()))?;
+    let stage = super::tempdir(&std::env::temp_dir(), &format!("x86sim-ship.{}", sign::uuid4()))?;
     std::fs::create_dir(stage.0.join("Payload"))?;
     copy_tree(&app, &stage.0.join("Payload").join(app.file_name().unwrap()))?;
     zip_tree(&stage.0, "Payload", &ipa)?;

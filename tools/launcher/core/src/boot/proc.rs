@@ -182,7 +182,7 @@ pub fn wait_any(procs: &[ProcId], timeout: std::time::Duration) {
 /// Sends SIGTERM to `p` if `matches` says it is the process meant. It is pinned (a pidfd) before the check, so a stale
 /// pidfile or a pid reused between reading /proc and the signal never selects another process; a kernel without pidfds
 /// checks its start time instead.
-pub(super) fn end_if(p: &Proc, matches: impl FnOnce(&Proc) -> bool) {
+pub(crate) fn end_if(p: &Proc, matches: impl FnOnce(&Proc) -> bool) {
     use std::os::fd::AsRawFd;
     if p.0 <= 1 || p.0 == std::process::id() {
         return;

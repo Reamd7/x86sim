@@ -16,7 +16,7 @@
 //! calls start_app, tauri's Swift half (mobile/ios-api) built with Linux Swift for the iOS triple, the frontend built
 //! in (tauri/custom-protocol; TAURI_DEV=1 leaves it off for a devUrl server).
 use super::super::project::{entries, RustApp};
-use super::super::{assets, command, sdk_bundle, which};
+use super::super::{assets, command, darwin_bundle_dir, which};
 use super::{path_first, shim_dir, Say};
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
@@ -39,10 +39,10 @@ fn min_os() -> String {
     std::env::var("IPHONEOS_DEPLOYMENT_TARGET").ok().filter(|v| !v.is_empty()).unwrap_or("17.0".into())
 }
 
-/// DARWIN_SDK_BUNDLE, IOS_SIM_SDK / IOS_DEVICE_SDK and IPHONEOS_DEPLOYMENT_TARGET override
+/// The Darwin SDK bundle a build uses (darwin_bundle(): SWEETPAD_DARWIN_SDK, DARWIN_SDK_BUNDLE, else the registered
+/// one); IOS_SIM_SDK / IOS_DEVICE_SDK and IPHONEOS_DEPLOYMENT_TARGET override
 pub fn ios_sdk(device: bool) -> Result<IosSdk> {
-    let bundle = std::env::var_os("DARWIN_SDK_BUNDLE").map(PathBuf::from).unwrap_or_else(sdk_bundle);
-    anyhow::ensure!(bundle.is_dir(), "no Darwin SDK ({}): x86sim dev setup sdk", bundle.display());
+    let bundle = darwin_bundle_dir().map_err(anyhow::Error::msg)?;
     let (plat, var, target, suffix) = if device { ("iPhoneOS", "IOS_DEVICE_SDK", "aarch64-apple-ios", "") } else { ("iPhoneSimulator", "IOS_SIM_SDK", "aarch64-apple-ios-sim", "-simulator") };
     let sdk = std::env::var_os(var).map(PathBuf::from).unwrap_or_else(|| crate::dev::sdk_path(&bundle, plat));
     anyhow::ensure!(sdk.is_dir(), "{} is missing: x86sim dev setup sdk", sdk.display());

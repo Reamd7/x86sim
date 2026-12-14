@@ -378,7 +378,7 @@ fn ship_mac(d: &Path, notarize: bool) -> Result<i32> {
         }
     };
     let catalogs = find_all(&target, "xcassets");
-    let icon_dir = super::setup::pods::tempdir(&std::env::temp_dir(), &format!("x86sim-shipmac.{}", sign::uuid4()))?;
+    let icon_dir = super::tempdir(&std::env::temp_dir(), &format!("x86sim-shipmac.{}", sign::uuid4()))?;
     let icon = env("APPICON").unwrap_or_else(|| "AppIcon".into());
     if catalogs.is_empty() {
         println!("no asset catalogs under {target_path}");
@@ -598,7 +598,7 @@ fn notarize_app(app: &Path) -> Result<()> {
         None => {
             let need = |k: &str| env(k).ok_or_else(|| crate::exit::fail(1, format!("--notarize needs {k}{}", if k == "ASC_KEY_PATH" { " (the .p8 file)" } else { "" })));
             let (id, issuer, key) = (need("ASC_KEY_ID")?, need("ASC_ISSUER_ID")?, need("ASC_KEY_PATH")?);
-            let dir = super::setup::pods::tempdir(&std::env::temp_dir(), &format!("x86sim-notary.{}", sign::uuid4()))?;
+            let dir = super::tempdir(&std::env::temp_dir(), &format!("x86sim-notary.{}", sign::uuid4()))?;
             let p = dir.0.join("key.json");
             let s = Command::new(&rc).args(["encode-app-store-connect-api-key", "-o"]).arg(&p).args([&issuer, &id, &key]).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
             ensure!(s.success(), "rcodesign encode-app-store-connect-api-key failed");

@@ -149,7 +149,10 @@ running, what was killed (an app's `app_state` last exit says so when it was tha
 GPUs and sets a device's, `sim_translator` a device's translator settings (per program; [DEBUGGING.md](DEBUGGING.md#translator-settings-per-device)). `app_state` says what an app is doing (running, pid, foreground / background / suspended / not responding,
 memory, CPU, how its last run ended: on a pool phone, since its last reset), `app_launch` fails with the reason when the app did not start or died at once
 (dyld's halts, abort reasons), and `app_terminate signal=kill` ends an app as a crash would.
-`sim_record_video action=start|stop|status` records the screen in the background.
+`sim_record_video action=start|stop|status` records the screen in the background, and `sim_record_audio
+action=start|stop|status` what the device plays, into a WAV: start, make the sound (`tap`, `app_launch`), stop answers
+the file with its peak and RMS level and the stretches with sound ([audio-record](JSON.md#audio-record)); without
+`action` it records `secs` seconds and answers when done.
 `sim_env` sets a device's test environment in one call (appearance, text size, language, time zone, status bar,
 location, permissions, keychain), `screen_compare` checks the screen against a baseline PNG (tolerance, threshold,
 masks, a diff image), and `sim_saved` saves a device's state and makes devices from it ([TESTING.md](TESTING.md#test-setup-environment-screen-compare-saved-devices)).
@@ -230,10 +233,10 @@ token first. The access token is an agent link like the others (no refresh token
 again). The address must be reachable by the client's servers: for claude.ai or ChatGPT that is a public one
 (`--funnel`, `--cloudflared`).
 
-**Files.** A tool's answer gets a download link for each file it names (`sim_record_video`'s MP4, `sim_screenshot`'s
-PNG, `profile_stop`'s profile, `sim_diagnose`'s archive, an `.xcresult` as `.tar.gz`): `curl -fsSLO <url>`, for an hour
-while the session lives. Over HTTP `sim_screenshot` and `sim_record_video` don't need `path` (the file goes to the
-scratch folder). The other way, `file_upload_url {name}` (HTTP only) answers a one-time upload URL and the path the file
+**Files.** A tool's answer gets a download link for each file it names (`sim_record_video`'s MP4, `sim_record_audio`'s
+WAV, `sim_screenshot`'s PNG, `profile_stop`'s profile, `sim_diagnose`'s archive, an `.xcresult` as `.tar.gz`): `curl -fsSLO <url>`, for an hour
+while the session lives. Over HTTP `sim_screenshot`, `sim_record_video` and `sim_record_audio` don't need `path` (the
+file goes to the scratch folder). The other way, `file_upload_url {name}` (HTTP only) answers a one-time upload URL and the path the file
 will have: `curl -T MyApp.ipa '<url>'`, then pass the path to `app_install`, `sim_addmedia`, `sim_documents`,
 `xctest_run`... The link itself is the key, so it needs no header; keep it to yourself. Uploads and outputs are
 removed after a day.
@@ -265,7 +268,7 @@ their recent calls.
 | Device services (as simctl) | `sim_location`, `sim_privacy`, `sim_push`, `sim_addmedia`, `sim_appinfo`, `sim_getenv`, `sim_install_app_data` (an .xcappdata into the app's container), `sim_logverbose`, `sim_upgrade` (a newer OS version), `sim_diagnose` (an archive for a bug report) |
 | Watch pairing (as simctl) | `sim_pair` (phone, watch: the pair's UUID; no watch: a new one made for the phone; booted devices restart to pair unless `apply=false`; `together`), `sim_unpair`, `sim_pair_activate` (pair: its UUID or a device of it), `sim_pair_set` (together: start / stop both, default on), `sim_pairs` (simctl list pairs, plus together and restart_pending) |
 | Settings (as simctl) | `sim_ui`, `sim_status_bar`, `sim_pasteboard`, `sim_keychain_reset`, `sim_locale`, `sim_timezone`, `sim_fidelity`, `sim_gpu`, `sim_translator`, `sim_env` (a test setup in one call), `sim_saved` (saved device states), `sim_documents` (the Files app's On My iPhone), `sim_erase`, `sim_clone` |
-| Capture | `sim_screenshot` (a PNG file), `sim_record_video`, `screen_compare` (the screen against a baseline PNG), `sim_capture` (screen, last seconds of video, snapshot, app log and state in one folder; [Captures](TESTING.md#captures-on-failure)) |
+| Capture | `sim_screenshot` (a PNG file), `sim_record_video`, `sim_record_audio` (what the device plays, as a WAV, with its levels and where there was sound), `screen_compare` (the screen against a baseline PNG), `sim_capture` (screen, last seconds of video, snapshot, app log and state in one folder; [Captures](TESTING.md#captures-on-failure)) |
 | Pool | `pool_status`, `phone_take` (`paired_watch: true`: an iPhone and its paired watch, both booted; answers `watch`), `phone_release` (the watch goes back with its phone), `phone_park` (keep a device but let a waiter have its room meanwhile: [LIMITS.md](LIMITS.md#holders-and-the-queue)); `wait_s` and `priority` on `phone_take` / `sim_start` wait in the queue (`booted_only` on `phone_take`: never boot a member that is off for it) |
 | Sharing | `share_start`, `share_stop`, `share_status`, `share_link` (they return the URLs) |
 | Web content | `web_targets`, `web_eval`, `web_console`, `web_dom`, `web_network` (Safari's pages and inspectable WKWebViews, see [Web Inspector](DEBUGGING.md#web-inspector)) |

@@ -196,9 +196,9 @@ fn clang_cmd(rn: bool, min_fw: Option<(&str, &Path)>) -> Command {
     c
 }
 
-/// A scratch dir, removed when dropped
-fn tmp(prefix: &str) -> Result<super::setup::pods::TempDir> {
-    super::setup::pods::tempdir(&std::env::temp_dir(), prefix)
+/// A scratch dir in work_dir(), removed when dropped
+fn tmp(prefix: &str) -> Result<super::TempDir> {
+    super::tempdir(&super::work_dir(), prefix)
 }
 
 /// "-F" + DIR as one argument

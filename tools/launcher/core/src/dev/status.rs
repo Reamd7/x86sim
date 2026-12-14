@@ -47,7 +47,7 @@ impl Piece {
 
 /// The system packages xtool's build and the toolchain need, as one install command for this distribution
 pub fn packages_command() -> String {
-    let (id, like, _) = linux_id();
+    let (id, like) = linux_id();
     let fam = format!("{id} {like}");
     if fam.contains("arch") {
         "sudo pacman -S --needed usbmuxd zip base-devel git libimobiledevice openssl poppler libheif ninja rsync".into()

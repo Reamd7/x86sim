@@ -28,8 +28,9 @@ Devices
                        on it are shown first; a running device blocks it (--stop stops those devices first)
   logs [label]         list the device's job logs, or tail one (<device>/data/var/log/<label>.log)
   logs BUNDLEID [--follow] [--relaunch] [--lines N] [--translator N] [--grep T]
-                       an app's os_log and the crash report of its last run, symbolicated;
-                       --relaunch restarts it with its os_log recorded and follows it; --translator: the last N lines
+                       an app's os_log (its --oslog file, else what logd stored in the last hour) and the crash
+                       report of its last run, symbolicated; --relaunch restarts it with its os_log recorded and
+                       follows it; --follow: also what it logs from now on; --translator: the last N lines
                        (default 20, 0: none) of the translator's log of its newest run, --grep only those with T
   erase | clone NEWNAME
                        the device back to new (simctl erase) / a copy as a new device (simctl clone); the device must be off
@@ -194,16 +195,21 @@ Apps (as xcrun simctl install/uninstall/launch)
                        app permissions without a prompt (as simctl privacy): location, location-always, calendar,
                        contacts, photos, microphone, motion, reminders, siri, camera, homekit, all
   addmedia FILE...     add photos/videos to the Photos library (as simctl addmedia)
-  log stream [--app BUNDLEID] [--process NAME] [--match TEXT]
-                       os_log of an app (relaunched; libsimshim formats os_log into a file) or of a process
+  log stream|show [--process NAME|PID] [--app BUNDLEID] [--match TEXT] [--level info|debug] [--style S] [--last T]
+                       the device's os_log as its own `log` prints it (simctl spawn booted log stream|show): every
+                       process's messages with subsystem and category; stream live, show what logd stored (--last:
+                       30s, 2h, 1d, boot; default 10m); --match: messages containing TEXT; --style compact|json|ndjson|
+                       syslog. stream --app relaunches the app with its os_log formatted into a file instead
   pidof BUNDLEID       pid of the running app (inside Darling)
   debug [PHONE] BUNDLEID|PID [--launch|--wait] [--symbols X.dSYM] [--batch] [-o CMD]...
                        LLDB on the app: attach to it running, or --launch it stopped before dyld; breakpoints, step,
                        bt all, variables (C / Objective-C; Swift values need swift-lldb), registers, memory
                        (--start / --cmd / --stop: the MCP server's session)
-  audio [PHONE] record [--secs N] OUT.wav
-                       what the phone plays (simaudio's tap, every output stream mixed) as a 48 kHz stereo WAV, with
-                       peak / RMS and the stretches that had sound: an app's sounds checked without listening
+  audio [PHONE] record [--secs N] [--json] OUT.wav | record start OUT.wav [--max S] | record stop | record status
+                       what the phone plays for N s (default 10, at most 3600; Ctrl-C ends it early; simaudio's tap,
+                       every output stream mixed) as a 48 kHz stereo WAV, with peak / RMS and the stretches that had
+                       sound: an app's sounds checked without listening; --json: the same answer as MCP
+                       sim_record_audio. start: in the background until stop (at most --max s, 300); JSON answers
   profile [PHONE] BUNDLEID|PID [--secs N] [--out FILE] [--format speedscope|gecko|text] [--period-us N]
                        CPU profile of the app (as Instruments' Time Profiler): top functions by self / total time per
                        thread, and a speedscope or Firefox Profiler file (the translator's sampler, profile.rs)

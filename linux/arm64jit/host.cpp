@@ -1612,11 +1612,19 @@ static void cow_diff_once() {
 // crc32 over the whole table, so a process that ran a few thousand blocks has every page of it touched (36 MB over 38
 // processes at home). An idle process drops it (same as ClearFastDispatchTable: empty = zero bytes; entries are read
 // as one 16-byte access in shared mode, so a reader sees the entry or a miss). Under the shared emitter lock, which
-// GetBlock's fill holds. The next wakeup refills what it runs. X86SIM_A64_FDTRIM=0: off.
+// GetBlock's fill holds. The next wakeup refills what it runs. X86SIM_A64_FDTRIM=0: off. X86SIM_A64_STATS: the first
+// trims of each process are logged with the path that served them (PROCMAP_QUERY, or the maps text scan and its bytes).
 static void fastdispatch_trim_locked(void *) {
     static FastDispatchTrim table;
+    static int logged = 0;
+    static const bool stats = getenv("X86SIM_A64_STATS") != nullptr;
     if (FILE *f = fopen("/proc/self/maps", "re")) {
         table.trim(f);
+        if (stats && logged < 4) {
+            logged++;
+            logf("fastdispatch trim: %s, %ld bytes of maps read, table %#lx-%#lx",
+                 table.queried ? "PROCMAP_QUERY" : "maps scan", ftell(f), table.lo, table.hi);
+        }
         fclose(f);
     }
 }

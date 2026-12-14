@@ -364,14 +364,7 @@ impl Aot {
 /// Why an automatic run should wait now: pool devices taken or resetting (tests run on them), or app installs of a
 /// present version still queued for translation (crate::appcache). Reads a few small files.
 fn busy_reason(runtimes: &[PathBuf]) -> Option<String> {
-    let mut busy = 0;
-    for e in std::fs::read_dir(crate::pool::dir()).into_iter().flatten().flatten() {
-        if !e.path().extension().is_some_and(|x| x == "json") {
-            continue;
-        }
-        let Some(st) = std::fs::read(e.path()).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { continue };
-        busy += st["members"].as_object().into_iter().flatten().filter(|(_, m)| matches!(m["state"].as_str(), Some("leased" | "resetting"))).count();
-    }
+    let busy = crate::pool::busy().len();
     if busy > 0 {
         return Some(format!("{busy} pool device(s) taken or resetting"));
     }

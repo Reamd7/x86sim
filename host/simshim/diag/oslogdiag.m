@@ -22,6 +22,11 @@ extern void _os_log_impl(void* dso, os_log_t log, os_log_type_t type, const char
 extern void _os_log_error_impl(void* dso, os_log_t log, os_log_type_t type, const char* format, uint8_t* buf, uint32_t size);
 extern void _os_log_fault_impl(void* dso, os_log_t log, os_log_type_t type, const char* format, uint8_t* buf, uint32_t size);
 extern void _os_log_debug_impl(void* dso, os_log_t log, os_log_type_t type, const char* format, uint8_t* buf, uint32_t size);
+// the same four under other C names, without the not_tail_called os/log.h gives them, for the tail calls at the end
+extern void real_os_log_impl(void* dso, os_log_t log, os_log_type_t type, const char* format, uint8_t* buf, uint32_t size) __asm__("__os_log_impl");
+extern void real_os_log_error_impl(void* dso, os_log_t log, os_log_type_t type, const char* format, uint8_t* buf, uint32_t size) __asm__("__os_log_error_impl");
+extern void real_os_log_fault_impl(void* dso, os_log_t log, os_log_type_t type, const char* format, uint8_t* buf, uint32_t size) __asm__("__os_log_fault_impl");
+extern void real_os_log_debug_impl(void* dso, os_log_t log, os_log_type_t type, const char* format, uint8_t* buf, uint32_t size) __asm__("__os_log_debug_impl");
 
 static int enabled = -1, fd = -1;
 static __thread int busy;
@@ -173,27 +178,45 @@ static void emit(os_log_t log, os_log_type_t type, const char* fmt, uint8_t* buf
 	busy = 0;
 }
 
+// x86Sim: libtrace's _os_log_impl & co. take their caller from x30 (`mov x6, x30` before _os_log, iOS 27.2's
+// libsystem_trace) and record it as the message's sender: `log` looks the format string up in the uuidtext of the image
+// that address is in. A plain call from here made libsimshim every message's sender: messages from images outside the
+// dyld cache (frameworks on disk such as AlarmKitCore in mobiletimerd or RunningBoard in runningboardd) came out
+// "<compose failure [UUID]>" under "(libsimshim.dylib)", and the cache's (found by their offset in the cache) without
+// their image name. A tail call leaves the caller's x30 in place (musttail: a branch at any optimization level).
 static void d_impl(void* dso, os_log_t log, os_log_type_t type, const char* format, uint8_t* buf, uint32_t size)
 {
-	emit(log, type, format, buf, size);
-	if (!on()) _os_log_impl(dso, log, type, format, buf, size); // the real one crashes on a forced-enabled log
+	if (on()) {
+		emit(log, type, format, buf, size); // not the real one too: it crashes on a forced-enabled log
+		return;
+	}
+	__attribute__((musttail)) return real_os_log_impl(dso, log, type, format, buf, size);
 }
 DYLD_INTERPOSE(d_impl, _os_log_impl)
 static void d_error(void* dso, os_log_t log, os_log_type_t type, const char* format, uint8_t* buf, uint32_t size)
 {
-	emit(log, OS_LOG_TYPE_ERROR, format, buf, size);
-	if (!on()) _os_log_error_impl(dso, log, type, format, buf, size); // the real one crashes on a forced-enabled log
+	if (on()) {
+		emit(log, OS_LOG_TYPE_ERROR, format, buf, size);
+		return;
+	}
+	__attribute__((musttail)) return real_os_log_error_impl(dso, log, type, format, buf, size);
 }
 DYLD_INTERPOSE(d_error, _os_log_error_impl)
 static void d_fault(void* dso, os_log_t log, os_log_type_t type, const char* format, uint8_t* buf, uint32_t size)
 {
-	emit(log, OS_LOG_TYPE_FAULT, format, buf, size);
-	if (!on()) _os_log_fault_impl(dso, log, type, format, buf, size); // the real one crashes on a forced-enabled log
+	if (on()) {
+		emit(log, OS_LOG_TYPE_FAULT, format, buf, size);
+		return;
+	}
+	__attribute__((musttail)) return real_os_log_fault_impl(dso, log, type, format, buf, size);
 }
 DYLD_INTERPOSE(d_fault, _os_log_fault_impl)
 static void d_debug(void* dso, os_log_t log, os_log_type_t type, const char* format, uint8_t* buf, uint32_t size)
 {
-	emit(log, type, format, buf, size);
-	if (!on()) _os_log_debug_impl(dso, log, type, format, buf, size); // the real one crashes on a forced-enabled log
+	if (on()) {
+		emit(log, type, format, buf, size);
+		return;
+	}
+	__attribute__((musttail)) return real_os_log_debug_impl(dso, log, type, format, buf, size);
 }
 DYLD_INTERPOSE(d_debug, _os_log_debug_impl)

@@ -595,7 +595,11 @@ pub fn summaries_unprobed(sample_ms: u64) -> Vec<Summary> {
 }
 
 fn summaries_with(sample_ms: u64, probe: bool, keep: &dyn Fn(&Instance) -> bool) -> Vec<Summary> {
-    summaries_for(list().into_iter().filter(|i| keep(i)).collect(), sample_ms, probe, Poll::Full)
+    let insts: Vec<Instance> = list().into_iter().filter(|i| keep(i)).collect();
+    if insts.is_empty() {
+        return vec![];
+    }
+    summaries_for(insts, sample_ms, probe, Poll::Report(&report_snapshot()))
 }
 
 /// For a lease decision only state and health matter. Keep the full memory
@@ -863,8 +867,11 @@ pub fn share_scans(d: std::time::Duration) {
 
 pub(crate) type Snapshot = (std::time::Instant, std::sync::Arc<HashMap<u32, ProcRow>>);
 
+/// What a poll reads and samples: Readiness (lifecycle, a lease decision): phase and dirs only, from the phones'
+/// scopes where they can tell (readiness_snapshot); Boot (bootwatch, a pool's boot wait): a fresh scan of every
+/// process with CPU deltas, no PSS; Report: memory, CPU and GPU from the given table (a page's or a pool report's
+/// shared one, or a scan now).
 enum Poll<'a> {
-    Full,
     Readiness,
     Boot,
     Report(&'a Snapshot),
@@ -962,18 +969,43 @@ fn scope_matches(rows: &HashMap<u32, ProcRow>, dirs: &[String]) -> bool {
     dserver && rows.values().any(|r| r.comm == "backboardd" && r.ppid == pid)
 }
 
-fn readiness_snapshot(insts: &[Instance]) -> Option<Snapshot> {
+/// #402: the readiness poll's process table, decided per phone. A phone whose scope holds its whole chain
+/// (scope_matches) is read from its scope's pids; a phone with no sign that anything of it runs (`may_run`) needs no
+/// process at all: it is off. Any other phone (a scope still being joined, a boot not yet in its scope, a phone with no
+/// scope) needs the /proc scan, which then serves every phone. Without the second case, the stopped phones every
+/// `list()` holds made each lifecycle(&list()) scan.
+fn readiness_snapshot(insts: &[Instance]) -> Snapshot {
     let now = std::time::Instant::now();
     let mut rows = HashMap::new();
+    let mut starting = None;
     for inst in insts {
-        let unit = crate::oom::unit(&inst.state_dir)?;
-        let local = scan_pids(crate::oom::cgroup_pids(&crate::oom::cgroup_dir(&unit))?.into_iter());
-        if !scope_matches(&local, &inst.dir_forms()) {
-            return None;
+        let forms = inst.dir_forms();
+        let scope = crate::oom::unit(&inst.state_dir).and_then(|u| crate::oom::cgroup_pids(&crate::oom::cgroup_dir(&u)));
+        match scope.map(|pids| scan_pids(pids.into_iter())) {
+            Some(local) if scope_matches(&local, &forms) => rows.extend(local),
+            Some(_) => return snapshot(false),
+            None if may_run(inst, &forms, starting.get_or_insert_with(crate::limits::starting)) => return snapshot(false),
+            None => {}
         }
-        rows.extend(local);
     }
-    Some((now, std::sync::Arc::new(rows)))
+    (now, std::sync::Arc::new(rows))
+}
+
+/// Something of a phone with no live scope may run, so only a /proc scan can tell: its own prefix's darlingserver
+/// (.init.pid, crate::boot::container), a boot let through and still starting (its claim, crate::limits: from the
+/// gate until its container runs, which is in its scope from then), or a boot by hand in the default dirs. With the
+/// host limits off in this process's environment (X86SIM_LIMITS=0) its boots claim nothing: any phone may run.
+fn may_run(inst: &Instance, forms: &[String], starting: &std::collections::HashSet<String>) -> bool {
+    std::env::var("X86SIM_LIMITS").as_deref() == Ok("0")
+        || crate::boot::container::darlingserver_recorded(&inst.prefix)
+        || forms.iter().any(|f| starting.contains(f))
+        || in_default_dirs(forms)
+}
+
+/// The default state dir (var/run-a64) names this phone: a boot by hand with the default dirs runs it
+fn in_default_dirs(forms: &[String]) -> bool {
+    let dev = read(&format!("{}/device", repo_root().join("var/run-a64").display()));
+    forms.iter().any(|f| dev.trim() == f)
 }
 
 fn btime() -> f64 {
@@ -1139,7 +1171,7 @@ impl Monitor {
     }
 
     pub fn poll(&mut self, insts: &[Instance]) -> Vec<Status> {
-        self.poll_inner(insts, Poll::Full)
+        self.poll_inner(insts, Poll::Report(&snapshot(self.share)))
     }
 
     /// Start, stop and restart use the current phase, state directory and
@@ -1155,11 +1187,10 @@ impl Monitor {
     }
 
     fn poll_inner(&mut self, insts: &[Instance], poll: Poll<'_>) -> Vec<Status> {
-        let measure = matches!(poll, Poll::Full | Poll::Report(_));
+        let measure = matches!(poll, Poll::Report(_));
         let (now, procs) = match poll {
-            Poll::Full => snapshot(self.share),
             Poll::Boot => snapshot(false),
-            Poll::Readiness => readiness_snapshot(insts).unwrap_or_else(|| snapshot(false)),
+            Poll::Readiness => readiness_snapshot(insts),
             Poll::Report(s) => s.clone(),
         };
         let procs = &*procs;
@@ -1204,11 +1235,8 @@ impl Monitor {
             }
             // which state dir this boot uses: the one whose `device` file names this phone
             let mut state_dir = inst.state_dir.clone();
-            if !forms.iter().any(|f| read(&format!("{}/device", state_dir.display())).trim() == f) {
-                let def = repo_root().join("var/run-a64");
-                if forms.iter().any(|f| read(&format!("{}/device", def.display())).trim() == f) {
-                    state_dir = def;
-                }
+            if !forms.iter().any(|f| read(&format!("{}/device", state_dir.display())).trim() == f) && in_default_dirs(&forms) {
+                state_dir = repo_root().join("var/run-a64");
             }
             // the GPU helper this boot renders through: the socket its darlingserver was given (its own state dir's, or a
             // shared one from another phone's), not its own state dir's mtlvk.pid, which names no helper while sharing
@@ -1723,6 +1751,32 @@ mod orphan_tests {
         assert!(scope_matches(&rows, &dirs));
         assert!(!scope_matches(&rows, &["/real/var/device-a64-q".into()]));
         assert!(!scope_matches(&rows, &["/real/var/device-a64-other".into()]));
+    }
+
+    /// #402: a phone with no live scope is off without a /proc scan unless something of it may run: its prefix's
+    /// recorded darlingserver, or a boot's claim
+    #[test]
+    fn readiness_scans_only_for_phones_that_may_run() {
+        let dir = crate::aot::scratch().join(format!("t402-{}", std::process::id()));
+        let (dev, prefix) = (dir.join("var/device-a64-t402"), dir.join("a64prefix-t402"));
+        std::fs::create_dir_all(dev.join("data")).unwrap();
+        std::fs::create_dir_all(&prefix).unwrap();
+        std::fs::write(dev.join("sim.env"), "SIMULATOR_UDID=X\n").unwrap();
+        let mut inst = load(&dev);
+        (inst.prefix, inst.state_dir) = (prefix.clone(), dir.join("var/run-a64-t402"));
+        let forms = inst.dir_forms();
+        let limits_off = std::env::var("X86SIM_LIMITS").as_deref() == Ok("0");
+        assert_eq!(may_run(&inst, &forms, &Default::default()), limits_off, "nothing of it runs");
+        if !limits_off {
+            let (_, rows) = readiness_snapshot(std::slice::from_ref(&inst));
+            assert!(rows.is_empty(), "an off phone needs no process table");
+        }
+        // .init.pid naming a process that is no darlingserver of this prefix (this test)
+        std::fs::write(prefix.join(".init.pid"), format!("{}\n", std::process::id())).unwrap();
+        assert_eq!(may_run(&inst, &forms, &Default::default()), limits_off);
+        let real = std::fs::canonicalize(&dev).unwrap().display().to_string();
+        assert!(may_run(&inst, &forms, &std::collections::HashSet::from([real])), "a boot let through and starting");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// #293: a member folder left half made (only data/: no sim.env) is no device the list shows, but stop / device

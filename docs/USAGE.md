@@ -92,7 +92,9 @@ x86sim openurl https://example.com
 x86sim push com.example.myapp payload.json    # simulated remote notification
 x86sim location set 48.8584,2.2945            # also: routes and scenarios
 x86sim addmedia photo.jpg clip.mov
-x86sim log stream --app com.example.myapp
+x86sim log stream --process mobiletimerd --match AlarmKit   # any process's os_log, live (the phone's own log stream)
+x86sim log show --process SpringBoard --last 5m             # what logd stored; --app BUNDLEID, --level debug, --style
+x86sim log stream --app com.example.myapp                   # the app relaunched with its os_log formatted into a file
 x86sim logs com.example.myapp                 # its os_log and last crash report, symbolicated
 x86sim logs com.example.myapp --translator 200 --grep suspend:   # and its translator log's matching lines
 x86sim app-state com.example.myapp            # running? foreground / background / suspended, memory, last exit
@@ -113,6 +115,8 @@ x86sim --phone work snapshot                  # the screen as text (AGENT-TOOLS.
 x86sim screenshot shot.png
 x86sim io recordVideo --secs 10 out.mp4       # NVENC if it works, else x264; X86SIM_RECORD_ENCODER=<encoder>
 x86sim record start out.mp4                   # in the background; record stop finishes the file
+x86sim audio record --secs 5 out.wav          # what the phone plays, as a WAV: peak, RMS, where there was sound
+x86sim audio record start out.wav             # in the background; audio record stop finishes the WAV
 x86sim account status                         # the Apple Account sign-in (Xcode downloads, signing)
 ```
 
@@ -147,6 +151,16 @@ silence. The browser view plays a device's sound either way (below). How it work
 
 `X86SIM_AUDIO_LOG=1` (with or without `X86SIM_AUDIO`, at boot): the device's audio driver (libsimaudio) logs calls on its
 objects and unknown properties to each process's stderr.
+
+`x86sim audio [PHONE] record [--secs N] [--json] OUT.wav` records what a running device plays for N seconds (default
+10, at most 3600; with or without `X86SIM_AUDIO`; Ctrl-C ends it early): every output stream of its apps and the system,
+mixed into a 16-bit 48 kHz stereo WAV. It then prints the streams it heard, the peak and RMS level (dBFS) and the
+stretches that had sound (`sound at: 0.4-1.2s` or `nothing (silent)`), so a test can check an app's sounds without
+anyone listening. `--json` answers the [audio-record](JSON.md#audio-record) object, the same as MCP `sim_record_audio`.
+To record while you make the sound, as `x86sim record` does for the screen: `x86sim audio record start OUT.wav [--max
+S]` returns at once (it stops by itself after S seconds, default 300), then play the sound, then `x86sim audio record
+stop` finishes the WAV and answers the same object (`audio record status`: is it recording, for how long). Apple's
+simulator has no audio recording.
 
 ### Apple TV screen size
 

@@ -31,6 +31,7 @@ json::` (in tools/launcher) writes them.
 | [app-state](#app-state) | 1 | `x86sim app-state --json`, MCP app_state: what the apps are doing |
 | [ps](#ps) | 1 | `x86sim ps --json`, MCP sim_processes: a phone's guest processes |
 | [record](#record) | 1 | A recording's state (`x86sim record`, MCP sim_record_video action=start\|stop\|status); MCP sim_record_video secs=N: the finished file (stopped) |
+| [audio-record](#audio-record) | 1 | `x86sim audio record --json`, MCP sim_record_audio: what the phone played, as a WAV, with its levels and where there was sound |
 | [gpu](#gpu) | 1 | `x86sim gpu --json`, MCP sim_gpu: the host's GPUs and the device's GPU |
 | [translator](#translator) | 1 | `x86sim translator --json`, MCP sim_translator: a device's translator settings |
 | [capture](#capture) | 1 | `x86sim capture --json`, MCP sim_capture: one bundle |
@@ -457,7 +458,7 @@ One element on screen. Frames are in screen points (UIKit's, of the current inte
 <!-- fields record -->
 `record`
 
-A recording's state (`x86sim record`, MCP sim_record_video action=start|stop|status); MCP sim_record_video secs=N: the finished file (stopped)
+A recording's state (`x86sim record`, MCP sim_record_video action=start|stop|status; `x86sim audio record start|status`, MCP sim_record_audio action=start|status); MCP sim_record_video secs=N: the finished file (stopped)
 
 | field | type | present | meaning |
 |---|---|---|---|
@@ -471,6 +472,35 @@ A recording's state (`x86sim record`, MCP sim_record_video action=start|stop|sta
 | `recording` | boolean | always | the recorder is running |
 | `schema` | 1 | always | the layout version of this JSON |
 | `stopped` | boolean | optional | it ended: stop's answer |
+<!-- /fields -->
+
+### audio-record
+
+<!-- fields audio-record -->
+`audio-record`
+
+A recording of what the phone played, written as a WAV (`x86sim audio record --json`, MCP sim_record_audio)
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `bytes` | integer | always | its size |
+| `duration_ms` | integer | always | how long it recorded (less than asked when it was stopped early) |
+| `path` | string | always | the .wav: 16-bit PCM, 48 kHz stereo |
+| `peak_dbfs` | number | always | the loudest sample, dBFS (-120: silence) |
+| `phone` | string | always |  |
+| `rms_dbfs` | number | always | the whole recording's RMS level, dBFS (-120: silence) |
+| `schema` | 1 | always | the layout version of this JSON |
+| `sound` | [Span] | always | where there was sound (100 ms windows above -50 dBFS, gaps under 250 ms joined), in seconds from the start; empty: silent |
+| `streams` | integer | always | output streams the phone had open while it recorded (0: it played nothing) |
+
+`Span`
+
+A stretch with sound, in seconds from the recording's start
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `end` | number | always |  |
+| `start` | number | always |  |
 <!-- /fields -->
 
 ### gpu
