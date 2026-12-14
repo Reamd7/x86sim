@@ -1,0 +1,86 @@
+{
+  "$defs": {
+    "Span": {
+      "description": "A stretch with sound, in seconds from the recording's start",
+      "properties": {
+        "end": {
+          "format": "double",
+          "type": "number"
+        },
+        "start": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A recording of what the phone played, written as a WAV (`x86sim audio record --json`, MCP sim_record_audio)",
+  "properties": {
+    "bytes": {
+      "description": "its size",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "duration_ms": {
+      "description": "how long it recorded (less than asked when it was stopped early)",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "path": {
+      "description": "the .wav: 16-bit PCM, 48 kHz stereo",
+      "type": "string"
+    },
+    "peak_dbfs": {
+      "description": "the loudest sample, dBFS (-120: silence)",
+      "format": "double",
+      "type": "number"
+    },
+    "phone": {
+      "type": "string"
+    },
+    "rms_dbfs": {
+      "description": "the whole recording's RMS level, dBFS (-120: silence)",
+      "format": "double",
+      "type": "number"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    },
+    "sound": {
+      "description": "where there was sound (100 ms windows above -50 dBFS, gaps under 250 ms joined), in seconds from the start;\nempty: silent",
+      "items": {
+        "$ref": "#/$defs/Span"
+      },
+      "type": "array"
+    },
+    "streams": {
+      "description": "output streams the phone had open while it recorded (0: it played nothing)",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "phone",
+    "path",
+    "bytes",
+    "duration_ms",
+    "streams",
+    "peak_dbfs",
+    "rms_dbfs",
+    "sound"
+  ],
+  "title": "Recorded",
+  "type": "object"
+}

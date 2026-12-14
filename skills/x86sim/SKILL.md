@@ -179,6 +179,8 @@ x86sim --phone qa screenshot out.png --marks actionable   # only what tap acts o
 x86sim --phone qa screenshot el.png --target @e7          # one element, cropped with a margin
 x86sim --phone qa io recordVideo --secs 10 out.mp4
 x86sim --phone qa record start out.mp4         # in the background (at most 300 s, --max S); record stop finishes it
+x86sim --phone qa audio record --secs 5 out.wav   # what it plays: peak / RMS dBFS and "sound at: 0.4-1.2s" (or silent)
+x86sim --phone qa audio record start out.wav   # in the background; tap what plays the sound, then audio record stop
 ```
 
 To check pixels against a known-good image, compare instead of looking: `x86sim compare qa base.png --record-missing`
@@ -400,7 +402,7 @@ up only if the app sets `isInspectable = true` (as on Apple's simulator); Safari
 
 ## MCP
 
-The same features are MCP tools (`x86sim mcp`, stdio): `snapshot`, `tap`, `type`, `fill`, `set_value`, `drag`, `expect`, `batch`, `wait_for`, `sim_delete`, `app_state`, `sim_record_video` (`action=start|stop|status`), `screenshot`,
+The same features are MCP tools (`x86sim mcp`, stdio): `snapshot`, `tap`, `type`, `fill`, `set_value`, `drag`, `expect`, `batch`, `wait_for`, `sim_delete`, `app_state`, `sim_record_video` (`action=start|stop|status`), `sim_record_audio` (`action=start|stop|status`: a WAV and where there was sound), `screenshot`,
 `app_install`, `app_launch` (`args`, `env`), `pinch`, `sim_location`, `sim_privacy`, `sim_push`, `sim_addmedia`, `xctest_run`, `web_eval`, `phone_take`, `share_start`, `sim_ui`, `app_logs`, `dev_run`, `ax_audit`, `profile_start`, `net_log`, `sim_gpu`, `sim_translator`, `wait` and the rest (over 120 tools;
 docs/AGENT-TOOLS.md lists them by group; `tools/list` gives the exact list). Tools that act on a device take `phone`.
 
