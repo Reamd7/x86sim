@@ -881,7 +881,8 @@ pub fn record(ring: &Path, out: &Path, o: &Record, stop: &dyn Fn() -> bool, say:
         ffmpeg(&["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", &size, "-frames:v", "1", "-c:v", enc, "-pix_fmt", "yuv420p", "-f", "null", "-"])
             .is_ok_and(|o| o.status.success())
     };
-    let forced = std::env::var("X86SIM_RECORD_ENCODER").ok().filter(|e| !e.is_empty());
+    // X86SIM_RECORD_ENCODER (cli/lib/config.sh): ffmpeg's encoder, no probe
+    let forced = crate::config::get("X86SIM_RECORD_ENCODER");
     let enc = forced.as_deref().unwrap_or_else(|| pick_encoder(&String::from_utf8_lossy(&encoders.stdout), hw, sw, &works));
     let mut cmd = std::process::Command::new("ffmpeg");
     cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", &format!("{}x{h}", stride / 4), "-r", &o.fps.to_string()])
