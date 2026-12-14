@@ -189,7 +189,7 @@ impl Devices for Named {
             return None;
         }
         // its home screen within 300 s of the start, then a few seconds more for the services it starts
-        match crate::pool::wait_home(&crate::instance::load(dev).id, 300) {
+        match crate::pool::wait_home(&crate::instance::load(dev).id, 300, &mut |_| {}) {
             Ok(()) => {
                 std::thread::sleep(Duration::from_secs(5));
                 Some(dev.into())

@@ -1846,7 +1846,7 @@ impl<'c> Runner<'c> {
         // --parallel-clones-only: every worker on a clone, as Xcode (the device itself runs none)
         let want = if self.a.parallel_clones_only { groups.len() } else { groups.len() - 1 };
         if want > 0 && !model.is_empty() {
-            let _ = crate::pool::up(&pool, want, &crate::pool::UpOpts { model: model.clone(), os: ver.clone(), preset: None, reserve_mb: 0.0, force: false, watch: None, from: None, no_boot: false }, &mut |_| {});
+            let _ = crate::pool::up(&pool, want, &crate::pool::UpOpts { model: model.clone(), os: ver.clone(), preset: None, ..Default::default() }, &mut |_| {});
             for _ in 0..want {
                 let o = crate::pool::TakeOpts {
                     holder: format!("cli:{}", std::env::var("USER").unwrap_or_default()),

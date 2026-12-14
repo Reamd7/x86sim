@@ -915,6 +915,7 @@ One device for tools: what the hub shows on a card.
 | `paused` | boolean | optional | running and paused (x86sim pause / sim_pause): its processes are frozen, it keeps its memory and answers nothing until resumed |
 | `processes` | integer | always |  |
 | `responsive` | boolean or null | always | its SpringBoard answers (crate::liveness): None while not known (booting, or the shell never answered) |
+| `stalled` | string | optional | starting, but its boot stalled and the boot watchdog left it as it is: why (crate::bootwatch::stalled) |
 | `state` | string | always | "off" \| "starting" \| "running" \| "stopping", or "unresponsive": running, but SpringBoard has not answered for a while (`hung`; sim_restart) |
 | `unavailable` | string | optional | why the device can't boot on its runtime (Instance::unavailable) |
 | `uptime_ms` | integer or null | always |  |

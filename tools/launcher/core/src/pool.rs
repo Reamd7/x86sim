@@ -339,13 +339,13 @@ fn bring_up_as(id: &str, watch: Option<&str>, who: &Who, wait_s: u64) -> Result<
             std::thread::sleep(Duration::from_secs(5));
         }
     }
-    wait_home(id, 900)?;
+    wait_home(id, 900, &mut |_| {})?;
     if let Some(w) = watch {
         // the phone's start started it (pairs: together); one that is still off is started here
         if !running(w) {
             crate::sim::start_as(&var_dir(w), wait_s, who)?;
         }
-        wait_home(w, 900)?;
+        wait_home(w, 900, &mut |_| {})?;
     }
     Ok(())
 }
@@ -780,11 +780,12 @@ fn answers(inst: &Instance, s: &instance::Status) -> bool {
 }
 
 /// Waits until the phone is running, at its home screen and answering (restarting a stalled first boot once). A boot
-/// that failed (crate::boot::failure: its container never started the phone) ends the wait at once, with why.
-pub fn wait_home(id: &str, secs: u64) -> Result<()> {
+/// that failed (crate::boot::failure: its container never started the phone) or that the boot watchdog left stalled
+/// (crate::bootwatch::stalled) ends the wait at once, with why. `log`: its state every 30 s.
+pub fn wait_home(id: &str, secs: u64, log: &mut dyn FnMut(&str)) -> Result<()> {
     let t0 = Instant::now();
     let since = now() as f64 - 2.0;
-    let mut restarted = false;
+    let (mut restarted, mut said) = (false, t0);
     let mut mon = instance::Monitor::default();
     loop {
         let inst = instance::by_id(id).context("device vanished")?;
@@ -796,6 +797,13 @@ pub fn wait_home(id: &str, secs: u64) -> Result<()> {
                 if let Some(why) = crate::boot::failure(&s.state_dir, since) {
                     bail!("{id} did not start: {why}");
                 }
+            }
+            if let Some(why) = crate::bootwatch::stalled(&s.state_dir).filter(|_| s.phase == instance::Phase::Starting) {
+                bail!("{id}: its boot {why}");
+            }
+            if said.elapsed().as_secs() >= 30 {
+                said = Instant::now();
+                log(&format!("{}: {:?}, {} s into its boot, no home screen yet", inst.name, s.phase, s.uptime_s.unwrap_or(0.0) as u64));
             }
             // once, and not when the boot watchdog (bootwatch.rs) just did
             if !restarted && instance::first_boot_stalled(s) && !crate::bootwatch::restarted_recently(&inst.dir) {
@@ -848,7 +856,7 @@ pub fn prepare_template(tpl: &Instance, log: &mut dyn FnMut(&str)) -> Result<()>
     log(&format!("preparing {}: first boot (once; its clones skip it)", tpl.name));
     opt_in_ksm();
     crate::sim::start(&tpl.dir)?;
-    let r = wait_home(&tpl.id, 1200);
+    let r = wait_home(&tpl.id, 1200, log);
     crate::sim::stop(&tpl.dir)?;
     r?;
     // its stop must be complete before it is copied
@@ -870,6 +878,9 @@ pub struct UpOpts {
     pub from: Option<String>,
     /// make the members, boot none (a take that waits boots one that is off)
     pub no_boot: bool,
+    /// at a host limit, wait up to this many seconds in the boot queue for room (crate::limits), as a take does; 0:
+    /// stop there
+    pub wait_s: u64,
 }
 
 /// The pool's template made from a saved state (core saved.rs restore), when it has none yet; the pool takes
@@ -984,7 +995,7 @@ pub fn up(pool: &str, n: usize, o: &UpOpts, log: &mut dyn FnMut(&str)) -> Result
     let mut failed = vec![];
     // a member whose boot failed: off, why in its note; the next one is booted
     let mut boot = |id: &str, watch: Option<&str>, log: &mut dyn FnMut(&str)| -> Result<bool> {
-        match bring_up(id, watch) {
+        match bring_up_as(id, watch, &Who::me("pool"), o.wait_s) {
             Ok(()) => Ok(true),
             Err(e) => {
                 log(&format!("{}: not booted: {e:#}", id.strip_prefix("device-a64-").unwrap_or(id)));
@@ -1027,8 +1038,11 @@ pub fn up(pool: &str, n: usize, o: &UpOpts, log: &mut dyn FnMut(&str)) -> Result
         })?;
         // the host limits (crate::limits: devices running, free memory, load) always; --force does not pass them
         if let Err(e) = crate::limits::check(Some(&member_dir(&format!("{pool}-{i}")))) {
-            log(&format!("stopping at {} of {n} devices: {e:#}", up.len()));
-            break;
+            if o.wait_s == 0 {
+                log(&format!("stopping at {} of {n} devices: {e:#} (--wait S waits for room)", up.len()));
+                break;
+            }
+            log(&format!("{pool}-{i}: waiting up to {} s for room: {e:#}", o.wait_s));
         }
         let avail = crate::limits::mem_available_mb();
         let reserve = if o.reserve_mb > 0.0 { o.reserve_mb } else { default_reserve_mb() };
@@ -1363,7 +1377,13 @@ fn none_free(pool: &str, s: &PoolStatus, wait_s: u64, waited_s: u64, booted_only
 }
 
 fn member_of(st: &State, phone: &str) -> Result<String> {
-    let inst = instance::find(phone).with_context(|| format!("no device {phone:?}"))?;
+    // a name devices share: this pool's member of that name (#454), else an error naming them
+    let shared = instance::ambiguous(phone).map(|dirs| dirs.into_iter().find(|d| st.members.contains_key(&*d.file_name().unwrap_or_default().to_string_lossy())));
+    let inst = match shared {
+        Some(Some(d)) => instance::load(&d),
+        Some(None) => bail!("{}", instance::ambiguous_error(phone).unwrap_or_default()),
+        None => instance::find(phone).with_context(|| format!("no device {phone:?}"))?,
+    };
     // a member's paired watch names its member (released, renewed together)
     if let Some(m) = st.members.values().find(|m| m.watch.as_deref() == Some(inst.id.as_str())) {
         return Ok(m.id.clone());

@@ -13,6 +13,9 @@ mod translator;
 
 fn pick(phone: Option<&str>) -> Result<instance::Instance> {
     if let Some(k) = phone {
+        if let Some(e) = instance::ambiguous_error(k) {
+            bail!(e);
+        }
         return instance::find(k).ok_or_else(|| anyhow!("no device {k:?} (devices: {})", instance::list().iter().map(|i| i.name.clone()).collect::<Vec<_>>().join(", ")));
     }
     if let Ok(d) = std::env::var("X86SIM_DEVICE") {

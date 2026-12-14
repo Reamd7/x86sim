@@ -105,7 +105,7 @@ when it may write the setting, and otherwise says to run `x86sim pool ksm idle` 
 | MCP `sim_start` | refused with the reason; `wait_s` waits in the queue for up to that long |
 | MCP `sim_restart`, `x86sim restart NAME`, `x86sim aot sim restart` | the device keeps its slot across the restart; refused only if it was not running and there is no room |
 | `x86sim start NAME [--wait S]` | refused (exit 1, the reason), or waits in the queue for up to S seconds |
-| `x86sim pool up N` | boots as many as fit and stops there, saying why (as for memory). `--force` passes the pool's own memory reserve, never the host limits. Its reserve is the larger of 3 GB and `X86SIM_MIN_FREE_MEM` |
+| `x86sim pool up N` | boots as many as fit and stops there, saying why (as for memory); `--wait S` waits up to S s per device in the queue for room instead (as `pool take --wait`). `--force` passes the pool's own memory reserve, never the host limits. Its reserve is the larger of 3 GB and `X86SIM_MIN_FREE_MEM` |
 | `x86sim test` (clones), stand-in `xcodebuild` | go through the pool: fewer clones, the rest of the tests run on the device itself |
 | `x86sim ctl boot` by hand | exit 3 with the reason; `X86SIM_LIMITS_WAIT=S` waits in the queue for up to S seconds |
 | MCP `phone_take`, `x86sim pool take` | a free device of the pool, or with `wait_s` / `--wait` its queue (below) |

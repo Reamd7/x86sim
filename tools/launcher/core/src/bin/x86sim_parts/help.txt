@@ -317,7 +317,8 @@ Limits (docs/LIMITS.md; every boot checks them: the hub, MCP, pool, x86sim test,
                        freeze a running device (no CPU, its memory kept) / let it run on where it was, with no boot
 
 Pool (devices kept booted for agents / CI; `x86sim pool help`)
-  pool up N [--model M] [--preset lean] [--no-boot]   clone and boot N devices (memory permitting)
+  pool up N [--model M] [--preset lean] [--no-boot] [--wait S]
+                       clone and boot N devices (memory permitting; --wait: at a host limit, wait for room)
   pool take [--ttl S] [--reset none|apps|restart|erase] [--pid PID|--hold-parent] [--wait S] [--booted-only]
                        a booted free device's name; the lease ends at the TTL or when the holder process exits
   pool release PHONE [--reset MODE] | renew PHONE | status | prune | down [--delete] | ksm [on|off]
@@ -326,7 +327,8 @@ Pool (devices kept booted for agents / CI; `x86sim pool help`)
 Tools
   mcp                  the MCP server for AI agents (stdio): claude mcp add x86sim -- /path/to/x86sim mcp
   aot [--jc DIR] [--device D] status|update|build|config|features|sim|check|setup ...
-                       the pre-translated (AOT) image, feature toggles, sim control
+                       the pre-translated (AOT) image, feature toggles (features set ID on|off), sim control
+                       (`x86sim aot help` for all)
   ctl TOOL [ARGS]      the device-driving tools the boot and scripts run (`x86sim ctl help`)
   version | --version  this x86Sim's version (and its Darling build)
   update [--check] [--channel stable|pre|auto] [--json]
