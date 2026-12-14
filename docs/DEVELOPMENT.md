@@ -201,6 +201,24 @@ older `metal-toolchain.py` left in `sdks/metal-<build>/` is still found. The vis
 A committed binary can be checked against its source this way too: rebuild it and compare (the only differences
 should be the LC_UUID, the code signature and clang's temp-object names in the debug map).
 
+## Change-fit checks
+
+`tests/ci/fit.sh` (CI's `fit` job on every pull request; a second or two, no phone, no SDK) checks that a change fits
+the project; run it before pushing (`--base REV` to compare with something other than origin/main):
+
+- **Settings documented** (`env_knobs.py`): every `X86SIM_*` / `MTLVK_*` variable the code reads is named in
+  `docs/*.md`, `x86sim.env.example` or the CLI help. `tests/ci/env-knobs.baseline` lists the ones that were not when
+  the check came in; document one and drop its line, never add one.
+- **Architecture rules** (`arch_lint.py`, `arch-rules.toml`): only the files listed there read cgroup membership, spell
+  out the Darwin SDK path (`dev::darwin_bundle()`), stop processes by pattern (`pkill`/`killall`/`pgrep -f`; AGENTS.md)
+  or put script files in `/tmp`. A new site is a review question: use the shared helper, or add the file with its reason.
+- **Guest binaries with their sources** (`guest_binaries.py`, `guest-binaries.toml`): CI cannot rebuild the binaries
+  above (their SDKs come from Xcode.xip), so it checks that a source change comes with a rebuild of every platform's
+  binary, that a binary changes only with its source, that each is built for its directory's platform, that a changed
+  one carries no home-directory path, and that the `*.src` hashes beside xcrt, simswt and coremlc are current. A
+  deliberate exception (a comment-only change, a rebuild fixing an older build) is a line in the pull request's
+  description or a commit message: `Guest-binaries: <group> <why>`.
+
 ## Counting a port round
 
 A port round reports the Rust it added against the Python and shell it replaced. `tools/count_round.py BASE` counts,

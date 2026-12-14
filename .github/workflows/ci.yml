@@ -48,3 +48,16 @@ jobs:
             tools/launcher/web/target
           key: web-${{ runner.os }}-${{ hashFiles('tools/launcher/web/Cargo.lock', 'tools/launcher/web/rust-toolchain.toml', 'build/web.sh') }}
       - run: build/web.sh --check
+  fit:
+    # the change fits the project (tests/ci/fit.sh: knobs documented, architecture rules, guest binaries with their
+    # sources): seconds, no build. fetch-depth 2: a pull request's merge commit and the base it is compared with
+    if: github.event.action != 'labeled' || github.event.label.name == 'appimage'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - run: tests/ci/fit.sh

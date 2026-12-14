@@ -1,0 +1,91 @@
+# x86Sim: "only these files may do X" (tests/ci/arch_lint.py). A rule's pattern is a Python regex matched per line
+# (whole-line comments are skipped); files and exclude are globs (* crosses directories; "shell" = any shell script,
+# extensionless ones included); allow lists the files that may match, each with why. A new site is a review question:
+# use the helper the rule's fix names, or add the file here with its reason and let the reviewer decide.
+
+[[rule]]
+name = "cgroup-membership"
+# which processes are in a phone's scope: cgroup.procs, and a process's own cgroup from /proc/<pid>/cgroup
+pattern = 'cgroup\.procs|/proc/[^"\s]*/cgroup\b|file\("cgroup"\)'
+files = ["*.rs", "*.c", "*.py", "shell"]
+fix = "find a process's cgroup with boot::proc::Proc::cgroup() and a scope's processes with the existing readers listed in tests/ci/arch-rules.toml (services/jetsam.rs cgroup_pids), not a new cgroup.procs / /proc/<pid>/cgroup reader"
+allow = [
+  "tools/launcher/core/src/boot/proc.rs",       # Proc::cgroup(): the process-to-cgroup helper
+  "tools/launcher/core/src/boot/container.rs",  # join_scope: moves the phone's processes into its scope (writes cgroup.procs)
+  "tools/launcher/core/src/services/jetsam.rs", # phone_cgroup / cgroup_pids: the scope's processes, recursively (#308)
+  "tools/launcher/core/src/instance.rs",        # readiness_snapshot: one scope's pids (debt: could use jetsam's cgroup_pids)
+  "tools/launcher/core/src/simctl.rs",          # Guest::of: the launchd's scope first (debt: same)
+  "tools/launcher/core/src/cachefw.rs",         # its own cgroup's memory.max (room, not membership)
+  "tools/launcher/core/src/boot/mtlvk.rs",      # a test: mtlvk starts outside the phone's scope
+  "linux/mtlvk/src/conn.rs",                    # mtlvk (its own crate): the client's scope for its memory budget
+  "tools/debug/zeropages.py",                   # a debugging tool
+  "tests/arm64/gate/simcost.sh",                # a measurement script
+]
+
+[[rule]]
+name = "darwin-sdk-path"
+pattern = 'swiftpm/swift-sdks'
+files = ["*.rs", "*.py", "*.mjs", "shell"]
+fix = "find the Darwin SDK bundle through dev::darwin_bundle() / sdk_bundle() (scripts: X86SIM_DARWIN_SDK or `x86sim dev` commands), not a hard-coded swiftpm/swift-sdks path"
+allow = [
+  "tools/launcher/core/src/dev/mod.rs", # darwin_bundle() / sdk_bundle() themselves
+  "build/mac-build-arm64-shims.sh",     # simswt: shell has no darwin_bundle(); X86SIM_XCTEST_PLATFORMS overrides it
+  "tests/apps/build-ipa.sh",            # same, X86SIM_DARWIN_SDK overrides it
+  "tests/dev/device_e2e.py",            # the e2e rigs lay out a fake HOME where the product looks
+  "tests/dev/flutter_e2e.py",
+  "tests/dev/setup_rig.py",
+  "tests/dev/ship_e2e.py",
+]
+
+[[rule]]
+name = "kill-by-pattern"
+pattern = '\b(?:pkill|killall)\b|\bpgrep\s+(?:-\w+\s+)*-\w*f'
+files = ["*.rs", "*.c", "*.m", "*.py", "*.mjs", "*.js", "shell"]
+fix = "stop a process by its PID (the one you started: $!, a pidfile, the pid a tool returns), never by pattern: pkill/killall/pgrep -f also match your own shell and other people's processes (AGENTS.md: Stopping processes)"
+allow = [
+  "tools/launcher/core/src/dev/device/mod.rs",             # `pymobiledevice3 developer dvt pkill --bundle`: an app on a real device, by bundle id
+  "tools/launcher/core/src/dev/device/lldb.rs",            # same
+  "tests/dev/fixtures/device/stubs/pymobiledevice3",       # the device e2e's stand-ins for that command
+  "tests/dev/fixtures/device/stubs/sudo",                  # (stops the stub tunnel by its pidfile)
+  "tests/dev/device_e2e.py",                               # a regex over the stubs' call log
+  "tools/debug/xpcproxy_error.sh",                         # debt: finds (does not kill) launchd_sim with pgrep -f
+]
+
+[[rule]]
+name = "tmp-files"
+# a path in /tmp (not /var/tmp, $TMPDIR, mktemp without a template, or a guest's /private/tmp)
+pattern = '(?<![\w.:$/-])/tmp\b'
+files = ["shell", "*.py", "*.mjs"]
+exclude = ["host/*", "tests/arm64/*"]
+fix = "put work files under $TMPDIR / mktemp (or ~/scratch/<task>), not /tmp: it is RAM (AGENTS.md: Temporary files). A path on the Mac or in the guest is fine: allow the file in tests/ci/arch-rules.toml with that reason"
+allow = [
+  # the Mac side (ssh, or the mac() stand-in that runs the same script here: build/linux-env.sh): /tmp on that machine
+  "build/mac-build-arm64-shims.sh",
+  "build/mac-build-diag.sh",
+  "build/mac-build-simhost.sh",
+  "tests/apps/build.sh",
+  "tests/apps/KeyboardDismiss/mac.sh",
+  "tests/apps/OpenURL/mac.sh",
+  "tests/apps/XCTestDemo/build.sh",
+  "tests/apps/sdkcov/ref-mac.sh",
+  "tests/apps/x86unity/build-unity.sh",
+  "tests/apps/x86vo/build-vo.sh",
+  "tests/apps/x86wcpair/run.sh",
+  "tests/dev/actool_e2e.py",
+  "tests/dev/fixtures/assetsym/mac/mac-all.sh",
+  "tests/dev/fixtures/intentbuilder/_make/mac-gen.sh",
+  "tests/ipclat/ref-mac.sh",
+  "tests/lldb/build-app.sh",
+  "tests/lldb/build-swift-app.sh",
+  "tests/web/webcov/run.sh",
+  "tests/xcresult/check.py",
+  # not a file this makes: a path it matches, refuses or names
+  "tests/ax/tools_e2e.py",             # a path the tool must refuse (never written)
+  "tests/dev/device_e2e.py",           # normalizes the stubs' /tmp paths in a call log
+  "tests/dev/devrig.py",               # docstring: why it is not in /tmp
+  "tests/xctest-parity/parity.py",     # a prefix test on paths
+  # debt: small, short-lived, or a CI runner's
+  "build/release/deps-ubuntu.sh",      # llvm.sh on a CI runner / container
+  "tests/apps/sdkcov/build.sh",        # generated sources (mktemp -d /tmp/...); should take $TMPDIR
+  "tools/debug/memcat.py",             # X86SIM_A64_AOT_HUGE_DIR's default
+]
