@@ -70,9 +70,8 @@ Do not "fix" these by building or committing them; each is deliberate.
     work carried over by hand.
   - A commit no AI model touched has none.
 - **End every pull request an AI model helped write with a line naming the models used.**
-- **Hold contributors' pull requests to the same rule.** One whose commits or description lack it gets the
-  `waiting: author` label and is not merged until the commits are amended (`git commit --amend` / `git rebase -i`,
-  adding the trailers), force-pushed, and the description updated. Reviewing it can go ahead meanwhile.
+- **Ask contributors for it, but don't hold their pull requests for it.** A review of a pull request without the
+  credit asks for it; the pull request is reviewed and merged as usual.
 
 ## 6. Reuse before you build
 
