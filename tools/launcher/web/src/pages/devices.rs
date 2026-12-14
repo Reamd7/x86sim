@@ -264,12 +264,10 @@ fn DeviceTable(phones: Vec<Phone>, pools: Vec<serde_json::Value>) -> Element {
 /// A device's row; a pool's member keeps to Open (the pool's own controls are in the list view, as for its row there)
 #[component]
 fn DeviceTableRow(p: Phone, member: Option<(String, serde_json::Value)>) -> Element {
-    let h = hub();
-    let owner = h.owner();
-    let mut over = use_signal(|| false);
+    let target = use_drop_install();
     let running = p.state == "running";
     let mem = p.memory_mb.unwrap_or(0.0);
-    let ring = if over() { "ring-2 ring-inset ring-blue-600 dark:ring-blue-500" } else { "" };
+    let ring = target.ring();
     let pd = p.clone();
     let gpu_tip = p.gpu.as_ref().map(|g| format!("GPU {}", g.name)).unwrap_or_default();
     let shown_state = p.shown_state();
@@ -279,9 +277,9 @@ fn DeviceTableRow(p: Phone, member: Option<(String, serde_json::Value)>) -> Elem
     let up_txt = fmt::up(p.uptime_ms.map(|ms| ms as f64 / 1000.0));
     rsx! {
         tr { class: "hover:bg-zinc-50 dark:hover:bg-zinc-800/40 {ring}", "data-device": "{p.id}",
-            ondragover: move |e| if owner { e.prevent_default(); over.set(true) },
-            ondragleave: move |_| over.set(false),
-            ondrop: move |e| if owner { e.prevent_default(); over.set(false); drop_install(pd.clone(), e) },
+            ondragover: move |e| target.over(e),
+            ondragleave: move |_| target.leave(),
+            ondrop: move |e| target.on(pd.clone(), e),
             td { class: "px-4 py-2",
                 div { class: "flex items-center gap-2",
                     Dot { state: shown_state.clone(), class: "sm:hidden" }
@@ -295,7 +293,7 @@ fn DeviceTableRow(p: Phone, member: Option<(String, serde_json::Value)>) -> Elem
                                 {
                                     let (l, tone) = crate::pages::pools::look(m);
                                     let tip = match m["holder"].as_str() {
-                                        Some(h) => format!("By {h}{}", m["expires_in_ms"].as_i64().map(|ms| ms / 1000).map(|s| format!(" · {}:{:02} left", s / 60, s.max(0) % 60)).unwrap_or_default()),
+                                        Some(h) => format!("By {h}{}", crate::pages::pools::left(m).map(|l| format!(" · {l}")).unwrap_or_default()),
                                         None => m["note"].as_str().unwrap_or("").to_string(),
                                     };
                                     rsx! { if l != "Off" && l != "Ready" { Badge { tone, tip, "{l}" } } }
@@ -332,12 +330,10 @@ fn DeviceTableRow(p: Phone, member: Option<(String, serde_json::Value)>) -> Elem
 /// runs, badges, and its actions. An app file dropped on it installs it (owner).
 #[component]
 fn DeviceRow(p: Phone) -> Element {
-    let h = hub();
-    let owner = h.owner();
-    let mut over = use_signal(|| false);
+    let target = use_drop_install();
     let running = p.state == "running";
     let mem = p.memory_mb.unwrap_or(0.0);
-    let ring = if over() { "ring-2 ring-inset ring-blue-600 dark:ring-blue-500" } else { "" };
+    let ring = target.ring();
     let pd = p.clone();
     // memory and CPU while it runs (its GPU in the tooltip)
     let stats = [(mem > 0.0).then(|| fmt::mem(mem)), running.then(|| format!("{}% CPU", p.cpu_pct.unwrap_or(0.0).round()))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
@@ -345,9 +341,9 @@ fn DeviceRow(p: Phone) -> Element {
     let state = crate::fmt::state_label(&p.shown_state());
     rsx! {
         li { class: "flex min-h-11 items-center gap-3 px-4 py-1.5 text-sm hover:bg-zinc-50 dark:hover:bg-zinc-800/40 {ring}", "data-device": "{p.id}",
-            ondragover: move |e| if owner { e.prevent_default(); over.set(true) },
-            ondragleave: move |_| over.set(false),
-            ondrop: move |e| if owner { e.prevent_default(); over.set(false); drop_install(pd.clone(), e) },
+            ondragover: move |e| target.over(e),
+            ondragleave: move |_| target.leave(),
+            ondrop: move |e| target.on(pd.clone(), e),
             // the name first: it keeps 10rem and grows with the model column, which gives way before it does; its state
             // is the dot before it (green and glowing while it runs), and words for assistive technology
             div { class: "flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 sm:flex-nowrap",
@@ -466,6 +462,43 @@ fn Actions(p: Phone, #[props(default = true)] fixed_w: bool) -> Element {
                     MenuItem { danger: true, disabled: !off || p.default, tip: if p.default { "The main device stays" } else { stop_first }, onclick: move |_| dialogs::open("remove", Some(p7.clone())), "Remove…" }
                 }
             }
+        }
+    }
+}
+
+/// A device row as a drop target: an app file dropped on it installs it (owner only), the row ringed while one is over it
+#[derive(Clone, Copy)]
+struct DropInstall {
+    owner: bool,
+    hovered: Signal<bool>,
+}
+
+fn use_drop_install() -> DropInstall {
+    DropInstall { owner: hub().owner(), hovered: use_signal(|| false) }
+}
+
+impl DropInstall {
+    fn ring(&self) -> &'static str {
+        if (self.hovered)() {
+            "ring-2 ring-inset ring-blue-600 dark:ring-blue-500"
+        } else {
+            ""
+        }
+    }
+    fn over(mut self, e: DragEvent) {
+        if self.owner {
+            e.prevent_default();
+            self.hovered.set(true);
+        }
+    }
+    fn leave(mut self) {
+        self.hovered.set(false);
+    }
+    fn on(mut self, p: Phone, e: DragEvent) {
+        if self.owner {
+            e.prevent_default();
+            self.hovered.set(false);
+            drop_install(p, e);
         }
     }
 }
