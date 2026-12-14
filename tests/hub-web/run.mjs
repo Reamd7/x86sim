@@ -263,13 +263,24 @@ ok(await waitFor("(() => { const o = document.querySelector('.screenwrap .overla
   "Screen: a device that is off says Off, frame ring or not");
 // a stream of the width the page asks for (the room's, down to a multiple of 16) is shown pixel for pixel: the canvas
 // is the stream's size in the display's pixels; any other stream fills the room
-ok(await ev(`(() => { const e = window.__x86simEngine, c = e.o.canvas, was = [e.fw, e.fh], d = devicePixelRatio;
+ok(await ev(`(() => { const e = window.__x86simEngine, c = e.o.canvas, was = [e.fw, e.fh, e.res], d = devicePixelRatio;
+  e.res = 0;
   const scr = ({ ...e.phoneInfo, ...e.info }).screen, room = e.roomWidth(), w = e.wantWidth(), hOf = (x) => Math.floor((scr[1] * x) / scr[0]) & ~1;
   e.setSize(w, hOf(w)); const a = c.getBoundingClientRect();
   e.setSize(w - 64, hOf(w - 64)); const b = c.getBoundingClientRect();
-  e.setSize(was[0], was[1]);
+  e.setSize(was[0], was[1]); e.res = was[2];
   return room > 0 && w <= room && room - w < 16 && Math.abs(a.width * d - w) < 0.01 && Math.abs(a.height * d - hOf(w)) < 0.01 && b.width * d > room - 1.5; })()`),
   "Screen: a stream of the room's width is shown pixel for pixel, another fills the room");
+// Resolution: Auto until chosen. Sharp asks for twice the room's width (the device's own where it has fewer pixels)
+// whatever Quality's cap, and a stream of twice the room's width is shown at exactly half its size
+ok(await ev(`(() => { const e = window.__x86simEngine, c = e.o.canvas, was = [e.fw, e.fh, e.res, e.quality], d = devicePixelRatio;
+  const scr = ({ ...e.phoneInfo, ...e.info }).screen, own = Math.min(...scr), room = e.roomWidth(), hOf = (x) => Math.floor((scr[1] * x) / scr[0]) & ~1;
+  e.res = 1; e.quality = 0; const w = e.wantWidth(), two = Math.floor((2 * room) / 16) * 16;
+  e.setSize(two, hOf(two)); const a = c.getBoundingClientRect();
+  e.setSize(was[0], was[1]); [e.res, e.quality] = [was[2], was[3]];
+  return was[2] === 0 && w === (two <= own ? two : Math.ceil(own / 16) * 16) && Math.abs(a.width * d - two / 2) < 0.01 && Math.abs(a.height * d - hOf(two) / 2) < 0.01; })()`),
+  "Stream: Sharp is twice the room's width, shown at exactly half its size");
+ok(await ev("(() => { const e = window.__x86simEngine; e.setRes(0); const kept = JSON.parse(localStorage.getItem('x86sim_prefs')).res === 0; e.setRes(1); const one = JSON.parse(localStorage.getItem('x86sim_prefs')).res === 1; e.setRes(0); return kept && one; })()"), "…a chosen Resolution is kept");
 ok(await ev("(() => { const ls = [...document.querySelectorAll('#dv-logbox .ll')]; return ls.every(l => l.getBoundingClientRect().height <= 19); })()"), "…one line per entry");
 ok(await ev("(() => { const l = [...document.querySelectorAll('#dv-logbox .ll')].find(l => l.innerText.includes('END')); const m = l.querySelector('.lm'); return m.scrollWidth > m.clientWidth + 5; })()"), "…a long entry cut short");
 ok(await ev("[...document.querySelectorAll('#dv-logbox .ll')].every(l => !l.hasAttribute('title') && !l.hasAttribute('data-tip'))"), "…no tooltip over the lines");
