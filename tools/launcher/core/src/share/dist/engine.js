@@ -49,6 +49,8 @@ class Engine {
   duoLoading = false;
   hingeSyncs = new Set();
   connW = 0;
+  // when the engine was made (follow)
+  born = 0;
   fw = 0;
   fh = 0;
   pointerMode = false;
@@ -83,6 +85,7 @@ class Engine {
 
   constructor(o) {
     this.o = o;
+    this.born = performance.now();
     const p = prefsGet();
     this.codec = p.codec === "jpeg" || !this.canH264 ? "jpeg" : "h264";
     this.quality = p.quality ?? 1;
@@ -92,7 +95,7 @@ class Engine {
     // desynchronized: frames reach the screen without waiting for the compositor (?nodesync for screenshot tools, which
     // don't see such a canvas)
     this.ctx2d = o.canvas.getContext("2d", { alpha: false, desynchronized: !new URLSearchParams(location.search).has("nodesync") });
-    this.ro = new ResizeObserver(() => this.fit());
+    this.ro = new ResizeObserver(() => { this.fit(); this.follow(); });
     this.ro.observe(o.stage);
     this.bindInput(o.canvas);
     document.addEventListener("paste", this.onPaste);
@@ -100,7 +103,9 @@ class Engine {
     // a bigger window asks for a sharper stream (reconnect when the wanted width changes by a third)
     this.timers.push(window.setInterval(() => {
       const w = this.wantWidth();
-      if ((this.lastW && Math.abs(w - this.lastW) / this.lastW > 0.33) || (this.connW && Math.abs(w - this.connW) / this.connW > 0.33)) this.connect();
+      // a large change at once; a small one when the window has stopped changing (the same width twice): the stream
+      // is then the room's own size again, and the screen is shown pixel for pixel (fit)
+      if ((this.lastW && Math.abs(w - this.lastW) / this.lastW > 0.33) || (this.connW && Math.abs(w - this.connW) / this.connW > 0.33) || (this.connW && w !== this.connW && w === this.lastW)) this.connect();
       this.lastW = w;
     }, 2000));
     window.__x86simEngine = this;
@@ -129,14 +134,23 @@ class Engine {
     if (c) for (const [k, v] of Object.entries(a)) v == null || v === "" ? c.removeAttribute(k) : c.setAttribute(k, v);
   }
   setSendTab(on) { this.sendTab = !!on; }
-  setToolsWidth(w) { this.toolsW = w; this.fit(); }
-  setPair(pv) { this.pairView = pv || null; this.fit(); }
+  setToolsWidth(w) { this.toolsW = w; this.fit(); this.follow(); }
+  setPair(pv) { this.pairView = pv || null; this.fit(); this.follow(); }
+  // The first socket is opened before the page has laid itself out (the device's size, the tools beside the screen):
+  // in the page's first moments the stream follows the room at once, so it starts at the room's width. Later the
+  // timer above follows it, once the window has stopped changing.
+  follow() {
+    if (!this.alive || !this.connW || performance.now() - this.born > 1500) return;
+    const w = this.wantWidth();
+    if (w !== this.connW) { this.lastW = w; this.connect(); }
+  }
   pair() { return this.pairView || (this.o.pair ? this.o.pair() : null); }
 
   setPhone(p) {
     const first = !this.phoneInfo;
     this.phoneInfo = p;
     if (first) { this.lastW = this.wantWidth(); }
+    this.follow();
     this.fit();
   }
 
@@ -149,6 +163,26 @@ class Engine {
   send(o) { if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(o)); }
 
   // ---- sizing: the canvas keeps the stream's aspect inside the stage
+  // CSS pixels per pixel of a picture w x hh that fills the stage beside the tools and the pair's view
+  scale(w, hh) {
+    const tw = this.toolsW ?? (this.o.toolsWidth ? this.o.toolsWidth() : 0);
+    const pv = this.pair();
+    const r = this.o.stage.getBoundingClientRect(), m = innerWidth <= 760 ? 28 : 64;
+    const pw = pv && pv.el.offsetWidth ? pv.el.offsetWidth + 14 : 0;
+    return Math.min((r.width - m - (tw ? tw + 14 : 0) - pw) / w, (r.height - m) / hh);
+  }
+  // The widest the screen can be shown, in the display's own pixels: the device's own shape (not the stream's, which
+  // is rounded), turned as the stream is. 0 where it isn't the stage alone that sizes the screen (a pair at one
+  // scale, the 3D view) or the device's size is not known.
+  roomWidth() {
+    const info = { ...this.phoneInfo, ...this.info };
+    const scr = info?.screen, pv = this.pair();
+    if (this.duo || !Array.isArray(scr) || !(scr[0] > 0 && scr[1] > 0)) return 0;
+    if (pv && Array.isArray(info?.pt) && Array.isArray(pv.pt())) return 0;
+    let [w, hh] = scr;
+    if (this.fw && this.fh && (this.fw > this.fh) !== (w > hh)) [w, hh] = [hh, w];
+    return Math.max(0, Math.floor(w * this.scale(w, hh) * (window.devicePixelRatio || 1)));
+  }
   fit() {
     const { stage, canvas, wrap } = this.o;
     const tw = this.toolsW ?? (this.o.toolsWidth ? this.o.toolsWidth() : 0);
@@ -164,8 +198,7 @@ class Engine {
     // before the first frame and without the device's size (an off device): a phone's shape, fitted all the same
     const w = this.fw || (scr && scr[0]) || 390, hh = this.fh || (scr && scr[1]) || 844;
     const r = stage.getBoundingClientRect(), m = innerWidth <= 760 ? 28 : 64;
-    const pw = pv && pv.el.offsetWidth ? pv.el.offsetWidth + 14 : 0;
-    let s = Math.min((r.width - m - (tw ? tw + 14 : 0) - pw) / w, (r.height - m) / hh);
+    let s = this.scale(w, hh);
     // a pair at one scale (points of the device per CSS pixel): the watch watch-sized beside its iPhone
     if (pv && Array.isArray(info?.pt) && Array.isArray(pv.pt())) {
       let me = info.pt;
@@ -176,7 +209,12 @@ class Engine {
       pv.setCanvas(ot[0] * k, ot[1] * k);
       s = (k * me[0]) / w;
     }
-    const cw = Math.max(50, Math.floor(w * s)), ch = Math.max(50, Math.floor(hh * s));
+    let cw = Math.max(50, Math.floor(w * s)), ch = Math.max(50, Math.floor(hh * s));
+    // A stream made for this room (wantWidth: at most 15 of the display's pixels narrower) is shown pixel for pixel:
+    // the canvas is exactly the stream's size in the display's pixels. Stretched to fill the room, even by one pixel,
+    // the page resamples it and every edge blurs.
+    const room = this.roomWidth(), d = window.devicePixelRatio || 1;
+    if (room && this.fw && this.fw <= room && room - this.fw < 16) { cw = this.fw / d; ch = this.fh / d; }
     canvas.style.width = cw + "px";
     canvas.style.height = ch + "px";
     if (typeof info?.corner === "number") wrap.style.setProperty("--sr", Math.max(2, info.corner * cornerSide(info.platform, cw, ch)) + "px");
@@ -197,6 +235,9 @@ class Engine {
     const css = Math.min(r.width - 24 - pw, (r.height - 24) * aspect) * (window.devicePixelRatio || 1);
     const cap = [540, 900, 1400][this.quality] ?? 900;
     if (this.duo) return Math.max(240, Math.min(cap, Math.round((r.width * (window.devicePixelRatio || 1)) / 16) * 16));
+    // the room's own width, down to the server's multiple of 16: fit then shows the stream pixel for pixel
+    const room = this.roomWidth();
+    if (room) return Math.max(240, Math.floor(Math.min(cap, room) / 16) * 16);
     return Math.max(240, Math.min(cap, Math.round(css / 16) * 16));
   }
 

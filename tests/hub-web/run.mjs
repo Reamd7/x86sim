@@ -261,6 +261,15 @@ ok(await waitFor("document.querySelectorAll('#dv-logbox .ll').length >= 33", 150
 ok(await waitFor("(window.__x86simLat?.n || 0) > 0", 5000), "Screen: an off device's leftover frame is drawn");
 ok(await waitFor("(() => { const o = document.querySelector('.screenwrap .overlay'); return !!o && !o.hidden && o.innerText.trim().startsWith('Off') && [...document.querySelectorAll('[role=status]')].some(s => s.innerText.includes('logtest screen: Off')); })()", 5000),
   "Screen: a device that is off says Off, frame ring or not");
+// a stream of the width the page asks for (the room's, down to a multiple of 16) is shown pixel for pixel: the canvas
+// is the stream's size in the display's pixels; any other stream fills the room
+ok(await ev(`(() => { const e = window.__x86simEngine, c = e.o.canvas, was = [e.fw, e.fh], d = devicePixelRatio;
+  const scr = ({ ...e.phoneInfo, ...e.info }).screen, room = e.roomWidth(), w = e.wantWidth(), hOf = (x) => Math.floor((scr[1] * x) / scr[0]) & ~1;
+  e.setSize(w, hOf(w)); const a = c.getBoundingClientRect();
+  e.setSize(w - 64, hOf(w - 64)); const b = c.getBoundingClientRect();
+  e.setSize(was[0], was[1]);
+  return room > 0 && w <= room && room - w < 16 && Math.abs(a.width * d - w) < 0.01 && Math.abs(a.height * d - hOf(w)) < 0.01 && b.width * d > room - 1.5; })()`),
+  "Screen: a stream of the room's width is shown pixel for pixel, another fills the room");
 ok(await ev("(() => { const ls = [...document.querySelectorAll('#dv-logbox .ll')]; return ls.every(l => l.getBoundingClientRect().height <= 19); })()"), "…one line per entry");
 ok(await ev("(() => { const l = [...document.querySelectorAll('#dv-logbox .ll')].find(l => l.innerText.includes('END')); const m = l.querySelector('.lm'); return m.scrollWidth > m.clientWidth + 5; })()"), "…a long entry cut short");
 ok(await ev("[...document.querySelectorAll('#dv-logbox .ll')].every(l => !l.hasAttribute('title') && !l.hasAttribute('data-tip'))"), "…no tooltip over the lines");
