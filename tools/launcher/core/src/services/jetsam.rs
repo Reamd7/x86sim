@@ -9,7 +9,8 @@
 //! - UI services (Spotlight, DockFolderViewService) showing nothing, after UISVC s;
 //! - idle-exit daemons (tracked, clean, CPU-idle) after IDLE s, HOT ones after IDLE_HOT s while an app is in front or
 //!   the phone was touched lately; DEMAND daemons and .xpc services likewise; DIRTY_OK ones even dirty after DIRTY_IDLE s.
-//!   Clean daemons retain the foreground grace for one IDLE interval after the last sighting of an XCTest runner.
+//!   After an XCTest runner, keep the foreground grace for IDLE s. A pool still in use at expiry can renew it up to
+//!   IDLE_HOT or MAX. The daemon's own idle clock keeps running throughout.
 //!
 //! Each quick relaunch after a kill doubles the grace (up to MAX s); a daemon back within INSTANT s twice is kept.
 //! Inputs, from Darling's libsystem_kernel: private/var/run/x86sim-suspended/<pid> and x86sim-jetsam/<pid> ("<band>
@@ -100,6 +101,10 @@ pub struct Front {
 pub trait World {
     fn now(&mut self) -> f64;
     fn procs(&mut self) -> Procs;
+    /// A leased or resetting pool member. Recorded sweeps never query the host queue.
+    fn pool_busy(&self) -> bool {
+        false
+    }
     /// the suspended (false) or jetsam (true) marks
     fn marks(&mut self, jetsam: bool) -> Marks;
     fn ask_front(&mut self, pids: &[i64]);
@@ -405,6 +410,10 @@ impl Live {
 }
 
 impl World for Live {
+    fn pool_busy(&self) -> bool {
+        self.cfg.data.parent().and_then(crate::queue::get).is_some_and(|h| !h.pool.is_empty() && h.slot(now()))
+    }
+
     fn now(&mut self) -> f64 {
         now()
     }
@@ -505,6 +514,7 @@ pub struct Jetsam {
     warned: f64,
     front_asked: f64,
     test_grace_until: f64,
+    test_grace_limit: f64,
     plists: HashMap<String, Option<plist::Dictionary>>,
     runner: HashMap<String, bool>,
     /// executable -> quick relaunches (each doubles its grace)
@@ -635,6 +645,22 @@ impl Jetsam {
         }
     }
 
+    // Clean services can already be past IDLE when a runner exits. Keep the
+    // foreground grace through teardown and a following pool install, without
+    // resetting idle times. Consult the queue only at an interval boundary.
+    fn test_grace(&mut self, now: f64, testing: bool, pool_busy: impl FnOnce() -> bool) {
+        let interval = self.cfg.k("IDLE");
+        if testing {
+            self.test_grace_limit = now + self.cfg.k("IDLE_HOT").min(self.cfg.k("MAX"));
+        } else if now < self.test_grace_until || now >= self.test_grace_limit || interval <= 0.0 {
+            return;
+        } else if !pool_busy() {
+            self.test_grace_limit = 0.0;
+            return;
+        }
+        self.test_grace_until = (now + interval).min(self.test_grace_limit);
+    }
+
     fn grace(&self, exe: &str, base: f64) -> f64 {
         self.cfg.k("MAX").min(base * 2f64.powi(self.kills.get(exe).copied().unwrap_or(0)))
     }
@@ -732,13 +758,10 @@ impl Jetsam {
         app_rows.retain(|i| !runners.contains(i));
         let testing = !runners.is_empty();
         let mut fg_app = testing;
+        if !status {
+            self.test_grace(now, testing, || w.pool_busy());
+        }
         if testing {
-            // Clean daemons can already be past IDLE when the runner exits.
-            // Avoid reclaiming a batch just as teardown and uninstall need them.
-            // Keep their elapsed idle time so repeated runs cannot defeat MAX.
-            if !status {
-                self.test_grace_until = now + self.cfg.k("IDLE");
-            }
             app_rows.iter().for_each(|i| self.seen.get_mut(&rows[*i].key).unwrap().bg = None);
         }
         let judged: &[usize] = if testing { &[] } else { &app_rows };
@@ -1062,6 +1085,28 @@ mod tests {
         j.reclaimed.insert(11);
         // pid 11 reused by another pkd: the old one went (reclaimed: not logged), the new one started
         assert_eq!(j.watch(&vec![p(11, "/usr/libexec/pkd", 80.0), p(20, MTLC, 70.0)], 81.0), ["pkd started (pid 11)"]);
+    }
+
+    #[test]
+    fn only_a_pool_busy_at_expiry_can_extend_test_grace() {
+        let mut cfg = Config { knobs: KNOBS.into_iter().collect(), ..Default::default() };
+        cfg.knobs.insert("IDLE", 20.0);
+        cfg.knobs.insert("MAX", 55.0);
+        let mut j = Jetsam::new(cfg, 0.0);
+        let no_lookup = || panic!("unexpected queue lookup");
+        j.test_grace(1000.0, false, no_lookup);
+        j.test_grace(1001.0, true, no_lookup);
+        j.test_grace(1020.0, false, no_lookup);
+        j.test_grace(1021.0, false, || true);
+        assert_eq!(j.test_grace_until, 1041.0);
+        j.test_grace(1040.0, false, no_lookup);
+        j.test_grace(1041.0, false, || true);
+        assert_eq!(j.test_grace_until, 1056.0);
+        j.test_grace(1056.0, false, no_lookup);
+        j.test_grace(1060.0, true, no_lookup);
+        j.test_grace(1080.0, false, || false);
+        j.test_grace(1081.0, false, no_lookup);
+        assert_eq!(j.test_grace_until, 1080.0);
     }
 
     #[test]
