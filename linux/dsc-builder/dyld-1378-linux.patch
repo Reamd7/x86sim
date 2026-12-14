@@ -145,7 +145,7 @@ index d615d15..07854eb 100644
      // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
      InputDylibFileSize(int32_t) = delete;
 diff --git a/cache_builder/mrm_shared_cache_builder.cpp b/cache_builder/mrm_shared_cache_builder.cpp
-index 19e0488..e1769ca 100644
+index 19e0488..6599075 100644
 --- a/cache_builder/mrm_shared_cache_builder.cpp
 +++ b/cache_builder/mrm_shared_cache_builder.cpp
 @@ -42,7 +42,9 @@
@@ -578,7 +578,19 @@ index 19e0488..e1769ca 100644
              if ( buildInstance.options->platform.isSimulator() ) {
                  // there are three lib system dylibs where are not part of sim runtime, instead they come from the mac host
                  // when building the dyld cache in B&I we synthesize dummy dylibs for this which are patched
-@@ -3029,6 +3328,7 @@ static void calculateDylibsToDelete(struct MRMSharedCacheBuilder* builder)
+@@ -2703,7 +3002,10 @@ static void runBuilders(struct MRMSharedCacheBuilder* builder)
+             std::span<const std::string_view> newEvictedDylibs = cacheBuilder->getEvictedDylibs();
+             if ( !newEvictedDylibs.empty() ) {
+                 evictedDylibs.insert(evictedDylibs.end(), newEvictedDylibs.begin(), newEvictedDylibs.end());
+-                evictedDylibsSet.insert(newEvictedDylibs.begin(), newEvictedDylibs.end());
++                // one at a time: libstdc++ 14's range insert forwards the string_view as the key (std::string's
++                // constructor from it is explicit), libc++ and later libstdc++ convert it
++                for ( std::string_view dylib : newEvictedDylibs )
++                    evictedDylibsSet.emplace(dylib);
+                 retryEvictedDylibs = true;
+             }
+ 
+@@ -3029,6 +3331,7 @@ static void calculateDylibsToDelete(struct MRMSharedCacheBuilder* builder)
      }
  }
  
@@ -586,7 +598,7 @@ index 19e0488..e1769ca 100644
  static bool runSymbolsCacheBuilder(struct MRMSharedCacheBuilder* builder) {
      __block bool success = false;
      builder->runSync(^() {
-@@ -3211,6 +3511,13 @@ static bool runSymbolsCacheBuilder(struct MRMSharedCacheBuilder* builder) {
+@@ -3211,6 +3514,13 @@ static bool runSymbolsCacheBuilder(struct MRMSharedCacheBuilder* builder) {
      return success;
  }
  
