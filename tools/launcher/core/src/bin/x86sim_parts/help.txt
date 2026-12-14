@@ -193,6 +193,16 @@ Apps (as xcrun simctl install/uninstall/launch)
   location start|run [--speed=M/S] [--distance=M|--interval=S] LAT,LON LAT,LON...
                        simulated device location (CLSimulationManager -> locationd, as simctl location): one point,
                        a scenario (City Run, Freeway Drive, ...) or a route between waypoints (default 20 m/s, 1 s)
+  motion set [faceup|facedown|portrait|upsidedown|landscapeleft|landscaperight] [--attitude ROLL,PITCH,YAW]
+             [--quaternion X,Y,Z,W] [--gravity X,Y,Z] [--user-acceleration X,Y,Z] [--rotation-rate X,Y,Z]
+             [--magnetic-field X,Y,Z]
+  motion play FILE.csv|FILE.json [--rate R] [--loop] [--wait] | motion stop | motion status
+                       what CMMotionManager reads in third-party apps (accelerometer, gyro, magnetometer, device
+                       motion; push and pull), which Apple's simulator has none of: held still in an attitude
+                       (degrees, CMAttitude's roll / pitch / yaw) or with a gravity (a tilt), or a recording played at
+                       its timestamps (columns or fields t, attitude or quaternion or gravity, userAcceleration,
+                       rotationRate, magneticField, acceleration; docs/protocols/MOTION.md); stop: lying face up, still.
+                       set / play turn on the device's motion feature (off by default), from its next start
   privacy grant|revoke|reset SERVICE [BUNDLEID]
                        app permissions without a prompt (as simctl privacy): location, location-always, calendar,
                        contacts, photos, microphone, motion, reminders, siri, camera, homekit, all

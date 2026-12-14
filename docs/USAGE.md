@@ -119,6 +119,7 @@ x86sim audio record --secs 5 out.wav          # what the phone plays, as a WAV: 
 x86sim audio record start out.wav             # in the background; audio record stop finishes the WAV
 x86sim bluetooth add heart.json               # a virtual Bluetooth LE peripheral apps can scan, connect to and read
 x86sim bluetooth notify HeartSim 2A37 0050    # a notification to the apps subscribed to that characteristic
+x86sim motion set landscapeleft               # what apps' CMMotionManager reads: held in an attitude, or play a recording
 x86sim account status                         # the Apple Account sign-in (Xcode downloads, signing)
 ```
 
@@ -174,6 +175,16 @@ described in JSON: apps' `CBCentralManager` scan, connect, discover, read, write
 VALUE [--text]` sends a notification, `on` / `off` set `.poweredOn` / `.poweredOff`, `list` shows the peripherals and
 who is connected, `log [--follow]` what apps did (JSON lines), `clear` empties that log. iOS only. The peripheral format
 and how it works: [protocols/BLUETOOTH.md](protocols/BLUETOOTH.md).
+
+### Motion sensors
+
+Apple's simulators give apps no accelerometer, gyro, magnetometer or device motion (`CMMotionManager`'s
+`...Available` are false), and neither has a device here until its `motion` feature is on (off by default; the hub's
+features, `x86sim aot features set motion on`). `x86sim motion [PHONE] set ORIENTATION | --attitude ROLL,PITCH,YAW |
+--gravity X,Y,Z ...` turns it on (from the device's next start) and holds the device still in that attitude;
+`play FILE.csv|FILE.json [--rate R] [--loop] [--wait]` plays a recording at its timestamps, `stop` goes back to lying
+face up, `status` says what apps read. Third-party apps only (system processes keep Apple's behaviour); iOS only. The
+recording format and how it works: [protocols/MOTION.md](protocols/MOTION.md).
 
 ### Apple TV screen size
 
