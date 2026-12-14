@@ -226,6 +226,15 @@ static NSDictionary* privacy(NSDictionary* q) {
 			// CLAuthorizationStatus: 0 not determined, 2 denied, 3 always, 4 when in use
 			int st = reset ? 0 : !grant ? 2 : [s isEqual:@"location-always"] ? 3 : 4;
 			if (bid) MSG(void, id, SEL, int, id)(cl, set, st, bid);
+		} else if ([s isEqual:@"alarmkit"]) {
+			// AlarmKit keeps its own store in mobiletimerd, set through AlarmKit's AlarmAuthorization.set(state:bundleID:)
+			// (AuthorizationState 0 not determined, 1 denied, 2 authorized; entitlement
+			// com.apple.private.alarmkit.authorizationManager, as Settings has). It lists no apps: reset needs a bundle id.
+			if (!bid) return @{ @"ok": @NO, @"error": @"alarmkit: reset needs a bundle identifier" };
+			dlopen("/System/Library/Frameworks/AlarmKit.framework/AlarmKit", RTLD_NOW);
+			NSError* e = nil;
+			if (!MSG(BOOL, id, SEL, id, id, NSError**)([NSClassFromString(@"_TtC8AlarmKit18AlarmAuthorization") new], sel_getUid("setWithState:bundleID:error:"), @(reset ? 0 : grant ? 2 : 1), bid, &e))
+				return @{ @"ok": @NO, @"error": [NSString stringWithFormat:@"AlarmKit refused %@: %@", bid, e] };
 		} else if (tcc[s]) {
 			void* h = dlopen("/System/Library/PrivateFrameworks/TCC.framework/TCC", RTLD_NOW);
 			int (*setf)(CFStringRef, CFStringRef, Boolean) = h ? dlsym(h, "TCCAccessSetForBundleId") : NULL;

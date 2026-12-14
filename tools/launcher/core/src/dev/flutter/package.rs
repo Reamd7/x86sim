@@ -154,9 +154,9 @@ pub fn shell(app: &Path, out: &Path, min_ios: &str, pod_build: impl FnOnce(&[Pod
     let registrant: Vec<&str> = registrant.split('\n').filter(|l| call.captures(l).is_none_or(|c| imported.iter().any(|i| *i == c[1]))).collect();
     std::fs::write(src_reg.join("GeneratedPluginRegistrant.m"), registrant.join("\n"))?;
 
-    // plugins under Packages/ beside a FlutterFramework package, the layout Flutter generates on a Mac: a newer plugin
-    // manifest depends on `.package(name: "FlutterFramework", path: "../FlutterFramework")`, which only resolves from
-    // there (a placeholder: the Flutter module comes from the framework search path)
+    // plugins under Packages/ beside a FlutterFramework package, as Flutter generates on a Mac, where a newer plugin
+    // manifest's `.package(name: "FlutterFramework", path: "../FlutterFramework")` resolves to it (a placeholder: the
+    // Flutter module comes from the framework search path, and scrub_manifest drops that dependency from the copies)
     let packages = out.join("Packages");
     if packages.is_dir() {
         crate::dev::ship::remove_tree(&packages)?;
@@ -169,12 +169,31 @@ pub fn shell(app: &Path, out: &Path, min_ios: &str, pod_build: impl FnOnce(&[Pod
     )?;
     std::fs::write(fw.join("Sources/FlutterFramework/FlutterFramework.swift"), "// Placeholder: plugins that declare a FlutterFramework dependency link this.\n")?;
     let base = |p: &Path| p.file_name().unwrap().to_string_lossy().into_owned();
+    // a plugin's package at the depth it has in the plugin (Packages/<name>/<ios|darwin>/<package>), the rest of each
+    // level linked to the original: a manifest reads files relative to #file (FlutterFire: ../../pubspec.yaml,
+    // ../generated_firebase_sdk_version.txt), which on a Mac resolve through Flutter's link to the plugin's package
+    let mirrored = |name: &str, pkg: &Path| Path::new(name).join(pkg.parent().unwrap().file_name().unwrap()).join(base(pkg));
+    // a dependency on another plugin of the app by its sibling path, `path: "../<plugin>"` (Flutter rewrites it to its
+    // own layout too, _copyPluginAndUpdateManifest), goes to that plugin's copy
+    let sibling = re(r#"(path:\s*)"\.\./([^"/]+)""#);
     for (name, pkg, _) in &plugins {
-        let dest = packages.join(base(pkg));
+        let dest = packages.join(mirrored(name, pkg));
+        let (platform, root) = (pkg.parent().unwrap(), pkg.parent().unwrap().parent().unwrap());
+        let (dest_platform, dest_root) = (dest.parent().unwrap(), dest.parent().unwrap().parent().unwrap());
+        std::fs::create_dir_all(dest_platform)?;
+        for (orig, at, own) in [(platform, dest_platform, pkg.as_path()), (root, dest_root, platform)] {
+            for e in entries(orig).into_iter().filter(|e| e != own) {
+                std::os::unix::fs::symlink(std::path::absolute(&e)?, at.join(e.file_name().unwrap())).map_err(|err| fail(format!("{name}: cannot link {} into the shell package: {err}", e.display())))?;
+            }
+        }
         copy_followed(pkg, &dest).map_err(|e| fail(format!("{name}: cannot copy {} into the shell package: {e}", pkg.display())))?;
         let m = dest.join("Package.swift");
         let text = scrub_manifest(&std::fs::read_to_string(&m)?).map_err(|l| fail(format!("{name}: unsupported FlutterFramework reference in {}: {l}", m.display())))?;
-        std::fs::write(&m, text)?;
+        let text = sibling.replace_all(&text, |c: &regex_lite::Captures| match plugins.iter().find(|(n, _, _)| *n == c[2]) {
+            Some((n, p, _)) => format!("{}\"../../../{}\"", &c[1], mirrored(n, p).display()),
+            None => c[0].to_string(),
+        });
+        std::fs::write(&m, text.as_ref())?;
     }
 
     // the registrant reads the CocoaPods plugins' headers from the pods build
@@ -185,7 +204,7 @@ pub fn shell(app: &Path, out: &Path, min_ios: &str, pod_build: impl FnOnce(&[Pod
         let flags: Vec<String> = reg_flags.iter().map(|f| serde_json::to_string(f).unwrap()).collect();
         format!("\n      cSettings: [.unsafeFlags([{}])],", flags.join(", "))
     };
-    let deps: String = plugins.iter().map(|(_, pkg, _)| format!("    .package(path: \"Packages/{}\"),\n", base(pkg))).collect();
+    let deps: String = plugins.iter().map(|(name, pkg, _)| format!("    .package(path: \"Packages/{}\"),\n", mirrored(name, pkg).display())).collect();
     let prods: String = plugins.iter().map(|(_, pkg, product)| format!("        .product(name: \"{product}\", package: \"{}\"),\n", base(pkg))).collect();
     std::fs::write(
         out.join("Package.swift"),

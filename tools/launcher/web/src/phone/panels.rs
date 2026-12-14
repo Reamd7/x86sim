@@ -1194,7 +1194,7 @@ fn Advanced(phone: Option<Phone>) -> Element {
     }
 }
 
-// ---- Sound and stream: volume and the microphone (this browser), the picture's quality, codec and rate
+// ---- Sound and stream: volume and the microphone (this browser), the picture's resolution, quality, codec and rate
 #[component]
 fn SoundStream() -> Element {
     let v = view();
@@ -1202,7 +1202,7 @@ fn SoundStream() -> Element {
     let Some(e) = v.engine.read().clone() else { return rsx! {} };
     let mut tick = use_signal(|| 0u32);
     let _ = tick();
-    let (e1, e2, e3, e4, e5, e6) = (e.clone(), e.clone(), e.clone(), e.clone(), e.clone(), e.clone());
+    let (e1, e2, e3, e4, e5, e6, e7) = (e.clone(), e.clone(), e.clone(), e.clone(), e.clone(), e.clone(), e.clone());
     let can_mic = e.flag("canMic");
     let can_h264 = e.flag("canH264");
     rsx! {
@@ -1211,6 +1211,9 @@ fn SoundStream() -> Element {
                 Range { class: "flex-1", min: 0.0, max: 1.0, step: 0.05, value: e.num("volume"), label: "Volume", valuetext: format!("{}%", (e.num("volume") * 100.0).round()), oninput: move |x: f64| e1.act1("setVolume", x.into()), onchange: move |x: f64| e2.act1("setVolume", x.into()) }
                 if control { Tip { text: if can_mic { "Your microphone into the device" } else { "Needs HTTPS or localhost" }, button { class: "btn outline xs", r#type: "button", "aria-pressed": "{(v.mic)()}", disabled: !can_mic, onclick: move |_| if (v.mic)() { e3.act("micStop") } else { e3.act("micStart") }, Icon { name: "mic" } "Mic" } } }
             }
+        }
+        Field { label: "Resolution",
+            Seg { items: vec![("0".into(), "Auto".into(), "The size the window shows".into()), ("1".into(), "Sharp".into(), "Twice that: finer colour".into())], value: e.num("res").to_string(), label: "Resolution", onchange: move |r: String| { e7.act1("setRes", r.parse::<f64>().unwrap_or(0.0).into()); *tick.write() += 1; } }
         }
         Field { label: "Quality",
             Seg { items: seg_items(&[("0", "Low"), ("1", "Medium"), ("2", "High")]), value: e.num("quality").to_string(), label: "Quality", onchange: move |q: String| { e4.act1("setQuality", q.parse::<f64>().unwrap_or(1.0).into()); *tick.write() += 1; } }

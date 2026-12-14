@@ -407,6 +407,7 @@ pub struct Runner<'c> {
     pub rtroot: PathBuf,
     pub phone: String,
     pub work: PathBuf,
+    _activity: Option<std::fs::File>,
     pub profraw: PathBuf,
     pub out: PathBuf,
     d: crate::simctl::Dev,
@@ -446,7 +447,7 @@ impl<'c> Runner<'c> {
     pub fn new(a: &Args, dev: &Path, con: &'c Console) -> Result<Runner<'c>> {
         let (plat, rt) = super::device_platform(dev);
         let data = dev.join("data");
-        let work = data.join("tmp/x86sim-xctest").join(crate::simctl::rand_hex(8));
+        let work = super::work_root(&data).join(crate::simctl::rand_hex(8));
         std::fs::create_dir_all(&work)?;
         let phone = super::device_name(dev);
         let out = PathBuf::from(a.out.clone().unwrap_or_else(|| super::scratch(&format!("{phone}-{}", super::strftime(super::now(), "%Y%m%d-%H%M%S", false))).display().to_string()));
@@ -463,6 +464,7 @@ impl<'c> Runner<'c> {
             rt,
             phone,
             profraw: work.join("profraw"),
+            _activity: super::hold_services(&data),
             data,
             work,
             out,
@@ -598,7 +600,7 @@ impl<'c> Runner<'c> {
         }
         let mut sc = Scheme::default();
         for x in &paths {
-            let info = super::targets::read_plist(&x.join("Info.plist")).unwrap_or_default();
+            let info = crate::mksimdevice::load_dict(&x.join("Info.plist")).unwrap_or_default();
             let exe = info.get("CFBundleExecutable").and_then(|v| v.as_string()).map(String::from).unwrap_or_else(|| x.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
             if !sc.image_names.contains(&exe) {
                 sc.image_names.push(exe);
@@ -908,9 +910,8 @@ impl<'c> Runner<'c> {
             if !b.is_empty() {
                 pos += b.len() as u64;
                 raw.write(&b);
-                buf.extend_from_slice(&b);
-                while let Some(k) = buf.iter().position(|c| *c == b'\n') {
-                    let l: Vec<u8> = buf.drain(..=k).collect();
+                let lines = crate::logs::complete_lines(&mut buf, &b);
+                for l in lines.split_inclusive(|&c| c == b'\n') {
                     // (XCTest in an IDE session marks its output for the IDE; Xcode's console has none of the marks)
                     let mut s = String::from_utf8_lossy(&l[..l.len() - 1]).trim_end_matches('\r').replace("XCTestOutputBarrier", "");
                     swt.line(&s);
@@ -1091,6 +1092,8 @@ impl<'c> Runner<'c> {
             .then(|| Recorder { ring: crate::simctl::device_ring(&self.d), folder: self.work.join(format!("rec-{stem}")), cur: None, done: vec![] });
         if let Some(rc) = &rec {
             let _ = std::fs::create_dir_all(&rc.folder);
+            // SAFETY: signal() with SIG_IGN, for the rest of the run (simctl::record)
+            unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
         }
         let log = self.out.join(format!("{stem}.log"));
         res.log = Some(log.display().to_string());
@@ -1273,7 +1276,8 @@ impl<'c> Runner<'c> {
                 res.launch = Some(l);
                 let d = self.d.clone();
                 let b2 = b.clone();
-                alive = Box::new(move || crate::simctl::pidof(&d, &b2, 0.0).map(|p| p.is_some()).map_err(|e| anyhow!(NoAnswer(format!("{e:#}")))));
+                let watch = crate::simctl::AppWatch::default();
+                alive = Box::new(move || watch.running(&d, &b2).map_err(|e| anyhow!(NoAnswer(format!("{e:#}")))));
                 bid = Some(b);
                 std::thread::sleep(Duration::from_secs(1));
             }
@@ -1838,11 +1842,13 @@ impl<'c> Runner<'c> {
         let model = std::fs::read_to_string(self.dev.join("model")).map(|s| s.trim().to_string()).unwrap_or_default();
         let ver = self.rt.split('-').nth(1).unwrap_or("").to_string();
         let pool = format!("xct-{}", self.phone.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' }).collect::<String>());
-        let mut clones: Vec<String> = vec![];
+        // the leases as taken: their path and id, never looked up again by display name (#523: two devices of one
+        // name gave the worker the wrong phone, as #400 in shard.rs)
+        let mut clones: Vec<crate::pool::Taken> = vec![];
         // --parallel-clones-only: every worker on a clone, as Xcode (the device itself runs none)
         let want = if self.a.parallel_clones_only { groups.len() } else { groups.len() - 1 };
         if want > 0 && !model.is_empty() {
-            let _ = crate::pool::up(&pool, want, &crate::pool::UpOpts { model: model.clone(), os: ver.clone(), preset: None, reserve_mb: 0.0, force: false, watch: None, from: None, no_boot: false }, &mut |_| {});
+            let _ = crate::pool::up(&pool, want, &crate::pool::UpOpts { model: model.clone(), os: ver.clone(), preset: None, ..Default::default() }, &mut |_| {});
             for _ in 0..want {
                 let o = crate::pool::TakeOpts {
                     holder: format!("cli:{}", std::env::var("USER").unwrap_or_default()),
@@ -1852,8 +1858,8 @@ impl<'c> Runner<'c> {
                     wait_s: 120,
                     ..Default::default()
                 };
-                match crate::pool::take(&pool, &o).ok().map(|t| t.phone).filter(|n| super::device_path(n).is_some()) {
-                    Some(n) => clones.push(n),
+                match crate::pool::take(&pool, &o).ok().filter(|lease| crate::sim::is_device(&lease.path)) {
+                    Some(lease) => clones.push(lease),
                     None => break,
                 }
             }
@@ -1863,7 +1869,7 @@ impl<'c> Runner<'c> {
         }
         let work = super::scratch(&format!("workers-{}", crate::simctl::rand_hex(8)));
         let _ = std::fs::create_dir_all(&work);
-        let on_clone = |i: usize, name: &str, g: &[String]| -> Option<Target> {
+        let on_clone = |i: usize, clone: &crate::pool::Taken, g: &[String]| -> Option<Target> {
             let js = work.join(format!("{i}.json"));
             let label = format!("Clone {i} of {}", self.phone);
             let mut cmd = super::args::strip_args(
@@ -1885,7 +1891,7 @@ impl<'c> Runner<'c> {
             for c in g {
                 cmd.extend(["--only-testing".into(), format!("{}/{c}", t.name)]);
             }
-            let _ = crate::aot::tool("ctl").arg("test").args(&cmd).env("X86SIM_DEVICE", super::device_path(name)?).status();
+            let _ = crate::aot::tool("ctl").arg("test").args(&cmd).env("X86SIM_DEVICE", crate::devlife::realpath(&clone.path)).status();
             let s: Value = serde_json::from_slice(&std::fs::read(&js).ok()?).ok()?;
             let mut r: Target = serde_json::from_value(s["targets"].as_array()?.iter().find(|r| r["name"] == t.name.as_str())?.clone()).ok()?;
             r.device_name = Some(label); // (the scheduling log's worker: "Clone 1 of <phone>")
@@ -1897,10 +1903,10 @@ impl<'c> Runner<'c> {
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| i + here < groups.len())
-                .map(|(i, name)| {
+                .map(|(i, clone)| {
                     let g = &groups[i + here];
                     let oc = &on_clone;
-                    s.spawn(move || oc(i + 1, name, g))
+                    s.spawn(move || oc(i + 1, clone, g))
                 })
                 .collect();
             let mut runs = if here == 1 { vec![self.run_target(t, &Run { worker: Some(1), classes: Some(groups[0].clone()), ..Default::default() })] } else { vec![] };
@@ -1911,8 +1917,8 @@ impl<'c> Runner<'c> {
             runs.push(self.run_target(t, &Run { worker: Some(i + 1), classes: Some(g.clone()), ..Default::default() }));
             // (no clone for them)
         }
-        for name in &clones {
-            let _ = crate::pool::release(&pool, name, Some("none")); // (stopped next: no reset racing the stop)
+        for clone in &clones {
+            let _ = crate::pool::release(&pool, &clone.id, Some("none")); // (stopped next: no reset racing the stop)
         }
         if !clones.is_empty() {
             let _ = crate::pool::down(&pool, false, false, &mut |_| {}); // Xcode deletes its clones: the phones stop

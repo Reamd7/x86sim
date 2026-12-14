@@ -115,28 +115,40 @@ static u64 g_objc_text_lo, g_objc_text_hi;  // libobjc's __TEXT (objc_cache_gc_g
 
 void native_objc_prepare(const std::string &cache_path) {
     cache_exports(cache_path, "/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", nullptr,
-                  &g_bks_text, &g_bks_hi);
+                  &g_bks_text, &g_bks_hi, /*optional=*/true);
     // optional: a runtime whose cache has no RenderBox (one not checked: tvOS, visionOS) runs unpatched, not killed
     cache_exports(cache_path, "/System/Library/PrivateFrameworks/RenderBox.framework/RenderBox", nullptr,
                   &g_rb_text, &g_rb_hi, /*optional=*/true);
-    cache_exports(cache_path, "/usr/lib/libobjc.A.dylib", nullptr, &g_objc_text_lo, &g_objc_text_hi);
+    cache_exports(cache_path, "/usr/lib/libobjc.A.dylib", nullptr, &g_objc_text_lo, &g_objc_text_hi, /*optional=*/true);
     // X86SIM_A64_GUEST_OBJC=1: leave guest A64 msgSend alone (baseline).
     const char *guest = getenv("X86SIM_A64_GUEST_OBJC");
     if (guest && *guest == '1') return;
 
     u64 text_lo = 0, text_hi = 0;
     std::vector<u64> addrs;
-    auto names = cache_exports(cache_path, "/usr/lib/objc/libobjcMsgSend.dylib", &addrs, &text_lo, &text_hi);
-    // Platforms 1: __objc_msgSend_uncached is not exported (27.x), so it was always the iOS 27 constant: on tvOS
-    // (_objc_msgSend at 0x18009b800) every cache miss jumped into FindMyCrypto and libSystem's initializer crashed.
-    // It is _objc_msgSend's own cache-miss target (the "b" at +0x68: +0x2e0), the same code on iOS, tvOS and watchOS.
+    // iOS 27.x moved _objc_msgSend into /usr/lib/objc/libobjcMsgSend.dylib; iOS 26.x keeps it in /usr/lib/libobjc.A.dylib.
+    auto names = cache_exports(cache_path, "/usr/lib/objc/libobjcMsgSend.dylib", &addrs, &text_lo, &text_hi, /*optional=*/true);
+    if (names.empty()) {
+        addrs.clear();
+        names = cache_exports(cache_path, "/usr/lib/libobjc.A.dylib", &addrs, &text_lo, &text_hi, /*optional=*/true);
+    }
+    // Platforms 1: __objc_msgSend_uncached is not exported (27.x), and its delta from _objc_msgSend differs across OS
+    // versions (+0x2e0 on 27.x, +0x2c0 on 26.x). Decode the unconditional `b __objc_msgSend_uncached` at +0x68 directly.
+    g_msgsend = 0;
     g_uncached = 0;
     for (size_t i = 0; i < names.size(); i++) {
         if (addrs[i] == ~0ull) continue;
         if (names[i] == "_objc_msgSend") g_msgsend = addrs[i];
         else if (names[i] == "__objc_msgSend_uncached") g_uncached = addrs[i];
     }
-    if (!g_uncached && g_msgsend) g_uncached = g_msgsend + (kDefaultUncached - kDefaultMsgSend);
+    if (!g_uncached && g_msgsend) {
+        if (auto w = cache_read_u32(cache_path, g_msgsend + 0x68); w && (*w >> 26) == 0x05u) {
+            const int32_t imm26 = ((int32_t)(*w << 6)) >> 6;
+            g_uncached = g_msgsend + 0x68 + (int64_t)imm26 * 4;
+        } else {
+            g_uncached = g_msgsend + (kDefaultUncached - kDefaultMsgSend);
+        }
+    }
     if (!g_msgsend || !g_uncached) {
         logf("native objc: msgSend exports missing (msgsend %#lx uncached %#lx)",
              (unsigned long)g_msgsend, (unsigned long)g_uncached);
@@ -222,18 +234,29 @@ constexpr u64 kCollectingInCritical = 0x1c005ae50ull;  // __ZL23_collecting_in_c
 // runtime lock held: migrationpluginwrapper deadlocked, datamigrator killed it every 30 s and backboardd waited on the
 // data migration for good (no home screen).
 static u64 find_collecting_in_critical() {
-    static const uint32_t sig[] = {0xd105c3ffu, 0xa9136ffcu, 0xa91457f6u, 0xa9154ff4u, 0xa9167bfdu, 0x910583fdu};
+    // 27.x saves x28,x27 (0xa9136ffc) at [sp, #0x130]; 26.x saves x24,x23 (0xa9135ff8).
+    static const uint32_t sig27[] = {0xd105c3ffu, 0xa9136ffcu, 0xa91457f6u, 0xa9154ff4u, 0xa9167bfdu, 0x910583fdu};
+    static const uint32_t sig26[] = {0xd105c3ffu, 0xa9135ff8u, 0xa91457f6u, 0xa9154ff4u, 0xa9167bfdu, 0x910583fdu};
     u64 hit = 0;
     int n = 0;
     if (g_objc_text_lo && g_objc_text_hi > g_objc_text_lo)
-        for (u64 a = g_objc_text_lo; a + sizeof sig <= g_objc_text_hi; a += 4)
-            if (!memcmp((const void *)a, sig, sizeof sig)) { hit = a; n++; }
-    return n == 1 ? hit : kCollectingInCritical;
+        for (u64 a = g_objc_text_lo; a + sizeof sig27 <= g_objc_text_hi; a += 4)
+            if (!memcmp((const void *)a, sig27, sizeof sig27) || !memcmp((const void *)a, sig26, sizeof sig26)) {
+                hit = a;
+                n++;
+            }
+    if (n == 1) return hit;
+    return (kCollectingInCritical >= g_objc_text_lo && kCollectingInCritical < g_objc_text_hi) ? kCollectingInCritical : 0;
 }
 void objc_cache_gc_guard(GuestThread &t) {
     if (const char *e = getenv("X86SIM_A64_OBJC_CACHE_GC"); e && atoi(e) == 1) return;
+    u64 addr = find_collecting_in_critical();
+    if (!addr) {
+        logf("patch objc _collecting_in_critical: not found in libobjc; not patched");
+        return;
+    }
     // sub sp, sp, #368 -> mov w0, #1
-    patch_return(t, find_collecting_in_critical(), 0xd105c3ffu, 0x52800020u, "objc _collecting_in_critical -> true");
+    patch_return(t, addr, 0xd105c3ffu, 0x52800020u, "objc _collecting_in_critical -> true");
 }
 
 // Speed 5: the simulator backboardd has no UI sensor server. BKHIDUISensorCoordinator is compiled out of the sim

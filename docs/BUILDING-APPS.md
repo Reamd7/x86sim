@@ -35,12 +35,18 @@ download by version and SHA-256 (the version is `tools/dev/swift-version`'s). `x
 `repair` and the step `swift-frontend`) downloads it into `~/.local/share/x86sim-dev/swift-frontend`, a view of the
 toolchain on PATH (its `usr/lib`, `usr/share` and the rest are the toolchain's), when that toolchain is the same
 release; x86Sim's builds then hand the Swift driver that frontend (`SWIFT_DRIVER_SWIFT_FRONTEND_EXEC`; one set by the
-user wins). `x86sim dev status` shows which compiler is in use. The fixes:
+user wins). `x86sim dev status` shows which compiler is in use. `X86SIM_DEV_HOME` moves x86Sim's dev home
+(`~/.local/share/x86sim-dev`: the Swift toolchain setup installs, the dev bin and shim dirs);
+`X86SIM_DEV_SWIFT_URL` downloads that toolchain from another URL (used only when it is not installed yet). The fixes:
 
 - A stored property with a custom attribute that names both a property wrapper and a macro (SwiftUI 27's `@State`)
   uses the property wrapper when the property's type is declared in a local context (a struct inside a function, a
   closure or a `#Preview` body), as Xcode 27.2's compiler does; swift.org's does that only for a local variable, so
   `$x` in such a struct inside `#Preview { }` is not found (WordPress, Productivity Pro).
+
+The linker is LLVM's `ld64.lld` from the SDK bundle, unchanged; in a `-dead_strip` link (xcbuild's and Swift Build's
+unless a project sets `DEAD_CODE_STRIPPING = NO`) a symbol that two static libraries define links, the first definition
+kept, as in Xcode (lld alone stops on it), with an `ld: warning: duplicate symbol` line (docs/WORKAROUNDS.md, app toolchain).
 
 ## What a project can be
 
@@ -58,14 +64,14 @@ the `.app`.
 | Capacitor, Ionic | `package.json` with `@capacitor/ios` (or `@capacitor/core` and a `capacitor.config.*`) | `npx cap add/sync ios` writes the Xcode project, then the Xcode build | swiftbuild; node / npm | `tests/dev/shells_e2e.py` |
 | Cordova | `package.json` with `cordova-ios`, and `config.xml` | `cordova prepare ios`, then the Xcode build | swiftbuild; node / npm | `tests/dev/shells_e2e.py` |
 | NativeScript | `package.json` with `@nativescript/ios` | `x86sim tool ns` prepares `platforms/ios` with a Linux-built metadata generator, then the Xcode build | swiftbuild; node / npm | `tests/dev/shells_e2e.py` |
-| React Native, Expo | `package.json` with `react-native` / `expo` | npm install, `expo prebuild`, `pod install`, the CocoaPods workspace built by `x86sim tool xcbuild`; iPhone and iPad only | cocoapods; node / npm | `tests/dev/rn_e2e.py` (a fresh Expo app, a bare React Native app) |
+| React Native, Expo | `package.json` with `react-native` / `expo` | the package install (npm or the app's own package manager: notes below), `expo prebuild`, `pod install`, the CocoaPods workspace built by `x86sim tool xcbuild`; iPhone and iPad only | cocoapods; node / npm | `tests/dev/rn_e2e.py` (a fresh Expo app, a bare React Native app) |
 | Rust | `Cargo.toml` (or `src-tauri/Cargo.toml`) with a `[package]` name | cargo for `aarch64-apple-ios-sim` with the Darwin SDK and `ld64.lld`, then the `.app`; settings in `[package.metadata.ios]` | none with rustup: `x86sim dev setup` adds its iOS targets (`x86sim dev setup rust` to retry) | `tests/dev/rust_e2e.py`: UIKit through objc2, Tauri 2, Dioxus mobile, Bevy |
 | Bazel `rules_apple` | `MODULE.bazel` / `WORKSPACE` naming rules_apple | does not build on Linux yet; `x86sim dev build` names the reason (`tools/dev/bazel/README.md`) | | `tests/dev/deps_e2e.py` (the refusal) |
 | Tuist | `Project.swift` importing ProjectDescription | the manifests evaluated with Tuist's ProjectDescription built for Linux, the project written by XcodeGen, then the Xcode build | `x86sim dev setup tuist` (needs xcodegen) | `tests/dev/deps_e2e.py` |
 | XcodeGen | `project.yml` | `xcodegen generate`, then the Xcode build | `x86sim dev setup xcodegen` | `tests/dev/deps_e2e.py` |
 | Carthage | a `Cartfile` next to the Xcode project | `carthage bootstrap`, then the Xcode build | `x86sim dev setup carthage` (Carthage built from source) | `tests/dev/deps_e2e.py` |
 | .NET for iOS, MAUI | a `.csproj` whose target frameworks include `net*-ios` | the iOS workload on Linux, NativeAOT | `x86sim dev setup dotnet` (the first build runs it) | `tests/dev/dotnet_e2e.py` (a UIKit counter in C#) |
-| Xcode project or workspace | an `.xcodeproj` / `.xcworkspace` | Apple's open-source Swift Build through x86Sim's `xcodebuild` (scheme `$XCODE_SCHEME`, else the project's name, in the scheme's Run configuration as Xcode builds it; `--release`: Release) | `x86sim dev setup swiftbuild` (about 220 MB) | `tests/dev/xcode_e2e.py` (Objective-C, mixed workspace, widgets and watch apps, Swift packages) |
+| Xcode project or workspace | an `.xcodeproj` / `.xcworkspace` | Apple's open-source Swift Build through x86Sim's `xcodebuild` (scheme `$XCODE_SCHEME`, else the project's name, in the scheme's Run configuration as Xcode builds it; `--release`: Release; `KEY=VALUE` arguments are build settings, as xcodebuild takes them, e.g. `x86sim dev build DIR DEAD_CODE_STRIPPING=NO`) | `x86sim dev setup swiftbuild` (about 220 MB) | `tests/dev/xcode_e2e.py` (Objective-C, mixed workspace, widgets and watch apps, Swift packages) |
 | CocoaPods | not a kind of its own: a `Podfile` next to the Xcode project | `x86sim dev pod ios install` once, then the build takes the `.xcworkspace` it writes (React Native and Expo apps run `pod install` themselves) | none: `x86sim dev setup` installs a pinned Ruby and CocoaPods in your home directory, about 70 MB (`x86sim dev setup cocoapods` to retry) | `tests/dev/rn_e2e.py` |
 
 An Xcode project next to a `Package.swift` builds as the project. A `Package.swift` without `xtool.yml` is not an app
@@ -88,6 +94,12 @@ Notes per toolchain:
   --xip` again). Known gaps: schemes Xcode would generate for a project without shared schemes (no test target), some
   App Intents metadata (the app then builds without its App Shortcuts registered, and says so), script phases that use
   BSD-only flags at absolute paths, and Interface Builder files the Linux `ibtool` refuses.
+  Settings: `X86SIM_BOOT_TIMEOUT=<s>` how long a destination device that is off has to reach its home screen (default
+  300); `X86SIM_SWBUILD_TOOL_LINES=0` leaves x86Sim's lines of Apple's tools (codesign, strip, the App Intents
+  processors, actool) off Swift Build's `PATH`; `X86SIM_SWBUILD_XCODE_PROVISIONING=0` lets sweetpad's provisioning
+  tool answer Swift Build directly, `X86SIM_PROVISIONING_AS_IS=1` keeps x86Sim's adapter in between but passes the
+  answer unchanged (not rewritten to Xcode's form), and `X86SIM_PROVISIONING_LOG=<file>` appends each provisioning
+  call (arguments, input, both answers) as a JSON line.
   A Kotlin Multiplatform app's Xcode project builds as on a Mac: its script phase's `./gradlew
   :<module>:embedAndSignAppleFrameworkForXcode`, a task Gradle registers only on a Mac, is registered in the build
   phases of x86Sim's `xcodebuild` (an init script in the Gradle user home's `init.d`, inert in any other Gradle run),
@@ -99,6 +111,12 @@ Notes per toolchain:
   their own; SiriKit intent definitions get their Swift from `x86sim tool intentbuilderc`); it is not needed to build
   one. What it cannot carry over (CocoaPods, ObjC sources, run-script phases, unmapped settings, Interface Builder
   files `ibtool` refuses) is one `warning:` line each.
+- **JavaScript apps** (Capacitor, Cordova, NativeScript, React Native, Expo). Without a `node_modules` (the app's, or
+  its workspace root's) the build installs the packages with the package manager the app uses, as on a Mac: the pnpm
+  or yarn package.json's `packageManager` (or `devEngines.packageManager`) pins, run by Corepack, else the one whose
+  lock file is in the app's directory or in the root of a workspace that lists it (`workspaces` in package.json,
+  `packages` in pnpm-workspace.yaml), else npm, under the Node an `.nvmrc` / `.node-version` in the app's directory
+  or above pins (mise's install of it when the one on PATH is another).
 - **React Native and Expo.** Debug builds load their JavaScript from Metro on the host, which the devices reach as
   their own localhost (port 8081; Metro listens on 127.0.0.1 only, not on the network); `x86sim dev run` starts it and edits arrive by Fast Refresh. `x86sim dev reload`
   reloads the JavaScript (`r` in Metro), `x86sim dev metro DIR --stop` ends Metro. `x86sim dev device` makes a
@@ -145,7 +163,9 @@ Notes per toolchain:
   yet; extensions that need packages of their own do not build yet.
 - **Linux versions of Xcode's tools.** `ibtool` (nibs and storyboards byte for byte as Apple's ibtool makes
   them where it knows the document's shapes, else the objects and values Apple's ibtool archives for them, iOS and
-  tvOS; a file it refuses goes to sweetpad's ibtool), `momc` and `xcstringstool` are x86Sim's
+  tvOS; a file it refuses goes to sweetpad's ibtool, unless `X86SIM_IBTOOL_STRICT=1`, which makes a refusal an error;
+  `X86SIM_IBTOOL_DEBUG=1` adds the byte-identical compiler's reason to a refusal, `X86SIM_IBTOOL_IDMAP=<file>` writes
+  each archived object's index and document id), `momc` and `xcstringstool` are x86Sim's
   (`x86sim tool NAME`); `actool` is a Swift package (`tools/dev/actool`) that setup builds. Setup writes a one-line
   `exec x86sim tool NAME` file wherever other programs look for these (the SDK bundle, x86Sim's dev bin and shim dirs).
 - **App Intents** in Xcode projects: Swift Build runs x86Sim's `appintentsmetadataprocessor` and
@@ -196,6 +216,9 @@ Notes per toolchain:
   compiles of one build share one Darling container and run in parallel; Darling sees the host's files at
   `/Volumes/SystemRoot`, with paths given through symlinks resolved first. Without it, a build with `.metal` files
   stops at the first one and names this command; `x86sim dev status` shows it as **Metal toolchain**.
+  `X86SIM_METAL_TOOLCHAIN=<dir>` uses another toolchain directory (one with `bin/metal`) first;
+  `X86SIM_METAL_DPREFIX=<dir>` is the Darling prefix the compiles run in (default `$X86SIM_SCRATCH/metal-prefix`,
+  `metal-prefix-rootless` inside Swift Build's namespace).
 - **Updating x86Sim.** Those files name the x86sim that wrote them; an install made before the toolchain moved into
   x86Sim (or from another checkout) has them pointing elsewhere: `x86sim dev status` shows **Tool files** to update,
   and `x86sim dev setup repair` (the Develop page's Update) rewrites them all and re-registers the SDK. It downloads
@@ -317,7 +340,7 @@ x86sim account logout
   table of contents' checksum, Apple's signature (the certificate chain up to Apple Root CA, pinned by fingerprint)
   and the archived checksum of its content. Then it builds the dev SDK from it (`x86sim dev setup sdk --xip`; XCTest's
   frameworks come with it), takes Apple's simulator parts the phones run (SimulatorHID, CoreSimulatorBridge, into
-  `~/.local/share/x86sim/applesim`; without them a phone runs x86Sim's own SimulatorHID and app-command code) and xcresulttool, Xcode's 3D device models (the iPhone Duo's, into
+  `~/.local/share/x86sim/applesim`, or `$X86SIM_APPLESIM`; without them a phone runs x86Sim's own SimulatorHID and app-command code) and xcresulttool, Xcode's 3D device models (the iPhone Duo's, into
   `~/.local/share/x86sim/devicemodels`) and compares Xcode's device types with x86Sim's (`--update-devicetypes` writes
   `cli/lib`). The `.xip` is kept unless `--delete-xip`; one already in the folder (same size) is checked and used
   again, not downloaded again.

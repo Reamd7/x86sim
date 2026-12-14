@@ -22,8 +22,8 @@
 //! (min|slim|std|full), X86SIM_METAL (0|1|backboardd|all, default all), MTLVK_DEVICE_ID / MTLVK_DEVICE, A64_MTLVK_SOCKET
 //! (share a running helper), A64_MTLVK_WAIT (a paired partner's state dir: wait for its helper), A64_ENV (extra K=V for
 //! launchd_sim), A64_RUNTIME, A64_DROP, A64_PARK, A64_SLIM, A64_KEEP_WIDGETS, A64_CLONE_FROM, A64_GATE_ONLY,
-//! X86SIM_LIMITS(_WAIT), A64_LAUNCH_WAIT, A64_PREFETCH, A64_BOOTWATCH, A64_MTLVK_WATCH, A64_PREFIX_HEAL, A64_HOST_DAEMONS, X86SIM_MDNS,
-//! X86SIM_JETSAM, X86SIM_AUDIO, X86SIM_OS_LOG, X86SIM_FM_RELAY, X86SIM_HID (auto|apple|own|0), X86SIM_BRIDGE (auto|apple|own|standin|0), X86SIM_AOT_AUTOUPDATE. Everything else comes
+//! X86SIM_LIMITS(_WAIT), A64_LAUNCH_WAIT, A64_PREFETCH (0: off; A64_PREFETCH_EARLY_CAPPED, A64_PREFETCH_EARLY_SECS), A64_BOOTWATCH, A64_MTLVK_WATCH, A64_PREFIX_HEAL, A64_HOST_DAEMONS, X86SIM_MDNS,
+//! X86SIM_JETSAM, X86SIM_AUDIO, X86SIM_OS_LOG, X86SIM_FM_RELAY, X86SIM_HID (auto|apple|own|0), X86SIM_BRIDGE (auto|apple|own|standin|0), X86SIM_AOT_AUTOUPDATE, X86SIM_AOT_POOL_WAIT. Everything else comes
 //! from cli/lib/config.sh (environment > x86sim.env > limits.env > defaults) and goes to the container's environment.
 pub mod container;
 pub mod jobs;
@@ -33,12 +33,12 @@ pub mod proc;
 
 use crate::exit::fail;
 use anyhow::{Context, Result};
-use proc::{same_path, spawn_detached, Proc};
+use proc::{same_path, spawn_detached, Proc, ProcId};
 use std::collections::{BTreeMap, HashMap};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 /// The process name of a boot (comm), as the launcher, erase / clone and the GPU helpers' stops find it
@@ -57,7 +57,10 @@ pub fn boots() -> Vec<BootProc> {
 
 /// [`boots`] from crate::instance::proc_table (the hub's shared snapshot inside a page's poll): for what only shows
 pub fn boots_seen() -> Vec<BootProc> {
-    let t = crate::instance::proc_table();
+    boots_in(&crate::instance::proc_table())
+}
+
+pub(crate) fn boots_in(t: &std::collections::HashMap<u32, crate::instance::ProcRow>) -> Vec<BootProc> {
     t.iter().filter(|(_, r)| r.comm == COMM).filter_map(|(p, _)| Some(BootProc { device: PathBuf::from(Proc(*p).var("A64_DEVICE")?), pid: *p })).collect()
 }
 
@@ -84,6 +87,46 @@ fn launcher_said(st: &Path) -> String {
     let t = std::fs::read_to_string(st.join("lsim.out")).unwrap_or_default();
     let lines: Vec<&str> = t.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     lines[lines.len().saturating_sub(3)..].join(" / ")
+}
+
+/// When post-boot AOT upkeep (`aot_upkeep`) starts its next command; one rule (docs/ARCHITECTURE.md, Pre-translation):
+/// - at the first quiet sample, the phone's scope under half a core over 5 s (`usage`; at most 60 busy samples, 5 min;
+///   none without a scope), as for any phone;
+/// - but while the phone is taken from a pool or being reset (`taken`, crate::pool::in_use: a test run, whose quiet gaps
+///   between targets or during an app's install the idle check alone lets it land in), not at all, until `until` at
+///   most (X86SIM_AOT_POOL_WAIT, one bound for the commands of a boot): an image repair is put off, not dropped. A
+///   phone taken while it waits for a quiet sample (a take that boots it, one of a booted free member) is too, and a
+///   wait that ran out still ends at a quiet sample, not in the middle of the run;
+/// - the first command always waits for a quiet sample, a later one (the update after the check) only when the phone
+///   is taken then;
+/// - only while this boot's phone runs (`alive`): None once it stopped, the upkeep is left to its next boot.
+///
+/// Held (the hub's Start, MCP sim_start: crate::queue) but not taken from a pool, a phone is not put off: those holds
+/// last 30 min whether the phone is used or not. Some(how long it was put off for the pool).
+fn upkeep_wait(first: bool, until: Instant, now: impl Fn() -> Instant, taken: impl Fn() -> bool, usage: impl Fn() -> Option<u64>, alive: impl Fn() -> bool, wait: impl Fn()) -> Option<Duration> {
+    if !first && !taken() {
+        return alive().then_some(Duration::ZERO);
+    }
+    let deferred = || now() < until && taken();
+    let (mut put_off, mut busy) = (Duration::ZERO, 0);
+    loop {
+        if deferred() {
+            let t = now();
+            wait();
+            put_off += now().saturating_duration_since(t);
+        } else {
+            let Some(u0) = usage().filter(|_| busy < 60) else { break };
+            wait();
+            if usage().unwrap_or(u0).saturating_sub(u0) < 2_500_000 && !deferred() {
+                break;
+            }
+            busy += 1;
+        }
+        if !alive() {
+            return None;
+        }
+    }
+    alive().then_some(put_off)
 }
 
 /// The container's launcher (`darling shell` under `timeout`) has started the phone's launchd_sim: Ok. It is gone with
@@ -119,6 +162,10 @@ fn await_launch(up: &dyn Fn() -> bool, launcher: &dyn Fn() -> bool, first_s: f64
     }
 }
 
+/// The widget renderers a boot parks by default (A64_PARK replaces the list; the widgets feature unparks them)
+const PARKED_RENDERERS: &str =
+    "WidgetRenderer_Default,WidgetRenderer_Snapshots,WidgetRenderer_StandBy,WidgetRenderer_CarPlay,WidgetRenderer_WatchFaces";
+
 /// cli/lib/config.sh's settings: `all` as the shell sees them (x86sim.env's plain assignments too), `env` what it
 /// exports (the environment of the boot's programs and of the container)
 struct Cfg {
@@ -151,6 +198,25 @@ impl Cfg {
         let v = v.into();
         self.all.insert(k.into(), v.clone());
         self.env.insert(k.into(), v);
+    }
+
+    /// Park path substrings before dyld. Never park MachServices daemons:
+    /// clients would block forever on an unanswered port.
+    fn set_slim_park(&mut self, f: &jobs::Features) {
+        let key = "X86SIM_A64_SLIM_PARK";
+        let mut list = self.var(key);
+        // A list given to the boot wins, an empty one too (park nothing), as arm64host now reads it
+        if !self.is_set(key) && self.or("A64_SLIM", "1") == "1" && self.or("A64_JOBS", "std") != "full" {
+            // Every widget renderer but WidgetRenderer_Activities: SpringBoard launches that one only for a Live Activity
+            // or an AlarmKit alert, and FrontBoard's launch watchdog killed it parked after 30 s, so no alert showed
+            let base = if self.is_set("A64_PARK") { self.var("A64_PARK") } else { PARKED_RENDERERS.into() };
+            let extra = self.var("A64_PARK_EXTRA");
+            // an unpark entry ("WidgetRenderer") takes out every park entry it is part of
+            list = base.split(',').chain(extra.split(',')).chain(f.park.iter().map(String::as_str))
+                .filter(|p| !p.is_empty() && !f.unpark.iter().any(|u| p.contains(u.as_str()))).collect::<Vec<_>>().join(",");
+        }
+        // An explicit empty value opts out of the legacy shared file, too.
+        self.set(key, list);
     }
 
     fn cmd(&self, prog: impl AsRef<std::ffi::OsStr>) -> Command {
@@ -224,41 +290,52 @@ fn sim_var(lines: &[String], k: &str) -> String {
     lines.iter().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).unwrap_or("").to_string()
 }
 
-/// A host service of the boot (`x86sim ctl <args>`), in a session of its own, its pid in <state>/<name>.pid
+/// A host service of the boot (`x86sim ctl <args>`), in a session of its own. No pidfile: stop_services finds it by
+/// its arguments (service_of), as a pidfile a later boot or a reused pid made stale named another phone's process.
 fn service(cfg: &Cfg, st: &Path, name: &str, args: &[&std::ffi::OsStr], extra: &[(&str, &str)]) {
     let Some((out, err)) = std::fs::File::create(st.join(format!("{name}.log"))).ok().and_then(|l| Some((l.try_clone().ok()?, l))) else { return };
     let mut c = cfg.cmd(crate::aot::bin());
     c.arg("ctl").args(args).envs(extra.iter().copied()).stdout(out).stderr(err);
     if let Ok(pid) = spawn_detached(&mut c, true, false) {
         debug!(pid, "started {name}");
-        let pidname = if name == "mdnsresponder" { "mdns" } else { name };
-        let _ = std::fs::write(st.join(format!("{pidname}.pid")), format!("{pid}\n"));
     }
 }
 
-/// Ends the boot's host services (jetsam, mDNS, simaudio, the FoundationModels relay), also an mDNS server whose
-/// pidfile a later boot overwrote (two from the day before still served var/run-a64)
-fn stop_services(st: &Path) {
-    for (pid, sock) in [("jetsam", None), ("mdns", Some("mDNSResponder")), ("simaudio", Some("simaudio-tap.sock")), ("fmrelay", None)] {
-        proc::end_pidfile(&st.join(format!("{pid}.pid")), "x86sim-ctl");
-        if let Some(s) = sock {
-            let _ = std::fs::remove_file(st.join(s));
-        }
+/// The x86sim-ctl of `args` is a host service of state dir `st`: the socket services by the socket in it their argv
+/// names, jetsam (no argument) by its environment's X86SIM_STATE (`state`)
+fn service_of(args: &[String], st: &Path, state: impl FnOnce() -> Option<String>) -> bool {
+    let [_, ctl, tool, rest @ ..] = args else { return false };
+    if ctl != "ctl" {
+        return false;
     }
-    let mine = st.join("mDNSResponder");
+    // (in the state dir itself: a service a boot before #455 started)
+    let socket = |arg: &str, name: &str| [st.to_path_buf(), crate::rundir::sockets(st)].iter().any(|d| same_path(Path::new(arg), &d.join(name)));
+    match (tool.as_str(), rest) {
+        ("jetsam", []) => state().is_some_and(|s| !s.is_empty() && same_path(Path::new(&s), st)),
+        ("simaudio", [s]) => socket(s, "simaudio.sock"),
+        ("mdnsresponder", [s]) => socket(s, "mDNSResponder"),
+        ("fmrelay", [s, _]) => socket(s, "fmrelay.sock"),
+        _ => false,
+    }
+}
+
+/// Ends the boot's host services of state dir `st` (jetsam, mDNS, simaudio, the FoundationModels relay): every
+/// x86sim-ctl that service_of says is one of them, found by its arguments, pinned before the signal (proc::end_if).
+/// Then their sockets go.
+fn stop_services(st: &Path) {
     for p in Proc::all().filter(|p| p.comm() == "x86sim-ctl") {
-        let a = p.argv();
-        if let [_, _, tool, sock] = a.as_slice() {
-            if tool == "mdnsresponder" && same_path(Path::new(sock), &mine) {
-                proc::kill(p.0, libc::SIGTERM);
-            }
-        }
+        proc::end_if(&p, |p| p.comm() == "x86sim-ctl" && service_of(&p.argv(), st, || p.var("X86SIM_STATE")));
+    }
+    for file in ["mDNSResponder", "simaudio-tap.sock"] {
+        let _ = std::fs::remove_file(crate::rundir::sockets(st).join(file));
     }
 }
 
 /// Stops a phone: its container, its host services, and (unless `keep_mtlvk`, the launcher's restart) every GPU
 /// helper its state dir started that no other phone uses. Its frame rings go (RAM 15: /run/user is RAM; a stopped
-/// phone's stayed resident until its next boot), and a long-path simhid socket's target.
+/// phone's stayed resident until its next boot), and so does its framebuffer.bgra dump (a start within 10 s of the
+/// stop read the last boot's home screen from it before the new ring had a frame, and `wait home` passed during the
+/// boot logo), and a long-path simhid socket's target.
 pub fn stop(dev: &Path, st: &Path, prefix: &Path, keep_mtlvk: bool) -> Result<()> {
     let root = crate::aot::repo_root();
     let cfg = Cfg::load(&[])?;
@@ -276,6 +353,7 @@ pub fn stop(dev: &Path, st: &Path, prefix: &Path, keep_mtlvk: bool) -> Result<()
         let base = r.strip_suffix(".ring").unwrap_or(r);
         (0..10).for_each(|i| drop(std::fs::remove_file(format!("{base}-{i}.ring"))));
     }
+    let _ = std::fs::remove_file(dev.join("data/framebuffer.bgra"));
     let hid = dev.join("data/simhid.sock");
     if let Ok(t) = std::fs::read_link(&hid) {
         let _ = std::fs::remove_file(t);
@@ -296,6 +374,7 @@ pub fn stop_cli() -> Result<i32> {
 /// `x86sim ctl boot [JOB...]`: boots A64_DEVICE (extra JOBs: mksimdevice's job specs). Exit 3 at a host limit, 1 when
 /// the device can't boot.
 pub fn start(extra: &[String]) -> Result<i32> {
+    proc::enable_stop_signal().context("enabling SIGTERM for the boot and its services")?;
     let root = crate::aot::repo_root();
     let dev = device_of_env(&root);
     // the device resolved in the environment and the boot's name, for every check that looks for a boot of a device
@@ -422,8 +501,12 @@ impl Boot {
         }
         std::env::set_current_dir(&root)?;
         std::fs::create_dir_all(&st)?;
+        std::fs::create_dir_all(crate::rundir::sockets(&st))?;
         std::fs::create_dir_all(&dev)?;
-        let _ = std::fs::remove_file(failure_file(&st));
+        // the last boot's records: what is there afterwards is this boot's (its post-boot upkeep: #502)
+        for f in [failure_file(&st), crate::bootwatch::stall_file(&st), st.join("aot-maintain.log"), st.join("aot-status.txt"), st.join("aot-update.log")] {
+            let _ = std::fs::remove_file(f);
+        }
         // Speed 22: the booted device, for the CLI (input socket, logs) and the launcher
         std::fs::write(st.join("device"), format!("{}\n", dev.display()))?;
         for e in std::fs::read_dir(dev.join("data/var/log")).into_iter().flatten().flatten() {
@@ -442,9 +525,6 @@ impl Boot {
             m => m.to_string(),
         };
         let f = self.write_device(&dev, &fm_mac, extra)?;
-        // Speed 8: the container gets a private /dev/shm (darlingserver): its remount no longer stacks a tmpfs over the
-        // host's /dev/shm, and two devices' shm objects stay apart
-        self.cfg.set("X86SIM_PRIVATE_SHM", "1");
         // Speed 28: the AOT image's huge-page copy: a boot retries a copy the last one dropped for lack of 2 MB pages
         for e in std::fs::read_dir("/tmp/x86sim-a64-img").into_iter().flatten().flatten() {
             if e.path().extension().is_some_and(|x| x == "small") {
@@ -468,8 +548,6 @@ impl Boot {
         for s in ["", ".1", ".2"] {
             let _ = std::fs::remove_file(format!("{}{s}", lsim_log.display()));
         }
-        self.slim_park(&dev, &scratch, &f)?;
-        let senv = sim_env(&dev);
         let darling = PathBuf::from(self.cfg.var("X86SIM_DARLING"));
         container::stop(&darling, &dev, &st, &prefix);
         stop_services(&st);
@@ -484,14 +562,15 @@ impl Boot {
             let _ = std::fs::copy(root.join(format!("cli/libexec/arm64/placement-{b}.txt")), jc.join("placement.txt"));
         }
         // Speed 14: the early set (pages in first-touch order up to ~home) is read in that order here, outside the
-        // IO-capped scope: ~1-2 s of sequential reads instead of ~10-20 s at 40 MB/s. The rest (prefetch.hot) stays a
-        // capped readahead inside the scope. A64_PREFETCH_EARLY_CAPPED=1: the early set capped too.
+        // IO-capped scope: ~1-2 s of sequential reads instead of ~10-20 s at 40 MB/s; ranges already in the page cache
+        // (another phone of the runtime running) are left out. The rest (prefetch.hot) stays a capped readahead inside
+        // the scope. A64_PREFETCH_EARLY_CAPPED=1: the early set capped too.
         let prefetch = self.cfg.var("A64_PREFETCH") != "0";
         let mut hot = vec![st.join("prefetch.early"), st.join("prefetch.hot")];
         if prefetch && self.cfg.var("A64_PREFETCH_EARLY_CAPPED") != "1" && hot[0].exists() {
             let early = hot.remove(0);
             std::thread::spawn(move || {
-                if let Some(n) = crate::services::prefetch::read_ordered(&early.to_string_lossy()) {
+                if let Some(n) = crate::services::prefetch::warm_early(&early.to_string_lossy()) {
                     info!(component = "prefetch", "read {} MB", n >> 20);
                 }
             });
@@ -574,13 +653,8 @@ impl Boot {
     /// The GPU helper this boot renders through (sets X86SIM_MTLVK_SOCKET, or X86SIM_METAL=0); returns mtlvk's path
     fn gpu_helper(&mut self, st: &Path, prefix: &Path) -> Option<PathBuf> {
         let key = mtlvk::key(Some(self.cfg.var("MTLVK_DEVICE_ID")).filter(|v| !v.is_empty()).as_deref(), Some(&self.cfg.var("MTLVK_DEVICE")));
-        let m = st.join(format!("mtlvk{key}"));
+        let m = crate::rundir::sockets(st).join(format!("mtlvk{key}"));
         let sock = |b: &Path| PathBuf::from(format!("{}.sock", b.display()));
-        // past sockaddr_un's 104 bytes no process in the phone gets a Metal device: said loudly, it degrades silently
-        let inside = format!("{DV}{}", sock(&m).display());
-        if inside.len() > 103 {
-            warn!("Metal will be off in this phone: its GPU helper's socket path is {} bytes in the phone (more than 103): {inside}", inside.len());
-        }
         if !self.metal() {
             return None;
         }
@@ -588,7 +662,7 @@ impl Boot {
         // dir> waits up to 30 s for the partner's boot to bring up its helper for this GPU and shares it (~370 MB less)
         let wait = self.cfg.var("A64_MTLVK_WAIT");
         if !wait.is_empty() && self.cfg.var("A64_MTLVK_SOCKET").is_empty() {
-            let w = Path::new(&wait).join(format!("mtlvk{key}"));
+            let w = crate::rundir::sockets(Path::new(&wait)).join(format!("mtlvk{key}"));
             match (0..60).find_map(|i| {
                 if i > 0 {
                     std::thread::sleep(Duration::from_millis(500));
@@ -627,7 +701,14 @@ impl Boot {
         }
         drop(held);
         match mtlvk::live(&m) {
-            Some(pid) => info!("mtlvk up (pid {pid}, GPU {}), Metal for: {}", self.cfg.or("MTLVK_DEVICE_ID", "auto"), self.cfg.var("X86SIM_METAL")),
+            Some(pid) => {
+                // the GPU it serves on, which is not the one asked for when that is missing (#506: cpu without lavapipe)
+                let (want, g) = (self.cfg.or("MTLVK_DEVICE_ID", "auto"), crate::gpu::helper_of_socket(&sock(&m)).unwrap_or_default());
+                info!("mtlvk up (pid {pid}, GPU {} [asked: {want}]), Metal for: {}", g.name, self.cfg.var("X86SIM_METAL"));
+                if want == "cpu" && !g.kind.is_empty() && g.kind != "cpu" {
+                    warn!("the phone renders on {}, not the CPU: {}", g.name, crate::gpu::NO_CPU_DEVICE);
+                }
+            }
             None => {
                 // without Metal Core Image has no images either, and UI tests' accessibility audits crash testmanagerd
                 if is_exec(&bin) {
@@ -677,11 +758,9 @@ impl Boot {
         for j in self.cfg.var("A64_DROP").split_whitespace().map(str::to_string).chain(f.drop.iter().cloned()) {
             jobs::drop(&mut jobs, &j);
         }
-        if self.platform != "ios" {
-            let gone = jobs::keep_shipped(&mut jobs, &self.runtime);
-            if !gone.is_empty() {
-                info!("not in this {} runtime: {}", self.platform, gone.join(" "));
-            }
+        let gone = jobs::keep_shipped(&mut jobs, &self.runtime);
+        if !gone.is_empty() {
+            info!("not in this {} runtime: {}", self.platform, gone.join(" "));
         }
         // Speed 10: A64_CLONE_FROM=<device dir> starts a new device (no data/ yet) from a copy of that device's data/,
         // like simctl clone (a fresh device's first boot otherwise builds the LaunchServices database for ~80 s)
@@ -702,6 +781,16 @@ impl Boot {
             self.pair_jobs(dev, &mut jobs)?;
         }
         jobs.extend(extra.iter().cloned());
+        // mksimdevice passes the JIT flags to Bootstrap.Child as well as sim.env.
+        // Compute this before writing either, and give jetsam the same list.
+        self.cfg.set_slim_park(&f);
+        // An arm64host older than this boot takes an empty list for none and reads the shared file a boot before this
+        // one wrote, so a phone that parks nothing (A64_SLIM=0, A64_JOBS=full, an empty X86SIM_A64_SLIM_PARK) would
+        // park that list. As before, such a boot removes the file.
+        let scratch = self.cfg.var("X86SIM_SCRATCH");
+        if self.cfg.var("X86SIM_A64_SLIM_PARK").is_empty() && !scratch.is_empty() {
+            let _ = std::fs::remove_file(Path::new(&scratch).join("a64-slim-park"));
+        }
         // Speed 21: os_log DT mode (formatted text of every log call on the job's stderr log) is off by default: it was
         // ~25% of SpringBoard's CPU per tap. X86SIM_NODT= (empty) brings it back, X86SIM_NODT=all,-<label> for one job.
         let mut env = self.cfg.env.clone();
@@ -778,27 +867,6 @@ impl Boot {
         }
     }
 
-    /// The slim park list: path substrings arm64host parks before dyld (A64_PARK, default WidgetRenderer, + the
-    /// features'). Not MachServices daemons (cloudd, diagnosticd): a lookup succeeds, then clients block forever on the
-    /// unreplied port. Speed 15: Spotlight is no longer parked (the home screen's Search pill showed nothing).
-    fn slim_park(&self, dev: &Path, scratch: &Path, f: &jobs::Features) -> Result<()> {
-        let base = if self.cfg.is_set("A64_PARK") { self.cfg.var("A64_PARK") } else { "WidgetRenderer".into() };
-        let extra: Vec<String> = self.cfg.var("A64_PARK_EXTRA").split(',').filter(|s| !s.is_empty()).map(str::to_string).chain(f.park.iter().cloned()).collect();
-        let list = if extra.is_empty() { base } else { format!("{base},{}", extra.join(",")) };
-        let list = list.split(',').filter(|p| !f.unpark.iter().any(|u| u == p)).collect::<Vec<_>>().join(",");
-        let file = scratch.join("a64-slim-park");
-        if self.cfg.or("A64_SLIM", "1") == "1" && self.cfg.or("A64_JOBS", "std") != "full" {
-            let mut lines: Vec<String> = sim_env(dev).into_iter().filter(|l| !l.starts_with("X86SIM_A64_SLIM_PARK=")).collect();
-            lines.push(format!("X86SIM_A64_SLIM_PARK={list}"));
-            std::fs::write(dev.join("sim.env"), lines.join("\n") + "\n")?;
-            // launchd does not pass sim.env into job environ; arm64host reads this path
-            std::fs::write(file, format!("{list}\n"))?;
-        } else {
-            let _ = std::fs::remove_file(file);
-        }
-        Ok(())
-    }
-
     /// The prefix's state before a container starts: the marks of the last boot (Darling pids are reused), the
     /// translator logs (the last boot's kept as x86sim-a64.prev: they were never removed, 7000 files / 253 MB in a
     /// day), Darling's pieces (prep::heal), its own daemons, the host bundles, preferences
@@ -851,20 +919,21 @@ impl Boot {
     /// Intelligence runs the model, as Apple's simulators run it on theirs)
     fn start_services(&self, st: &Path, prefix: &Path, fm_mac: &str, dev: &Path) {
         let os = |s: &Path| s.as_os_str().to_owned();
+        let sk = crate::rundir::sockets(st);
         let play = if matches!(self.cfg.or("X86SIM_AUDIO", "0").as_str(), "0") { "0" } else { "1" };
-        service(&self.cfg, st, "simaudio", &[&*os(Path::new("simaudio")), &os(&st.join("simaudio.sock"))], &[("X86SIM_AUDIO_PLAYBACK", play)]);
+        service(&self.cfg, st, "simaudio", &[&*os(Path::new("simaudio")), &os(&sk.join("simaudio.sock"))], &[("X86SIM_AUDIO_PLAYBACK", play)]);
         if self.cfg.var("X86SIM_JETSAM") != "0" {
             service(&self.cfg, st, "jetsam", &["jetsam".as_ref()], &[]);
         }
         if self.cfg.var("X86SIM_MDNS") != "0" {
-            service(&self.cfg, st, "mdnsresponder", &["mdnsresponder".as_ref(), &os(&st.join("mDNSResponder"))], &[]);
+            service(&self.cfg, st, "mdnsresponder", &["mdnsresponder".as_ref(), &os(&sk.join("mDNSResponder"))], &[]);
         }
         // generativeexperiencesd keeps the host model's availability in /var/mobile/Library/AppleIntelligencePlatform by
         // absolute path (on a Mac the host's, which it may not write): here it outlived the boot, and apps saw the model
         // available without the relay (ModelManagerError 1008 instead of modelNotReady)
         let _ = std::fs::remove_dir_all(prefix.join("var/mobile/Library/AppleIntelligencePlatform"));
         if !fm_mac.is_empty() {
-            service(&self.cfg, st, "fmrelay", &["fmrelay".as_ref(), &os(&st.join("fmrelay.sock")), fm_mac.as_ref()], &[]);
+            service(&self.cfg, st, "fmrelay", &["fmrelay".as_ref(), &os(&sk.join("fmrelay.sock")), fm_mac.as_ref()], &[]);
         } else {
             // nor its availability cache from a boot with the relay (com.apple.gms.* in its domain and the global one)
             let prefs = dev.join("data/Library/Preferences");
@@ -873,7 +942,7 @@ impl Boot {
         }
         // the services' sockets before the first guest looks for them
         for _ in 0..20 {
-            if st.join("simaudio.sock").exists() && (self.cfg.var("X86SIM_MDNS") == "0" || st.join("mDNSResponder").exists()) {
+            if sk.join("simaudio.sock").exists() && (self.cfg.var("X86SIM_MDNS") == "0" || sk.join("mDNSResponder").exists()) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -907,10 +976,10 @@ impl Boot {
             dev.display()
         );
         if self.cfg.var("X86SIM_MDNS") != "0" {
-            pre += &format!("ln -sf '{DV}{}/mDNSResponder' /var/run/mDNSResponder; ", st.display());
+            pre += &format!("ln -sf '{DV}{}/mDNSResponder' /var/run/mDNSResponder; ", crate::rundir::sockets(st).display());
         }
         if !fm_mac.is_empty() {
-            pre += &format!("ln -sf '{DV}{}/fmrelay.sock' /var/run/x86sim-fmrelay.sock; ", st.display());
+            pre += &format!("ln -sf '{DV}{}/fmrelay.sock' /var/run/x86sim-fmrelay.sock; ", crate::rundir::sockets(st).display());
         }
         // the phone's own time zone (x86sim timezone ZONE: <device>/timezone), else the host's (as a Mac's simulator)
         let host_tz = std::fs::canonicalize("/etc/localtime").ok().and_then(|p| p.to_string_lossy().split_once("/zoneinfo/").map(|(_, z)| z.to_string()));
@@ -961,6 +1030,9 @@ impl Boot {
         crate::oom::record_scope(st, &unit);
         let log = std::fs::File::create(st.join("lsim.out"))?;
         c.env_clear().envs(&self.cfg.env).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+        if let Some(owner) = ProcId::of(std::process::id()) {
+            c.env("A64_SCOPE_OWNER", owner.to_string());
+        }
         let t = timeout.to_string();
         for (k, v) in
             [("DPREFIX", &*prefix.to_string_lossy()), ("X86SIM_DARLING", &self.cfg.var("X86SIM_DARLING")), ("A64_TIMEOUT", &t), ("A64_CMDFILE", &cmdfile.to_string_lossy()), ("A64_PREFETCH_HOT", hot)]
@@ -976,7 +1048,8 @@ impl Boot {
     /// runtime / placement / codegen (<state>/aot-status.txt, the launcher offers the rebuild). A missing image, one a
     /// translator update made stale, or one far smaller than planned is rebuilt at once (2 builders, nice 19, idle
     /// IO); X86SIM_AOT_AUTOUPDATE=1 also a partly stale one, =0 never. RAM 14: the programs running then are this
-    /// runtime's residents, ranked higher for the image (hot.rs RESIDENT_WEIGHT): the union over boots.
+    /// runtime's residents, ranked higher for the image (hot.rs RESIDENT_WEIGHT): the union over boots. When each
+    /// command may start: `upkeep_wait` (a phone taken from a pool puts it off, X86SIM_AOT_POOL_WAIT).
     fn aot_upkeep(&self, dev: &Path, st: &Path, prefix: &Path, jc: &Path) -> Option<std::thread::JoinHandle<()>> {
         let aot = crate::aot::bin();
         if !is_exec(&aot) {
@@ -988,25 +1061,32 @@ impl Boot {
         }
         let (dev, st, prefix, jc, env) = (dev.to_path_buf(), st.to_path_buf(), prefix.to_path_buf(), jc.to_path_buf(), self.cfg.env.clone());
         let au = self.cfg.or("X86SIM_AOT_AUTOUPDATE", "translator");
+        let pool_wait = Duration::from_secs(self.cfg.or("X86SIM_AOT_POOL_WAIT", "1800").parse().unwrap_or(1800));
+        // this boot's phone: its launchd_sim as the launch found it (pid and start time; a reused pid is not it)
+        let phone = crate::devlife::launchd_pid(&dev).and_then(ProcId::of);
         Some(std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(90));
-            // Launch 1: only once the phone is idle (its scope used under half a core over 5 s; at most 5 min more): the
-            // check reads the image, its index and every training profile (~7 CPU s, GBs of IO) and landed in the
-            // middle of any app opened ~1.5 min after boot
+            // Launch 1: only once the phone is idle (its scope used under half a core over 5 s): the check reads the
+            // image, its index and every training profile (~7 CPU s, GBs of IO) and landed in the middle of any app
+            // opened ~1.5 min after boot
             let stat = container::darlingserver(&prefix).and_then(|d| Proc(d).cgroup()).map(|cg| format!("/sys/fs/cgroup{cg}/cpu.stat"));
             let usage = || stat.as_ref().and_then(|s| std::fs::read_to_string(s).ok()?.lines().find_map(|l| l.strip_prefix("usage_usec ")?.trim().parse::<u64>().ok()));
-            for _ in 0..60 {
-                let Some(u0) = usage() else { break };
-                std::thread::sleep(Duration::from_secs(5));
-                if usage().unwrap_or(u0).saturating_sub(u0) < 2_500_000 {
-                    break;
-                }
+            let taken = || crate::pool::in_use(&dev);
+            let alive = || phone.is_none_or(ProcId::alive);
+            let wait = || std::thread::sleep(Duration::from_secs(5));
+            let until = Instant::now() + pool_wait;
+            let Some(put_off) = upkeep_wait(true, until, Instant::now, taken, usage, alive, wait) else {
+                info!(component = "aot", "the phone stopped before its AOT upkeep: its next boot runs it");
+                return;
+            };
+            if !put_off.is_zero() {
+                info!(component = "aot", "AOT upkeep put off {} s while the phone was taken from a pool", put_off.as_secs());
             }
             if jc.join("aot").is_dir() {
                 let f = jc.join("aot/resident.txt");
                 let sock = format!("__mldr_sockpath={}/.darlingserver.sock", prefix.display());
                 let mut names: std::collections::BTreeSet<String> = std::fs::read_to_string(&f).unwrap_or_default().lines().map(str::to_string).collect();
-                names.extend(Proc::all().filter(|p| p.env().contains(&sock)).filter_map(|p| p.argv().first()?.rsplit('/').next().map(str::to_string)));
+                names.extend(Proc::all().filter(|p| p.has_env(std::slice::from_ref(&sock))).filter_map(|p| p.argv().first()?.rsplit('/').next().map(str::to_string)));
                 let tmp = f.with_extension(format!("txt.{}", std::process::id()));
                 if std::fs::write(&tmp, names.into_iter().filter(|n| !n.is_empty()).map(|n| n + "\n").collect::<String>()).is_ok() {
                     let _ = std::fs::rename(&tmp, &f);
@@ -1022,7 +1102,7 @@ impl Boot {
             run(&["status"], "aot-status.txt");
             let status = std::fs::read_to_string(st.join("aot-status.txt")).unwrap_or_default();
             let stale = status.lines().any(|l| (l.starts_with("image ") && l.ends_with("(missing)")) || l.contains("[translator update") || l.starts_with("warning: the image holds"));
-            if (au == "1" && status.contains("need rebuilding")) || (au == "translator" && stale) {
+            if ((au == "1" && status.contains("need rebuilding")) || (au == "translator" && stale)) && upkeep_wait(false, until, Instant::now, taken, usage, alive, wait).is_some() {
                 run(&["update", "--workers", "2"], "aot-update.log");
             }
         }))
@@ -1052,7 +1132,7 @@ impl Boot {
         );
         files.sort();
         let mut early = files.clone();
-        early.extend([format!("{}/", self.runtime.display()), format!("{}/", jc.display()), format!("{}/", root.join("darling-prefix").display())]);
+        early.extend([format!("{}/", self.runtime.display()), format!("{}/", jc.display()), format!("{}/", self.cfg.or("X86SIM_PREFIX", &root.join("darling-prefix").to_string_lossy()))]);
         let secs: f64 = self.cfg.or("A64_PREFETCH_EARLY_SECS", "24").parse().unwrap_or(24.0);
         let st = st.to_path_buf();
         let mut inst = crate::instance::load(dev);
@@ -1242,6 +1322,47 @@ fn root_links_cmd(view: &str, root: &str, host_home: Option<&Path>, prefix_in_vi
 mod tests {
     use super::*;
 
+    #[test]
+    fn stop_selects_only_services_of_this_state_directory() {
+        let dir = std::env::temp_dir().join(format!("x86sim-services-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let other = dir.join("other");
+        std::fs::create_dir(&other).unwrap();
+        let alias = dir.join("alias");
+        std::os::unix::fs::symlink(&other, &alias).unwrap();
+        let jetsam = ["bin", "ctl", "jetsam"].map(String::from);
+        let state = || Some(dir.display().to_string());
+        assert!(service_of(&jetsam, &dir, state));
+        assert!(!service_of(&jetsam, &other, state));
+        assert!(!service_of(&jetsam, &dir, || None));
+        assert!(!service_of(&["bin", "ctl", "boot"].map(String::from), &dir, state));
+        for (tool, sock) in [("mdnsresponder", "mDNSResponder"), ("simaudio", "simaudio.sock"), ("fmrelay", "fmrelay.sock")] {
+            let mut args = vec!["bin".into(), "ctl".into(), tool.into(), alias.join(sock).display().to_string()];
+            if tool == "fmrelay" {
+                args.push("host".into());
+            }
+            assert!(service_of(&args, &other, || None));
+            assert!(!service_of(&args, &dir, state));
+            let mut short = args.clone();
+            short[3] = crate::rundir::sockets(&other).join(sock).display().to_string();
+            assert!(service_of(&short, &alias, || None));
+            args.push("extra".into());
+            assert!(!service_of(&args, &other, state));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_rejected_process_is_left_running() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut child = Command::new("sleep").arg("5").spawn().unwrap();
+        let pid = Proc(child.id());
+        proc::end_if(&pid, |_| false);
+        assert!(child.try_wait().unwrap().is_none());
+        proc::end_if(&pid, |p| p.0 == child.id());
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGTERM));
+    }
+
     /// #293: a container whose launcher gave up (Darling's "Timed out waiting for shellspawn") is a failed boot at once,
     /// not a phone left "starting"; one that never shows a launcher, or never starts the phone, fails at its limit
     #[test]
@@ -1274,6 +1395,58 @@ mod tests {
             m.get() > 1
         };
         assert_eq!(await_launch(&late, &|| false, 0.0, 60.0, ms), Ok(()));
+    }
+
+    #[test]
+    fn upkeep_waits_for_a_pool_lease_then_a_quiet_sample() {
+        use std::cell::Cell;
+        use std::ops::Range;
+        // a phone over time in 5 s steps (`wait`): its scope's CPU use (a `busy` step uses a core); taken from a pool
+        // in the steps `lease`; stopped from step `stop`
+        let (t, used, t0) = (Cell::new(0u32), Cell::new(0u64), Instant::now());
+        let at_step = |n: u32| t0 + Duration::from_secs(5 * u64::from(n));
+        let run = |first: bool, cap: u32, lease: Range<u32>, busy: &dyn Fn(u32) -> bool, scope: bool, stop: u32| {
+            let wait = || {
+                if busy(t.get()) {
+                    used.set(used.get() + 5_000_000);
+                }
+                t.set(t.get() + 1);
+            };
+            t.set(0);
+            let r = upkeep_wait(first, at_step(cap), || at_step(t.get()), || lease.contains(&t.get()), || scope.then(|| used.get()), || t.get() < stop, wait);
+            (r, t.get())
+        };
+        // (steps waited, steps put off for the pool)
+        let at = |first: bool, cap: u32, lease: Range<u32>, busy: &dyn Fn(u32) -> bool, scope: bool| {
+            let (r, n) = run(first, cap, lease, busy, scope, u32::MAX);
+            (n, r.expect("the phone runs").as_secs() as u32 / 5)
+        };
+        const NONE: Range<u32> = 0..0;
+        const ALWAYS: Range<u32> = 0..u32::MAX;
+        // not taken: main's rule, the first quiet sample, at most 60; none without a scope
+        assert_eq!(at(true, 360, NONE, &|_| false, true), (1, 0));
+        assert_eq!(at(true, 360, NONE, &|t| t < 3, true), (4, 0));
+        assert_eq!(at(true, 360, NONE, &|_| true, true), (60, 0));
+        assert_eq!(at(true, 360, NONE, &|_| false, false), (0, 0));
+        // taken for 10 steps: put off until it is given back, then a quiet sample
+        assert_eq!(at(true, 360, 0..10, &|_| false, true), (11, 10));
+        // ... even without a scope
+        assert_eq!(at(true, 360, 0..10, &|_| false, false), (10, 10));
+        // taken while it waits for a quiet sample (a take that boots it: busy until its home screen at step 3)
+        assert_eq!(at(true, 360, 3..10, &|t| t < 3, true), (11, 7));
+        // taken past the cap (20 steps): then the first quiet moment of the run (busy until step 26), not the cap's
+        assert_eq!(at(true, 20, ALWAYS, &|t| t < 26, true), (27, 20));
+        // a run that never goes quiet: main's bound after the cap
+        assert_eq!(at(true, 20, ALWAYS, &|_| true, true), (80, 20));
+        // a later command (the update): at once unless taken then; past the cap (one for the boot) only the quiet sample
+        assert_eq!(at(false, 360, NONE, &|_| true, true), (0, 0));
+        assert_eq!(at(false, 360, 1..5, &|_| true, true), (0, 0));
+        assert_eq!(at(false, 0, ALWAYS, &|t| t < 2, true), (3, 0));
+        // the phone stops while it waits: nothing runs
+        for (lease, stop) in [(ALWAYS, 7), (NONE, 3)] {
+            assert_eq!(run(true, 360, lease, &|_| true, true, stop), (None, stop));
+        }
+        assert_eq!(run(false, 360, ALWAYS, &|_| true, true, 0), (None, 1));
     }
 
     #[test]
@@ -1415,6 +1588,35 @@ mod tests {
         assert_eq!(std::fs::read_link(guest.join("home")).unwrap(), Path::new("/custom/home"));
 
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn park_lists_belong_to_individual_boot_environments() {
+        let cfg = || Cfg { all: HashMap::new(), env: BTreeMap::new() };
+        let key = "X86SIM_A64_SLIM_PARK";
+        let f = jobs::Features { park: vec!["Spotlight.app".into()], unpark: vec!["WidgetRenderer".into()], ..Default::default() };
+        let mut lean = cfg();
+        lean.set("A64_PARK_EXTRA", "Extra,");
+        lean.set_slim_park(&f);
+        for (k, v) in [("A64_SLIM", "0"), ("A64_JOBS", "full")] {
+            let mut other = cfg();
+            other.set(k, v);
+            other.set_slim_park(&f);
+            assert_eq!(other.env[key], "");
+        }
+        assert_eq!(lean.env[key], "Extra,Spotlight.app");
+        let mut standard = cfg();
+        standard.set_slim_park(&jobs::Features::default());
+        assert_eq!(standard.env[key], PARKED_RENDERERS);
+        assert!(!standard.env[key].contains("WidgetRenderer_Activities"));
+        let mut explicit = cfg();
+        explicit.set(key, "Manual");
+        explicit.set_slim_park(&f);
+        assert_eq!(explicit.env[key], "Manual");
+        let mut none = cfg();
+        none.set(key, "");
+        none.set_slim_park(&f);
+        assert_eq!(none.env[key], "");
     }
 
     #[test]

@@ -275,8 +275,8 @@ fn pidfile(dev: &Dev) -> PathBuf {
 }
 
 pub fn session_alive(dev: &Dev) -> bool {
-    let pid = std::fs::read_to_string(pidfile(dev)).ok().and_then(|s| s.trim().parse::<i32>().ok());
-    pid.is_some_and(|p| unsafe { libc::kill(p, 0) } == 0) && session_sock(dev).exists()
+    // the session is an x86sim ctl (start): a reused pid is not it
+    crate::boot::proc::pidfile(&pidfile(dev)).is_some_and(|p| crate::boot::proc::is(p, "x86sim-ctl")) && session_sock(dev).exists()
 }
 
 /// Starts the background session (`x86sim ctl debug --serve-session`): its first answer (setup, state, threads)

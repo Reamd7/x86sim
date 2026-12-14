@@ -9,7 +9,7 @@
 //! process the killer took; launchd may have restarted it). The answer is kept in `oom.txt` beside it, so the journal
 //! is read once per kill.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const SCOPE: &str = "scope";
@@ -39,11 +39,24 @@ pub(crate) fn cgroup_dir(unit: &str) -> std::path::PathBuf {
     format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/x86sim.slice/{unit}").into()
 }
 
-/// The kernel's current member list, never proof of device identity. A
-/// caller verifies the expected guest before trusting a scope left on disk.
-pub(crate) fn scope_pids(st: &Path) -> Option<Vec<u32>> {
-    let pids = std::fs::read_to_string(cgroup_dir(&unit(st)?).join("cgroup.procs")).ok()?;
-    Some(pids.split_whitespace().filter_map(|p| p.parse().ok()).collect())
+/// #308: a phone's scope (`.../x86sim.slice/x86sim-N.scope`) from a process's cgroup (boot::proc::Proc::cgroup), its
+/// directory under /sys/fs/cgroup; None for any other cgroup (no scope: X86SIM_IO_MAX=0, no systemd user manager; a GPU
+/// helper's x86sim-mtlvk-* scope)
+pub(crate) fn phone_scope(cgroup: &str) -> Option<PathBuf> {
+    let rel = cgroup.trim().trim_start_matches('/');
+    let last = rel.rsplit('/').next()?;
+    (last.starts_with("x86sim-") && last.ends_with(".scope") && !last.starts_with("x86sim-mtlvk")).then(|| Path::new("/sys/fs/cgroup").join(rel))
+}
+
+/// The pids in a cgroup and in the cgroups under it (None: unreadable, e.g. the scope is gone)
+pub(crate) fn cgroup_pids(dir: &Path) -> Option<Vec<u32>> {
+    let mut out: Vec<u32> = std::fs::read_to_string(dir.join("cgroup.procs")).ok()?.lines().filter_map(|l| l.trim().parse().ok()).collect();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            out.extend(cgroup_pids(&e.path()).unwrap_or_default());
+        }
+    }
+    Some(out)
 }
 
 /// The scope's OOM kills so far (`memory.events` oom_kill), while it exists
@@ -146,5 +159,27 @@ Out of memory: Killed process 1644955 (darlingserver) total-vm:10979740kB, anon-
         stopped(&d);
         assert_eq!(note(&d, false), None);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn phone_scope_and_its_pids() {
+        let scope = "/user.slice/user-1000.slice/user@1000.service/x86sim.slice/x86sim-42024.scope";
+        assert_eq!(phone_scope(scope), Some(PathBuf::from(format!("/sys/fs/cgroup{scope}"))));
+        // not a phone: a login session, the GPU helper's own scope, the slice itself, the root
+        assert_eq!(phone_scope("/user.slice/user-1000.slice/session-2.scope"), None);
+        assert_eq!(phone_scope("/user.slice/user-1000.slice/user@1000.service/x86sim.slice/x86sim-mtlvk-1-2.scope"), None);
+        assert_eq!(phone_scope("/user.slice/user-1000.slice/user@1000.service/x86sim.slice"), None);
+        assert_eq!(phone_scope("/"), None);
+
+        // a scope and a cgroup under it, as read from the files
+        let d = std::env::temp_dir().join(format!("x86sim-oom-cg-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(d.join("cgroup.procs"), "10\n11\n").unwrap();
+        std::fs::write(d.join("sub/cgroup.procs"), "12\n").unwrap();
+        let mut p = cgroup_pids(&d).unwrap();
+        p.sort();
+        assert_eq!(p, [10, 11, 12]);
+        assert!(cgroup_pids(&d.join("gone")).is_none());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

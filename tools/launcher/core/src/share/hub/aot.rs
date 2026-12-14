@@ -145,7 +145,7 @@ impl Aot {
     /// The pid of a live run this server didn't start (from progress.json).
     fn external_run(&self) -> Option<u32> {
         let p = self.progress.as_ref()?;
-        (self.child.is_none() && matches!(p.state.as_str(), "planning" | "building" | "assembling") && alive(p.pid) && pid_is_aot(p.pid)).then_some(p.pid)
+        (self.child.is_none() && matches!(p.state.as_str(), "planning" | "building" | "assembling") && aot::build_alive(p.pid)).then_some(p.pid)
     }
 
     /// Check every version again soon (a device stopped, the versions changed).
@@ -364,14 +364,7 @@ impl Aot {
 /// Why an automatic run should wait now: pool devices taken or resetting (tests run on them), or app installs of a
 /// present version still queued for translation (crate::appcache). Reads a few small files.
 fn busy_reason(runtimes: &[PathBuf]) -> Option<String> {
-    let mut busy = 0;
-    for e in std::fs::read_dir(crate::pool::dir()).into_iter().flatten().flatten() {
-        if !e.path().extension().is_some_and(|x| x == "json") {
-            continue;
-        }
-        let Some(st) = std::fs::read(e.path()).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { continue };
-        busy += st["members"].as_object().into_iter().flatten().filter(|(_, m)| matches!(m["state"].as_str(), Some("leased" | "resetting"))).count();
-    }
+    let busy = crate::pool::busy().len();
     if busy > 0 {
         return Some(format!("{busy} pool device(s) taken or resetting"));
     }
@@ -390,13 +383,4 @@ fn read_progress(p: &aot::Paths) -> Option<aot::Progress> {
 /// The device whose apps and feature choices a version's image follows: the one saved for it, else its first device.
 fn device_for(rt: &Path, cfg: &aot::Config) -> Option<PathBuf> {
     cfg.device.clone().filter(|d| sim::device_runtime(d) == rt).or_else(|| sim::devices().into_iter().map(|d| d.1).find(|d| sim::device_runtime(d) == rt))
-}
-
-/// The pid is an x86sim aot (a reused pid is not a run)
-fn pid_is_aot(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim().starts_with("x86sim-aot"))
-}
-
-fn alive(pid: u32) -> bool {
-    pid != 0 && Path::new(&format!("/proc/{pid}")).exists()
 }

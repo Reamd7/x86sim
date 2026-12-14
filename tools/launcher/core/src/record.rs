@@ -1,48 +1,83 @@
-//! Screen recording you start and stop (MCP `sim_record_video action=start|stop|status`, CLI `x86sim record`):
-//! the recorder is `x86sim ctl simctl io recordVideo` (crate::simctl::record: simfb's frame ring to ffmpeg), run in the
-//! background with --secs = max_secs; stop sends it SIGTERM (by the pid recorded at start), which it takes as Ctrl-C: ffmpeg finishes
-//! the file (moov atom) and the recorder exits. One recording per device; its state is a small JSON file in the scratch
-//! dir (record-<device id>.json).
+//! Recordings you start and stop: the screen (MCP `sim_record_video action=start|stop|status`, CLI `x86sim record`) and
+//! the sound (MCP `sim_record_audio action=start|stop|status`, CLI `x86sim audio record start|stop|status`). The
+//! recorder is `x86sim ctl simctl io recordVideo` (crate::simctl::record: simfb's frame ring to ffmpeg) or `x86sim audio
+//! record --json` (share::audio::record_wav: simaudio's tap to a WAV), run in the background with --secs = max_secs;
+//! stop sends it SIGTERM (to the process recorded at start, by pid and start time), which it takes as Ctrl-C: ffmpeg
+//! finishes the file (moov atom), the audio recorder writes the WAV with what it has, and the recorder exits. One
+//! recording of each kind per device; its state is a small JSON file in the scratch dir (record-<device id>.json,
+//! record-audio-<device id>.json).
 use crate::aot::{repo_root, scratch};
+use crate::boot::proc::{Proc, ProcId};
 use crate::instance::Instance;
 use crate::json::Schema;
+use crate::share::audio;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// What a recording records
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// the screen, an .mp4
+    Video,
+    /// the sound, a .wav
+    Audio,
+}
+
+impl Kind {
+    /// its files in the scratch dir: record-<prefix><device id>.json / .log
+    fn prefix(self) -> &'static str {
+        match self {
+            Kind::Video => "",
+            Kind::Audio => "audio-",
+        }
+    }
+
+    fn tool(self) -> &'static str {
+        match self {
+            Kind::Video => "sim_record_video",
+            Kind::Audio => "sim_record_audio",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Rec {
     pid: u32,
+    /// the recorder's start time (ProcId): a pid reused since is never signalled. 0 in a state file from before it
+    /// was kept: never ours
+    #[serde(default)]
+    start: u64,
     path: PathBuf,
     started: f64,
     max_secs: f64,
     log: PathBuf,
+    /// where the recorder's answer goes (audio: its --json)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    out: Option<PathBuf>,
 }
 
-fn state_file(inst: &Instance) -> PathBuf {
-    scratch().join(format!("record-{}.json", inst.id))
+fn state_file(inst: &Instance, kind: Kind) -> PathBuf {
+    scratch().join(format!("record-{}{}.json", kind.prefix(), inst.id))
 }
 
 fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
-/// Is `pid` still our recorder (its command line names recordVideo and the file): never signal a pid reused since
+/// Is the recorder still the process started for it (same pid and start time)
 fn ours(r: &Rec) -> bool {
-    let cl = std::fs::read(format!("/proc/{}/cmdline", r.pid)).map(|b| String::from_utf8_lossy(&b).replace('\0', " ")).unwrap_or_default();
-    let st = std::fs::read_to_string(format!("/proc/{}/stat", r.pid)).unwrap_or_default();
-    let zombie = st.rsplit(')').next().is_some_and(|x| x.trim_start().starts_with('Z'));
-    !zombie && cl.contains("recordVideo") && cl.contains(&*r.path.to_string_lossy())
+    r.start != 0 && ProcId { pid: r.pid, start: r.start }.alive()
 }
 
-fn load(inst: &Instance) -> Option<Rec> {
-    serde_json::from_slice(&std::fs::read(state_file(inst)).ok()?).ok()
+fn load(inst: &Instance, kind: Kind) -> Option<Rec> {
+    serde_json::from_slice(&std::fs::read(state_file(inst, kind)).ok()?).ok()
 }
 
-/// A recording's state (`x86sim record`, MCP sim_record_video action=start|stop|status); MCP sim_record_video secs=N: the
-/// finished file (stopped)
+/// A recording's state (`x86sim record`, MCP sim_record_video action=start|stop|status; `x86sim audio record
+/// start|status`, MCP sim_record_audio action=start|status); MCP sim_record_video secs=N: the finished file (stopped)
 #[derive(Debug, Clone, Serialize, Default, schemars::JsonSchema)]
 pub struct Recording {
     pub schema: Schema<1>,
@@ -79,26 +114,43 @@ fn file_info(inst: &Instance, p: &Path) -> Recording {
     Recording { phone: inst.name.clone(), path: Some(p.to_path_buf()), bytes: Some(std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)), ..Default::default() }
 }
 
-/// Starts recording into `path` (an .mp4), at most `max_secs`; returns at once
+/// Starts recording the screen into `path` (an .mp4), at most `max_secs`; returns at once
 pub fn start(inst: &Instance, path: &Path, max_secs: f64, codec: &str) -> Result<Recording> {
-    if let Some(r) = load(inst).filter(ours) {
+    anyhow::ensure!(matches!(codec, "h264" | "hevc"), "codec: h264 or hevc");
+    spawn(inst, Kind::Video, path, max_secs, &["ctl", "simctl", "io", "recordVideo", "--codec", codec])
+}
+
+/// Starts recording the sound into `path` (a .wav), at most `max_secs`; returns at once
+pub fn start_audio(inst: &Instance, path: &Path, max_secs: f64) -> Result<Recording> {
+    anyhow::ensure!(audio::tap(inst).exists(), "{} plays no sound: it is not running", inst.name);
+    spawn(inst, Kind::Audio, path, max_secs, &["audio", "record", "--json"])
+}
+
+/// The recorder `x86sim <args> --secs <max_secs> <path>` in the background, and its state file
+fn spawn(inst: &Instance, kind: Kind, path: &Path, max_secs: f64, args: &[&str]) -> Result<Recording> {
+    if let Some(r) = load(inst, kind).filter(ours) {
         bail!("{} is already being recorded into {} (pid {}): stop it first", inst.name, r.path.display(), r.pid);
     }
-    anyhow::ensure!(!path.as_os_str().is_empty() && !path.to_string_lossy().starts_with('-'), "path: the .mp4 to write");
-    anyhow::ensure!(matches!(codec, "h264" | "hevc"), "codec: h264 or hevc");
+    anyhow::ensure!(!path.as_os_str().is_empty() && !path.to_string_lossy().starts_with('-'), "path: the file to write");
     let path = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir()?.join(path) };
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).with_context(|| format!("{}", d.display()))?;
     }
-    let max_secs = max_secs.clamp(1.0, 3600.0);
-    let log = scratch().join(format!("record-{}.log", inst.id));
-    let out = std::fs::File::create(&log)?;
-    let mut cmd = crate::aot::tool("ctl");
-    cmd.args(["simctl", "io", "recordVideo", "--codec", codec, "--secs", &max_secs.to_string()]).arg(&path);
+    let max_secs = max_secs.clamp(1.0, audio::MAX_SECS);
+    let log = scratch().join(format!("record-{}{}.log", kind.prefix(), inst.id));
+    let err = std::fs::File::create(&log)?;
+    // the audio recorder's answer (--json on stdout) apart from its log
+    let out = (kind == Kind::Audio).then(|| scratch().join(format!("record-{}{}.out.json", kind.prefix(), inst.id)));
+    let stdout = match &out {
+        Some(o) => std::fs::File::create(o)?,
+        None => err.try_clone()?,
+    };
+    let mut cmd = crate::aot::tool(args[0]);
+    cmd.args(&args[1..]).args(["--secs", &max_secs.to_string()]).arg(&path);
     // this device, and its frame ring whatever the caller's environment says: an MCP server started from a shell that
     // sourced cli/lib/config.sh inherits the configured device's SIMFB_RING_LINUX
     cmd.env("X86SIM_DEVICE", &inst.dir).env("SIMFB_RING_LINUX", crate::ax::screen_ring(inst));
-    cmd.current_dir(repo_root()).stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out);
+    cmd.current_dir(repo_root()).stdin(Stdio::null()).stdout(stdout).stderr(err);
     // its own session: an MCP server that exits does not take it along (it ends at max_secs, or at stop)
     use std::os::unix::process::CommandExt;
     unsafe {
@@ -108,8 +160,9 @@ pub fn start(inst: &Instance, path: &Path, max_secs: f64, codec: &str) -> Result
         });
     }
     let mut child = cmd.spawn().context("starting the recorder")?;
-    let r = Rec { pid: child.id(), path: path.clone(), started: now(), max_secs, log: log.clone() };
-    // it says "recording" once ffmpeg is fed; a phone without frames fails at once
+    let id = ProcId::of(child.id()).context("the recorder ended at once")?;
+    let r = Rec { pid: id.pid, start: id.start, path: path.clone(), started: now(), max_secs, log: log.clone(), out };
+    // it says "recording" once it is fed (ffmpeg, the tap); a phone without frames fails at once
     let t0 = Instant::now();
     loop {
         if let Ok(Some(st)) = child.try_wait() {
@@ -120,7 +173,7 @@ pub fn start(inst: &Instance, path: &Path, max_secs: f64, codec: &str) -> Result
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    std::fs::write(state_file(inst), serde_json::to_vec(&r)?)?;
+    std::fs::write(state_file(inst, kind), serde_json::to_vec(&r)?)?;
     // reap it in the background when it ends by itself (max_secs), so no zombie lingers in a long-lived server
     std::thread::spawn(move || {
         let _ = child.wait();
@@ -129,8 +182,8 @@ pub fn start(inst: &Instance, path: &Path, max_secs: f64, codec: &str) -> Result
 }
 
 /// Where the recording is: running or not, how long so far, the file
-pub fn status(inst: &Instance) -> Result<Recording> {
-    Ok(match load(inst) {
+pub fn status(inst: &Instance, kind: Kind) -> Result<Recording> {
+    Ok(match load(inst, kind) {
         Some(r) => {
             let recording = ours(&r);
             let note = if recording { "" } else { "ended (max_secs reached, or stopped): stop answers the file" };
@@ -140,30 +193,84 @@ pub fn status(inst: &Instance) -> Result<Recording> {
     })
 }
 
-/// Stops the recording (SIGTERM to the recorder it started: ffmpeg finishes the file) and answers the file: path,
-/// length, size
-pub fn stop(inst: &Instance) -> Result<Recording> {
-    let Some(r) = load(inst) else { bail!("{} is not being recorded (sim_record_video action=start)", inst.name) };
+/// Ends the recorder (SIGTERM, pinned to the process started for it) and waits for it to finish its file; the state
+/// file goes
+fn finish(inst: &Instance, kind: Kind) -> Result<Rec> {
+    let Some(r) = load(inst, kind) else { bail!("{} is not being recorded ({} action=start)", inst.name, kind.tool()) };
     if ours(&r) {
-        unsafe {
-            libc::kill(r.pid as i32, libc::SIGTERM);
-        }
-        let t0 = Instant::now();
-        while ours(&r) && t0.elapsed() < Duration::from_secs(60) {
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        crate::boot::proc::end_if(&Proc(r.pid), |_| ours(&r));
+        crate::boot::proc::wait_any(&[ProcId { pid: r.pid, start: r.start }], Duration::from_secs(60));
         anyhow::ensure!(!ours(&r), "the recorder (pid {}) did not finish within 60 s", r.pid);
     }
-    let _ = std::fs::remove_file(state_file(inst));
+    let _ = std::fs::remove_file(state_file(inst, kind));
+    Ok(r)
+}
+
+/// The length the recorder reported: "x86sim: wrote <path> with <encoder> (<n> frames, <s> s)" (and the earlier forms
+/// "... (<n> frames, <s> s)" and "... (<n> frames, <s> s, <encoder>)"): the seconds of the last parenthesis
+fn wrote_secs(line: &str) -> Option<f64> {
+    let l = line.strip_prefix("x86sim: wrote ")?;
+    let inner = &l[l.rfind('(')? + 1..];
+    inner.trim_end_matches(')').split(", ").find_map(|f| f.strip_suffix(" s")?.parse::<f64>().ok())
+}
+
+/// Stops the screen recording (ffmpeg finishes the file) and answers the file: path, length, size
+pub fn stop(inst: &Instance) -> Result<Recording> {
+    let r = finish(inst, Kind::Video)?;
     let log = std::fs::read_to_string(&r.log).unwrap_or_default();
-    // "x86sim: wrote <path> (<n> frames, <s> s)"
-    let secs = log
-        .lines()
-        .filter_map(|l| l.strip_prefix("x86sim: wrote "))
-        .filter_map(|l| l.rsplit_once(", "))
-        .filter_map(|(_, t)| t.trim_end_matches(')').trim_end_matches(" s").parse::<f64>().ok())
-        .next_back();
+    let secs = log.lines().filter_map(wrote_secs).next_back();
     let v = file_info(inst, &r.path);
     anyhow::ensure!(v.bytes.unwrap_or(0) > 0, "no video written: {}", log.trim());
     Ok(Recording { stopped: true, duration_ms: ms(secs.unwrap_or((now() - r.started).min(r.max_secs))), ..v })
+}
+
+/// Stops the sound recording (the recorder writes the WAV with what it has) and answers what `x86sim audio record
+/// --json` does: the file, its length, levels and where there was sound
+pub fn stop_audio(inst: &Instance) -> Result<audio::Recorded> {
+    let r = finish(inst, Kind::Audio)?;
+    let out = r.out.as_ref().and_then(|o| std::fs::read_to_string(o).ok()).unwrap_or_default();
+    if let Some(o) = &r.out {
+        let _ = std::fs::remove_file(o);
+    }
+    serde_json::from_str(&out).map_err(|_| anyhow::anyhow!("no sound written: {}", std::fs::read_to_string(&r.log).unwrap_or_default().trim()))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn stop_reads_the_length_the_recorder_wrote() {
+        assert_eq!(super::wrote_secs("x86sim: wrote /x/out.mp4 with libx264 (117 frames, 1.9 s)"), Some(1.9));
+        // a path with parentheses, and the earlier forms (before and with #384)
+        assert_eq!(super::wrote_secs("x86sim: wrote /x/a (2).mp4 with h264_nvenc (60 frames, 1.0 s)"), Some(1.0));
+        assert_eq!(super::wrote_secs("x86sim: wrote out.mp4 (117 frames, 1.9 s)"), Some(1.9));
+        assert_eq!(super::wrote_secs("x86sim: wrote out.mp4 (117 frames, 1.9 s, libx264)"), Some(1.9));
+        assert_eq!(super::wrote_secs("x86sim: recording out.mp4 (Ctrl-C to stop)"), None);
+    }
+
+    /// A recorder is its pid and start time: a reused pid, or a state file without the start, is never signalled; a
+    /// stop ends the one started (SIGTERM), waits for it and removes the state file; each kind has its own
+    #[test]
+    fn stop_ends_only_its_own_recorder() {
+        use super::*;
+        let inst = crate::instance::load(&scratch().join(format!("device-a64-rectest{}", std::process::id())));
+        std::fs::create_dir_all(scratch()).unwrap();
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let id = ProcId::of(child.id()).unwrap();
+        let rec = |start| Rec { pid: id.pid, start, path: "/nonexistent.wav".into(), started: now(), max_secs: 30.0, log: "/nonexistent.log".into(), out: None };
+        assert!(ours(&rec(id.start)) && !ours(&rec(id.start + 1)) && !ours(&rec(0)));
+        assert_ne!(state_file(&inst, Kind::Video), state_file(&inst, Kind::Audio));
+        // another start time: left alone
+        std::fs::write(state_file(&inst, Kind::Audio), serde_json::to_vec(&rec(id.start + 1)).unwrap()).unwrap();
+        finish(&inst, Kind::Audio).unwrap();
+        assert!(id.alive() && !state_file(&inst, Kind::Audio).exists());
+        // its own: ended
+        std::fs::write(state_file(&inst, Kind::Audio), serde_json::to_vec(&rec(id.start)).unwrap()).unwrap();
+        let reap = std::thread::spawn(move || child.wait());
+        finish(&inst, Kind::Audio).unwrap();
+        assert!(!reap.join().unwrap().unwrap().success());
+        assert!(!state_file(&inst, Kind::Audio).exists());
+        let e = finish(&inst, Kind::Audio).unwrap_err().to_string();
+        assert!(e.contains("is not being recorded (sim_record_audio action=start)"), "{e}");
+        assert!(!status(&inst, Kind::Video).unwrap().recording);
+    }
 }

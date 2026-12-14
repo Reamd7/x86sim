@@ -8,7 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../../external/darling/src/startup/mldr/elfcalls/elfcalls.h"
+#include "elfcalls.h" /* Darling's src/startup/mldr/elfcalls (build.sh: -I) */
 
 struct darwin_api {
 	unsigned version;

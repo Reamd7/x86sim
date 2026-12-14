@@ -9,7 +9,7 @@
 //!
 //! DOTNET_CHANNEL and IOS_MANIFEST_VERSION override the pinned channel and the matching workload.
 use super::super::{assets, data_dir, pins, sdk_bundle, stream, which};
-use super::pods::sh;
+use crate::dev::sh;
 use super::Say;
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
@@ -66,7 +66,7 @@ pub fn install(say: Say) -> Result<i32> {
         _ => bail!("Linux x86_64 or aarch64 only"),
     };
     let b = sdk_bundle();
-    let settings = b.join("Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk/SDKSettings.plist");
+    let settings = crate::dev::sdk_path(&b, "iPhoneOS").join("SDKSettings.plist");
     let d: plist::Dictionary = plist::from_file(&settings).with_context(|| format!("no Darwin SDK in {}: x86sim dev setup sdk first", b.display()))?;
     let ios = d.get("Version").and_then(|v| v.as_string()).context("SDKSettings.plist has no Version")?.to_string();
     which("cc").context("a C compiler (cc) is needed for the hook's native part")?;

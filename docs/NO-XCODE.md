@@ -57,8 +57,9 @@ builds the cache reader apfs-fuse from a pinned commit (fuse3 headers, cmake, a 
   ship provision-dev` + `sign-dev`, or `xtool install` with a free Apple ID (not yet checked in this mode).
 - **SwiftUI**, a subset: `x86sim dev nosdk swiftui-build [-Onone] -o OUT App.swift ...` (below).
 - **React Native** (0.87): `x86sim dev nosdk rn-js APP OUT` bundles the JavaScript with Metro, compiles it to Hermes
-  bytecode (`HERMESC`, else the app's `node_modules/hermes-compiler`; the same version as the runtime) and runs RN's
-  codegen; `x86sim dev nosdk rn-build --rn DIR --codegen DIR --out DIR [--safe-area DIR] [--name APP]` compiles the
+  bytecode (`HERMESC`, else the app's `hermes-compiler` package; the same version as the runtime) and runs RN's
+  codegen (both packages found as Node finds them: the app's `node_modules`, or one above it such as a workspace
+  root's); `x86sim dev nosdk rn-build --rn DIR --codegen DIR --out DIR [--safe-area DIR] [--name APP]` compiles the
   app target (main.m, AppDelegate.mm, RCTAppDependencyProvider.mm, the codegen providers) with `rncc` (cc with
   libc++ first and the header shims in `tools/dev/nosdk/react-native/headers`, `NOSDK_SHIM` replaces them) and links
   it against Meta's prebuilt `React`, `ReactNativeDependencies` and `hermesvm` frameworks. `--rn DIR` holds `app/`

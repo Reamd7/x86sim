@@ -420,7 +420,7 @@ pub fn validate(ipa: &Path) -> Result<i32> {
     if !c.check(apps.len() == 1, format!("exactly one app bundle in Payload/: {}", pylist(&apps))) {
         return Ok(1);
     }
-    let tmp = crate::dev::setup::pods::tempdir(&std::env::temp_dir(), &format!("x86sim-validate.{}", sign::uuid4()))?;
+    let tmp = crate::dev::tempdir(&std::env::temp_dir(), &format!("x86sim-validate.{}", sign::uuid4()))?;
     z.extract(&tmp.0)?;
     check_app(&mut c, &tmp.0.join("Payload").join(apps[0]), &rc)?;
     let failed = c.results.iter().filter(|r| !**r).count();
