@@ -152,6 +152,10 @@ compiler's message (the first 30 per process, on the app's stderr: `x86sim launc
 `X86SIM_METAL_ERRLOG=0` off); `X86SIM_METAL_RETARGET=0|log` and `X86SIM_METAL_FBFETCH=0` switch the device-build
 workarounds (WORKAROUNDS.md). These three are read at boot (the environment or x86sim.env) and reach every process of
 the phone through sim.env, MTLCompilerService included.
+Metal's shader cache hides a change of `X86SIM_METAL_RETARGET`: a function MTLCompilerService compiled once (with the
+retarget) is read from the cache (`com.apple.metal` in the process's `Library/Caches`, under the device's `data/`), so
+with `=0` the same metallib still works and only shaders not compiled before are refused. To see what `=0` does,
+remove those `com.apple.metal` folders with the phone stopped, or erase the app or the phone.
 Slow or hung GPU work (issue #37: amdgpu `ring gfx_0.0.0 timeout`, thread `m2v-submit`): mtlvk.log names the Vulkan
 driver and version at start, logs every command buffer still not complete `MTLVK_HANG_SECS` s after its commit
 (default 1, `0` = off) with what it carries (passes and target sizes, draws, dispatches, blits, its pipelines'
