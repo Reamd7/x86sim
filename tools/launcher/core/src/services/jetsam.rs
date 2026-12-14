@@ -182,7 +182,10 @@ impl Config {
         }
         let device = PathBuf::from(env("X86SIM_DEVICE").unwrap_or_default());
         let simenv = |k: &str| crate::simctl::Dev::new(&device).sim_env(k).filter(|v| !v.is_empty());
-        let park = env("X86SIM_A64_SLIM_PARK").or_else(|| std::fs::read_to_string(Path::new(cfg.get("X86SIM_SCRATCH")?).join("a64-slim-park")).ok()).unwrap_or_default();
+        let park = env("X86SIM_A64_SLIM_PARK")
+            .or_else(|| crate::simctl::Dev::new(&device).sim_env("X86SIM_A64_SLIM_PARK"))
+            .or_else(|| std::fs::read_to_string(Path::new(cfg.get("X86SIM_SCRATCH")?).join("a64-slim-park")).ok())
+            .unwrap_or_default();
         Ok(Config {
             knobs,
             dir: Path::new(&prefix).join("private/var/run/x86sim-suspended"),

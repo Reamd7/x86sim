@@ -156,6 +156,22 @@ impl Cfg {
         self.env.insert(k.into(), v);
     }
 
+    /// Park path substrings before dyld. Never park MachServices daemons:
+    /// clients would block forever on an unanswered port.
+    fn set_slim_park(&mut self, f: &jobs::Features) {
+        let key = "X86SIM_A64_SLIM_PARK";
+        let mut list = self.var(key);
+        // A list given to the boot wins, an empty one too (park nothing), as arm64host now reads it
+        if !self.is_set(key) && self.or("A64_SLIM", "1") == "1" && self.or("A64_JOBS", "std") != "full" {
+            let base = if self.is_set("A64_PARK") { self.var("A64_PARK") } else { "WidgetRenderer".into() };
+            let extra = self.var("A64_PARK_EXTRA");
+            list = base.split(',').chain(extra.split(',')).chain(f.park.iter().map(String::as_str))
+                .filter(|p| !p.is_empty() && !f.unpark.iter().any(|u| u == p)).collect::<Vec<_>>().join(",");
+        }
+        // An explicit empty value opts out of the legacy shared file, too.
+        self.set(key, list);
+    }
+
     fn cmd(&self, prog: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut c = Command::new(prog);
         c.env_clear().envs(&self.env).stdin(Stdio::null());
@@ -481,8 +497,6 @@ impl Boot {
         for s in ["", ".1", ".2"] {
             let _ = std::fs::remove_file(format!("{}{s}", lsim_log.display()));
         }
-        self.slim_park(&dev, &scratch, &f)?;
-        let senv = sim_env(&dev);
         let darling = PathBuf::from(self.cfg.var("X86SIM_DARLING"));
         container::stop(&darling, &dev, &st, &prefix);
         stop_services(&st);
@@ -715,6 +729,16 @@ impl Boot {
             self.pair_jobs(dev, &mut jobs)?;
         }
         jobs.extend(extra.iter().cloned());
+        // mksimdevice passes the JIT flags to Bootstrap.Child as well as sim.env.
+        // Compute this before writing either, and give jetsam the same list.
+        self.cfg.set_slim_park(&f);
+        // An arm64host older than this boot takes an empty list for none and reads the shared file a boot before this
+        // one wrote, so a phone that parks nothing (A64_SLIM=0, A64_JOBS=full, an empty X86SIM_A64_SLIM_PARK) would
+        // park that list. As before, such a boot removes the file.
+        let scratch = self.cfg.var("X86SIM_SCRATCH");
+        if self.cfg.var("X86SIM_A64_SLIM_PARK").is_empty() && !scratch.is_empty() {
+            let _ = std::fs::remove_file(Path::new(&scratch).join("a64-slim-park"));
+        }
         // Speed 21: os_log DT mode (formatted text of every log call on the job's stderr log) is off by default: it was
         // ~25% of SpringBoard's CPU per tap. X86SIM_NODT= (empty) brings it back, X86SIM_NODT=all,-<label> for one job.
         let mut env = self.cfg.env.clone();
@@ -789,27 +813,6 @@ impl Boot {
         if !linux.is_empty() && linux != ring && Path::new(&linux).file_name() == Some(name) {
             lnk(Path::new(&linux));
         }
-    }
-
-    /// The slim park list: path substrings arm64host parks before dyld (A64_PARK, default WidgetRenderer, + the
-    /// features'). Not MachServices daemons (cloudd, diagnosticd): a lookup succeeds, then clients block forever on the
-    /// unreplied port. Speed 15: Spotlight is no longer parked (the home screen's Search pill showed nothing).
-    fn slim_park(&self, dev: &Path, scratch: &Path, f: &jobs::Features) -> Result<()> {
-        let base = if self.cfg.is_set("A64_PARK") { self.cfg.var("A64_PARK") } else { "WidgetRenderer".into() };
-        let extra: Vec<String> = self.cfg.var("A64_PARK_EXTRA").split(',').filter(|s| !s.is_empty()).map(str::to_string).chain(f.park.iter().cloned()).collect();
-        let list = if extra.is_empty() { base } else { format!("{base},{}", extra.join(",")) };
-        let list = list.split(',').filter(|p| !f.unpark.iter().any(|u| u == p)).collect::<Vec<_>>().join(",");
-        let file = scratch.join("a64-slim-park");
-        if self.cfg.or("A64_SLIM", "1") == "1" && self.cfg.or("A64_JOBS", "std") != "full" {
-            let mut lines: Vec<String> = sim_env(dev).into_iter().filter(|l| !l.starts_with("X86SIM_A64_SLIM_PARK=")).collect();
-            lines.push(format!("X86SIM_A64_SLIM_PARK={list}"));
-            std::fs::write(dev.join("sim.env"), lines.join("\n") + "\n")?;
-            // launchd does not pass sim.env into job environ; arm64host reads this path
-            std::fs::write(file, format!("{list}\n"))?;
-        } else {
-            let _ = std::fs::remove_file(file);
-        }
-        Ok(())
     }
 
     /// The prefix's state before a container starts: the marks of the last boot (Darling pids are reused), the
@@ -1468,6 +1471,34 @@ mod tests {
         assert_eq!(std::fs::read_link(guest.join("home")).unwrap(), Path::new("/custom/home"));
 
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn park_lists_belong_to_individual_boot_environments() {
+        let cfg = || Cfg { all: HashMap::new(), env: BTreeMap::new() };
+        let key = "X86SIM_A64_SLIM_PARK";
+        let f = jobs::Features { park: vec!["Spotlight.app".into()], unpark: vec!["WidgetRenderer".into()], ..Default::default() };
+        let mut lean = cfg();
+        lean.set("A64_PARK_EXTRA", "Extra,");
+        lean.set_slim_park(&f);
+        for (k, v) in [("A64_SLIM", "0"), ("A64_JOBS", "full")] {
+            let mut other = cfg();
+            other.set(k, v);
+            other.set_slim_park(&f);
+            assert_eq!(other.env[key], "");
+        }
+        assert_eq!(lean.env[key], "Extra,Spotlight.app");
+        let mut standard = cfg();
+        standard.set_slim_park(&jobs::Features::default());
+        assert_eq!(standard.env[key], "WidgetRenderer");
+        let mut explicit = cfg();
+        explicit.set(key, "Manual");
+        explicit.set_slim_park(&f);
+        assert_eq!(explicit.env[key], "Manual");
+        let mut none = cfg();
+        none.set(key, "");
+        none.set_slim_park(&f);
+        assert_eq!(none.env[key], "");
     }
 
     #[test]
