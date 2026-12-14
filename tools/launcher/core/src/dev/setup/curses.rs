@@ -8,8 +8,10 @@ use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// In the dev home, with the toolchain it serves: one under $HOME (~/.local/lib) was shared by every dev home, so a
+/// test's setup rewrote the user's, and a fresh dev home's check passed on it and skipped the links (#494, #496)
 pub fn compat_dir() -> PathBuf {
-    super::super::home().join(".local/lib/curses-narrow-compat")
+    super::super::dev_home().join("curses-narrow-compat")
 }
 
 const LIB_DIRS: &[&str] = &["/usr/lib", "/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/lib64", "/lib", "/lib/x86_64-linux-gnu"];

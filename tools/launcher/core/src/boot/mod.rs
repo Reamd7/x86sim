@@ -294,6 +294,15 @@ fn service(cfg: &Cfg, st: &Path, name: &str, args: &[&std::ffi::OsStr], extra: &
     }
 }
 
+/// A socket of the phone's past Darwin's sun_path as the phone sees it (through /Volumes/SystemRoot, 103 bytes): what
+/// talks over it is off in the phone (a long root, a worktree's: #455, #501). Said loudly; it degrades silently.
+fn warn_long_socket(what: &str, sock: &Path) {
+    let inside = format!("{DV}{}", sock.display());
+    if inside.len() > 103 {
+        warn!("{what} will be off in this phone: its socket path is {} bytes in the phone (more than 103): {inside}", inside.len());
+    }
+}
+
 /// The x86sim-ctl of `args` is a host service of state dir `st`: the socket services by the socket in it their argv
 /// names, jetsam (no argument) by its environment's X86SIM_STATE (`state`)
 fn service_of(args: &[String], st: &Path, state: impl FnOnce() -> Option<String>) -> bool {
@@ -646,11 +655,7 @@ impl Boot {
         let key = mtlvk::key(Some(self.cfg.var("MTLVK_DEVICE_ID")).filter(|v| !v.is_empty()).as_deref(), Some(&self.cfg.var("MTLVK_DEVICE")));
         let m = st.join(format!("mtlvk{key}"));
         let sock = |b: &Path| PathBuf::from(format!("{}.sock", b.display()));
-        // past sockaddr_un's 104 bytes no process in the phone gets a Metal device: said loudly, it degrades silently
-        let inside = format!("{DV}{}", sock(&m).display());
-        if inside.len() > 103 {
-            warn!("Metal will be off in this phone: its GPU helper's socket path is {} bytes in the phone (more than 103): {inside}", inside.len());
-        }
+        warn_long_socket("Metal", &sock(&m));
         if !self.metal() {
             return None;
         }
@@ -911,6 +916,8 @@ impl Boot {
     fn start_services(&self, st: &Path, prefix: &Path, fm_mac: &str, dev: &Path) {
         let os = |s: &Path| s.as_os_str().to_owned();
         let play = if matches!(self.cfg.or("X86SIM_AUDIO", "0").as_str(), "0") { "0" } else { "1" };
+        warn_long_socket("Audio", &st.join("simaudio.sock"));
+        warn_long_socket("DNS (mDNSResponder)", &st.join("mDNSResponder"));
         service(&self.cfg, st, "simaudio", &[&*os(Path::new("simaudio")), &os(&st.join("simaudio.sock"))], &[("X86SIM_AUDIO_PLAYBACK", play)]);
         if self.cfg.var("X86SIM_JETSAM") != "0" {
             service(&self.cfg, st, "jetsam", &["jetsam".as_ref()], &[]);
@@ -1122,7 +1129,7 @@ impl Boot {
         );
         files.sort();
         let mut early = files.clone();
-        early.extend([format!("{}/", self.runtime.display()), format!("{}/", jc.display()), format!("{}/", root.join("darling-prefix").display())]);
+        early.extend([format!("{}/", self.runtime.display()), format!("{}/", jc.display()), format!("{}/", self.cfg.or("X86SIM_PREFIX", &root.join("darling-prefix").to_string_lossy()))]);
         let secs: f64 = self.cfg.or("A64_PREFETCH_EARLY_SECS", "24").parse().unwrap_or(24.0);
         let st = st.to_path_buf();
         std::thread::spawn(move || {

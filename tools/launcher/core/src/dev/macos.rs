@@ -301,7 +301,7 @@ fn only_executable(swift: &Path, opts: &[OsString]) -> Result<OsString> {
 
 /// Darling's launcher
 pub(crate) fn darling() -> PathBuf {
-    crate::config::get("X86SIM_DARLING").map(PathBuf::from).unwrap_or_else(|| crate::aot::repo_root().join("darling-prefix/bin/darling"))
+    crate::setup::darling_bin()
 }
 
 /// Whether this process runs in a user namespace other than the initial one (its uid map is not the identity): there
