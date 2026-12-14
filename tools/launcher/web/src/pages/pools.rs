@@ -29,6 +29,11 @@ pub fn look(m: &Value) -> (&'static str, &'static str) {
     }
 }
 
+/// A taken member's time left ("4:05 left"), when its lease has an end
+pub fn left(m: &Value) -> Option<String> {
+    m["expires_in_ms"].as_i64().map(|ms| ms / 1000).map(|s| format!("{}:{:02} left", s / 60, s.max(0) % 60))
+}
+
 /// The pools (the hub's state says whether there are any; read on each poll, so a pool made later shows)
 pub fn use_pools() -> crate::poll::Poll<Vec<Value>> {
     use_poll::<Vec<Value>>(move || hub().hub.peek().as_ref().is_some_and(|s| s.pools).then(|| "/api/hub/pools".to_string()), 3000)
@@ -117,7 +122,7 @@ pub fn PoolGroups(list: Vec<Value>, visible: std::collections::HashSet<String>, 
                                 let id = m["id"].as_str().unwrap_or("").to_string();
                                 let phase = m["phase"].as_str().unwrap_or("").to_string();
                                 let st = if phase.eq_ignore_ascii_case("off") { "off" } else if m["ready"] == true { "running" } else { "starting" };
-                                let left = m["expires_in_ms"].as_i64().map(|ms| ms / 1000).map(|s| format!("{}:{:02} left", s / 60, s.max(0) % 60)).unwrap_or_default();
+                                let left = left(&m).unwrap_or_default();
                                 let holder = m["holder"].as_str().map(String::from);
                                 let mem = m["memory_mb"].as_f64().unwrap_or(0.0);
                                 let p = name.clone();
