@@ -5,35 +5,34 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <linux/fs.h>
-#include <sys/ioctl.h>
 #include <sys/mman.h>
+#include "procmap_query.h"
 
 namespace a64 {
 struct FastDispatchTrim {
     static constexpr char name[] = "[anon:a64:fastdispatch]";
     unsigned long lo = 0, hi = 0;
+    bool queried = false;  // the last trim was served by PROCMAP_QUERY (no maps text read)
 
-    // Called under the shared emitter lock. On older headers/kernels, or if the
-    // table moved or split, keep finding the named mappings via the maps file.
+    // Called under the shared emitter lock. On a kernel without PROCMAP_QUERY, or if
+    // the table moved or split, keep finding the named mappings via the maps file.
     void trim(FILE *maps) {
-#ifdef PROCMAP_QUERY
+        queried = false;
         if (lo) {
-            procmap_query q{};
+            ProcmapQuery q{};
             char label[sizeof name]{};
-            q.size = sizeof q;
             q.query_addr = lo;
             q.vma_name_addr = (unsigned long)label;
             q.vma_name_size = sizeof label;
-            if (ioctl(fileno(maps), PROCMAP_QUERY, &q) == 0 &&
+            if (procmap_query(fileno(maps), q) == 0 &&
                 q.vma_start == lo && q.vma_end == hi && !q.inode &&
-                q.vma_flags == (PROCMAP_QUERY_VMA_READABLE | PROCMAP_QUERY_VMA_WRITABLE) &&
+                q.vma_flags == (kProcmapVmaReadable | kProcmapVmaWritable) &&
                 q.vma_name_size == sizeof name && !memcmp(label, name, sizeof name)) {
                 madvise((void *)lo, hi - lo, MADV_DONTNEED);
+                queried = true;
                 return;
             }
         }
-#endif
         lo = hi = 0;
         int found = 0;
         char *line = nullptr;
