@@ -131,21 +131,9 @@ pub(crate) fn scan() -> HashMap<u32, Row> {
     m
 }
 
-/// The phone's processes: its launchd_sim and everything below it (Linux pids)
+/// The phone's processes: its launchd_sim (devlife::launchd_pid) and everything below it in `procs` (Linux pids)
 pub(crate) fn phone_pids(inst: &Instance, procs: &HashMap<u32, Row>) -> Vec<u32> {
-    let markers: Vec<String> = inst.dir_forms().iter().map(|d| format!("/Volumes/SystemRoot{d}/data/var/run/launchd_bootstrap.plist")).collect();
-    let Some(l) = procs
-        .iter()
-        .find(|(p, r)| {
-            r.comm == "launchd_sim" && {
-                let c = read(&format!("/proc/{p}/cmdline"));
-                markers.iter().any(|m| c.contains(m))
-            }
-        })
-        .map(|(p, _)| *p)
-    else {
-        return vec![];
-    };
+    let Some(l) = crate::devlife::launchd_pid(&inst.dir) else { return vec![] };
     let mut kids: HashMap<u32, Vec<u32>> = HashMap::new();
     for (p, r) in procs {
         kids.entry(r.ppid).or_default().push(*p);
