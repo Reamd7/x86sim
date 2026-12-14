@@ -858,8 +858,9 @@ mod tests {
 
     #[test]
     fn darlingserver_socket_is_datagram() {
-        // darlingserver binds a SOCK_DGRAM socket: a stream connect would call a live server dead (and remove its socket)
-        let d = std::env::temp_dir().join(format!("x86sim-metal-sock-{}", std::process::id()));
+        // darlingserver binds a SOCK_DGRAM socket: a stream connect would call a live server dead (and remove its socket).
+        // In the run dir, where sockets go: under a long TMPDIR (an agent's worktree) the path passed SUN_LEN (#492)
+        let d = crate::rundir::run_dir().join(format!("x86sim-metal-sock-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let sock = d.join(".darlingserver.sock");
