@@ -1,7 +1,8 @@
 //! Boot prefetch: the boot's hot file pages (the AOT image, the dyld cache) are often evicted between boots and then
 //! come back as thousands of small faults. `record` saves which ranges a boot had mapped in (pagemap); the next boot
-//! reads them back sequentially (`read`, in first-touch order) or asks the kernel for them (`apply`). A FILE ending in
-//! "/" stands for every mapped file under it; files whose size changed since the record are skipped.
+//! reads them back sequentially (`read`, in first-touch order; the boot's early read leaves out ranges already in the
+//! page cache, `warm_early`) or asks the kernel for them (`apply`). A FILE ending in "/" stands for every mapped file
+//! under it; files whose size changed since the record are skipped.
 use super::realpath;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -188,31 +189,27 @@ pub fn read_ordered(hot: &str) -> Option<u64> {
     read_ranges(hot, |_, _| None)
 }
 
-/// A second phone often starts with the whole image and dyld cache in
-/// memory. Only skip ranges known to be entirely resident. The explicit
-/// prefetch read command still reads every byte requested.
+/// The boot's early read: as `read_ordered`, less the ranges whose pages are all in the page cache already (a second
+/// phone often starts with the whole image and dyld cache there). `x86sim ctl prefetch read` still reads every byte.
 pub(crate) fn warm_early(hot: &str) -> Option<u64> {
     read_ranges(hot, resident_pages)
 }
 
+/// One byte per page of `f` (bit 0: in the page cache), from mincore; None when not worth asking or not to be trusted
 fn resident_pages(f: &File, size: u64) -> Option<Vec<u8>> {
     use std::os::unix::fs::MetadataExt;
-    // Avoid mapping tiny files and bound the temporary bitmap to 4 MiB.
-    if size < 1 << 20 {
-        return None;
-    }
-    // SAFETY: query the kernel page size used by mincore.
-    let pg = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    if pg < 4096 || size.div_ceil(pg as u64) > 1 << 22 {
+    let pg = page();
+    // tiny files are not worth a mapping; the bitmap stays under 4 MB (one byte per page)
+    if size < 1 << 20 || size.div_ceil(pg) > 1 << 22 {
         return None;
     }
     let m = f.metadata().ok()?;
-    // Linux may report all pages resident for files we don't own.
+    // Linux (5.2+) answers mincore for a file the caller may not write with every page resident: only our own files
     // SAFETY: geteuid has no preconditions.
     if !m.is_file() || m.len() != size || m.uid() != unsafe { libc::geteuid() } {
         return None;
     }
-    let mut pages = vec![0u8; size.div_ceil(pg as u64) as usize];
+    let mut pages = vec![0u8; size.div_ceil(pg) as usize];
     // SAFETY: never access the file through this mapping. mincore needs
     // one output byte per page, including a partial last page. Even a
     // concurrent truncate cannot make us dereference a missing page.
@@ -320,6 +317,23 @@ mod tests {
             assert_eq!(read_ranges(hot, |_, _| None), Some(size));
             e.timed.clear();
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // the mincore side of warm_early: a page map only for a file of at least 1 MB at its recorded size
+    #[test]
+    fn resident_pages_only_for_own_files_at_their_size() {
+        let dir = std::env::temp_dir().join(format!("x86sim-resident-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let (big, small) = (dir.join("big"), dir.join("small"));
+        let size = (1 << 20) + 1;
+        std::fs::write(&big, vec![7u8; size as usize]).unwrap();
+        std::fs::write(&small, [7u8; 4096]).unwrap();
+        let f = File::open(&big).unwrap();
+        let pages = resident_pages(&f, size).unwrap();
+        assert_eq!(pages.len() as u64, size.div_ceil(page()));
+        assert_eq!(resident_pages(&f, size - 1), None);
+        assert_eq!(resident_pages(&File::open(&small).unwrap(), 4096), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

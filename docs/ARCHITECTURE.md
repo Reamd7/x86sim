@@ -192,7 +192,9 @@ every change to what a key holds.
    `X86SIM_MEM_MAX`, CPU cap `X86SIM_CPU_QUOTA`, under `x86sim.slice`: docs/LIMITS.md; without a systemd user manager, uncapped and outside any scope), which moves this phone's Darling processes into the scope and runs `darling shell` with
    `host/simhost/simhost`, which execs the runtime's `launchd_sim` with the device's environment;
 5. watches the phone: it restarts its mtlvk if it goes, checks the AOT image once the phone is idle, records the
-   page-cache ranges for the next boot's prefetch, and restarts a boot that stalls before home (core bootwatch.rs).
+   page-cache ranges for the next boot's prefetch (core `services/prefetch.rs`: the next boot reads the early ones in
+   first-touch order, less what is in the page cache already), and restarts a boot that stalls before home (core
+   bootwatch.rs).
 
 Darling's own macOS launchd jobs that the simulator never needs at load start on demand (usernoted, the macOS
 locationd, launchservicesd, securityd, aslmanager, diskarbitrationd) or not at all (eventmonitor, settingsd);
