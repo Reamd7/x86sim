@@ -212,9 +212,10 @@ class Engine {
     let cw = Math.max(50, Math.floor(w * s)), ch = Math.max(50, Math.floor(hh * s));
     // A stream made for this room (wantWidth: at most 15 of the display's pixels narrower) is shown pixel for pixel:
     // the canvas is exactly the stream's size in the display's pixels. Stretched to fill the room, even by one pixel,
-    // the page resamples it and every edge blurs.
+    // the page resamples it and every edge blurs. Only while the stream fits the stage at that size (s * d >= 1, give or take rounding): a
+    // stream of another shape than the device's (an iPhone Duo's inner screen, open and flat) is fitted instead.
     const room = this.roomWidth(), d = window.devicePixelRatio || 1;
-    if (room && this.fw && this.fw <= room && room - this.fw < 16) { cw = this.fw / d; ch = this.fh / d; }
+    if (room && this.fw && this.fw <= room && room - this.fw < 16 && s * d > 0.999) { cw = this.fw / d; ch = this.fh / d; }
     canvas.style.width = cw + "px";
     canvas.style.height = ch + "px";
     if (typeof info?.corner === "number") wrap.style.setProperty("--sr", Math.max(2, info.corner * cornerSide(info.platform, cw, ch)) + "px");
