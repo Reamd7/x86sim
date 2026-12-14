@@ -328,8 +328,6 @@ fn screen_word(screen: &str, state: &str, running: bool) -> &'static str {
 pub fn PhoneView(id: String) -> Element {
     let h = hub();
     let control = h.control();
-    // this machine's own browser (/api/me): the engine's default Resolution follows it
-    let local = h.me.peek().local;
     let facts = use_facts(id.clone());
     let pid = facts.peek().as_ref().map(|p| p.id.clone()).unwrap_or(id.clone());
     let view = use_context_provider(|| View {
@@ -378,7 +376,6 @@ pub fn PhoneView(id: String) -> Element {
         };
         set("id", &id_for.clone().into());
         set("control", &control.into());
-        set("local", &local.into());
         set("canvas", &canvas);
         set("wrap", &wrap);
         set("dots", &dots);

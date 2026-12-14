@@ -89,9 +89,8 @@ class Engine {
     const p = prefsGet();
     this.codec = p.codec === "jpeg" || !this.canH264 ? "jpeg" : "h264";
     this.quality = p.quality ?? 1;
-    // in this machine's own browser (o.local: /api/me's local) nothing is saved by the smaller picture: Sharp;
-    // anywhere else, Auto (wantWidth)
-    this.res = p.res ?? (o.local ? 1 : 0);
+    // Resolution: Auto (0, the room's width) until Sharp (1, twice that) is chosen (wantWidth)
+    this.res = p.res ?? 0;
     this.fps = p.fps ?? 30;
     this.volume = p.volume ?? 0.8;
     this.duoOK = !!(window.Duo3D && window.Duo3D.supported());
