@@ -263,7 +263,7 @@ differs from iOS:
 `libsimshim.dylib` is injected into every simulator process (`DYLD_INSERT_LIBRARIES` in `sim.env`). It interposes the
 few host services a Linux host cannot provide, among them system power registration (no IOPMrootDomain), csops
 entitlement blobs (sent to Darling's syscall) and sandbox extensions (tokens issued and accepted; nothing is
-sandboxed). The arm64 build also includes the os_log formatter used by `x86sim log stream`. It loads two more
+sandboxed). The arm64 build also includes the os_log formatter used by `x86sim log stream --app`. It loads two more
 libraries where they are wanted: `libsimax` (`X86SIM_AX_DYLIB`) into processes that have UIKit, and `libsimnet`
 (`X86SIM_NET_DYLIB`) into a third-party app whose network capture is on. It also records why a process aborted
 (`abort_with_payload` / `abort_with_reason`: `<data>/var/log/x86sim-exit/<exe>.<pid>.log`), which `app_launch`,
@@ -511,8 +511,9 @@ at a speed with updates by interval or distance, or one of the runtime's scenari
 SimulationScenarios; nanoregistryd must run), `PHPhotoLibrary` change requests for `addmedia`.
 `--console-pty` passes a Linux pty's path (`/Volumes/SystemRoot/dev/pts/N`) as the app's stdout/stderr. `log stream --app` relaunches the app with
 `X86SIM_OSLOG`, which turns on libsimshim's built-in os_log formatter (`host/simshim/diag/oslogdiag.m` compiled in):
-messages go to `data/var/log/oslog.<prog>.<pid>.log` without logd/diagnosticd. `io recordVideo` encodes the frame
-ring with ffmpeg.
+messages go to `data/var/log/oslog.<prog>.<pid>.log` without logd/diagnosticd. `log stream` without `--app` and `log show`
+run the runtime's own `/usr/bin/log` in the device (the `spawn` request, stdout and stderr to separate files, SIGINT
+through `kill` at Ctrl-C), as `simctl spawn booted log` does on a Mac. `io recordVideo` encodes the frame ring with ffmpeg.
 
 ## CLI
 

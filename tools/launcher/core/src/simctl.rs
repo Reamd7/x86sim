@@ -494,10 +494,33 @@ pub fn relaunch_with_oslog(dev: &Dev, bid: &str) -> Result<Value> {
     check(request_launch(dev, json!({"bundle": bid, "env": oslog_env(dev), "terminate": true}))?, "launch")
 }
 
-/// Follows the os_log files the diag shim writes (data/var/log/oslog.<prog>.<pid>.log): those written from now on (2 s
-/// back), `proc`'s only when given; each line as "<prog>.<pid>  <line>" to `out`, lines without `matching` left out.
-/// Until `stop()`.
-pub fn log_stream(dev: &Dev, proc_: Option<&str>, matching: Option<&str>, out: &mut dyn FnMut(&str), stop: &dyn Fn() -> bool) {
+/// Follows the device's os_log until `stop()`. With `device`: the runtime's `log stream` for that query, as `simctl spawn
+/// booted log stream` on a Mac (every process logs into logd and diagnosticd, as on Apple's simulator). Always: the files
+/// libsimshim's formatter writes for apps launched with --oslog, whose os_log goes there and not to logd
+/// (data/var/log/oslog.<prog>.<pid>.log: those written from now on, 2 s back; `proc`'s only when given; each line as
+/// "<prog>.<pid>  <line>", lines without `matching` left out). Each line to `out`, the device `log`'s errors to `err`;
+/// an error when the device's `log` could not start or ended by itself.
+pub fn log_stream(
+    dev: &Dev,
+    proc_: Option<&str>,
+    matching: Option<&str>,
+    device: Option<&LogQuery>,
+    out: &mut dyn FnMut(&str),
+    err: &mut dyn FnMut(&str),
+    stop: &dyn Fn() -> bool,
+) -> Result<()> {
+    if stop() {
+        return Ok(());
+    }
+    let mut live = match device {
+        Some(q) => {
+            need_booted(dev)?;
+            Some(InDevice::start(dev, &runtime_log(dev)?, &q.args(false), &Map::new())?)
+        }
+        None => None,
+    };
+    // the device's output as it comes, passed on in whole lines
+    let mut part: Vec<u8> = vec![];
     let d = dev.data().join("var/log");
     let t0 = std::time::SystemTime::now() - Duration::from_secs(2);
     let mut pos: std::collections::HashMap<PathBuf, u64> = Default::default();
@@ -517,8 +540,199 @@ pub fn log_stream(dev: &Dev, proc_: Option<&str>, matching: Option<&str>, out: &
                 out(&format!("{tag}  {l}"));
             }
         }
-        sleep_unless(Duration::from_millis(300), stop);
+        if let Some(p) = live.as_mut() {
+            let ended = p.poll(&mut |b| part.extend_from_slice(b), err);
+            whole_lines(&mut part, ended.is_some(), out);
+            if let Some(st) = ended {
+                anyhow::bail!("x86sim log stream: the device's log ended by itself (exit status {})", spawn_exit(Some(st)));
+            }
+        }
+        sleep_unless(Duration::from_millis(250), stop);
     }
+    if let Some(p) = live.as_mut() {
+        p.interrupt(dev, Duration::from_secs(3), &mut |b| part.extend_from_slice(b), err);
+        whole_lines(&mut part, true, out);
+    }
+    Ok(())
+}
+
+/// Passes the whole lines at the start of `part` to `out` (`all`: the rest too), without their newlines
+fn whole_lines(part: &mut Vec<u8>, all: bool, out: &mut dyn FnMut(&str)) {
+    while let Some(i) = part.iter().position(|&b| b == b'\n') {
+        let l: Vec<u8> = part.drain(..=i).collect();
+        out(&String::from_utf8_lossy(&l[..i]));
+    }
+    if all && !part.is_empty() {
+        out(&String::from_utf8_lossy(part));
+        part.clear();
+    }
+}
+
+/// What `x86sim log stream|show` asks the runtime's `log` for (as `simctl spawn booted log stream|show` on a Mac)
+#[derive(Debug, Clone, Default)]
+pub struct LogQuery {
+    /// a process name (`process ==`) or pid (`processID ==`)
+    pub process: Option<String>,
+    /// text the messages contain (`eventMessage CONTAINS`: the composed message, case as given)
+    pub matching: Option<String>,
+    /// the lowest message type shown: default, info or debug
+    pub level: Option<String>,
+    /// `log --style`: default, compact, json, ndjson or syslog
+    pub style: Option<String>,
+    /// show: how far back, as `log show --last` takes it (30s, 5m, 2h, 1d, boot); 10m when not given
+    pub last: Option<String>,
+}
+
+impl LogQuery {
+    /// The NSPredicate for `log --predicate`: the process and the text, both when both are given
+    pub fn predicate(&self) -> Option<String> {
+        let quoted = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
+        let mut p = vec![];
+        if let Some(n) = self.process.as_deref().filter(|n| !n.is_empty()) {
+            p.push(if n.bytes().all(|b| b.is_ascii_digit()) { format!("processID == {n}") } else { format!("process == {}", quoted(n)) });
+        }
+        if let Some(m) = self.matching.as_deref().filter(|m| !m.is_empty()) {
+            p.push(format!("eventMessage CONTAINS {}", quoted(m)));
+        }
+        (!p.is_empty()).then(|| p.join(" AND "))
+    }
+
+    /// The runtime's `log stream` (`show`: `log show`) with this query's options
+    pub fn args(&self, show: bool) -> Vec<String> {
+        let mut a = vec![if show { "show" } else { "stream" }.to_string()];
+        let level = self.level.as_deref().unwrap_or("default");
+        if show {
+            a.extend(["--last".into(), self.last.clone().unwrap_or_else(|| "10m".into())]);
+            // log show takes the levels as switches
+            if level != "default" {
+                a.push("--info".into());
+            }
+            if level == "debug" {
+                a.push("--debug".into());
+            }
+        } else if level != "default" {
+            a.extend(["--level".into(), level.to_string()]);
+        }
+        if let Some(s) = &self.style {
+            a.extend(["--style".into(), s.clone()]);
+        }
+        if let Some(p) = self.predicate() {
+            a.extend(["--predicate".into(), p]);
+        }
+        a
+    }
+}
+
+/// The runtime's `log` (its /usr/bin/log, as the device sees it)
+fn runtime_log(dev: &Dev) -> Result<String> {
+    let root = dev.sim_env("SIMULATOR_ROOT").unwrap_or_default();
+    runtime_program(&root, "log").ok_or_else(|| fail(2, "x86sim log: the runtime has no /usr/bin/log"))
+}
+
+/// Runs the runtime's `log` in the device with `args` (LogQuery::args), as `simctl spawn booted log ...` on a Mac: Apple's
+/// own reader of logd's store (show) and diagnosticd's live stream (stream) composes each message from its sender's
+/// format string, with subsystem, category and privacy as the runtime has them. Its output to `out` as it comes, its
+/// errors to `err`, until it ends or `stop()` (then SIGINT, as Ctrl-C). Its wait status; None when stopped.
+pub fn device_log(dev: &Dev, args: &[String], out: &mut dyn FnMut(&[u8]), err: &mut dyn FnMut(&str), stop: &dyn Fn() -> bool) -> Result<Option<i32>> {
+    need_booted(dev)?;
+    let mut p = InDevice::start(dev, &runtime_log(dev)?, args, &Map::new())?;
+    loop {
+        if let Some(st) = p.poll(out, err) {
+            return Ok(Some(st));
+        }
+        if stop() {
+            p.interrupt(dev, Duration::from_secs(3), out, err);
+            return Ok(None);
+        }
+        sleep_unless(Duration::from_millis(200), stop);
+    }
+}
+
+/// A program the device runs for us (openurl's spawn), its stdout and stderr each to a file of its own in the data dir
+/// and its wait status to "<stdout>.exit" once it ends. The files go with this.
+pub struct InDevice {
+    pub pid: i64,
+    out: PathBuf,
+    err: PathBuf,
+    exit: PathBuf,
+    pos: [u64; 2],
+    errpart: Vec<u8>,
+}
+
+impl InDevice {
+    pub fn start(dev: &Dev, path: &str, args: &[String], env: &Map<String, Value>) -> Result<InDevice> {
+        let o = format!("tmp/x86sim-spawn-{}", rand_hex(8));
+        let (out, err) = (format!("{o}.out"), format!("{o}.err"));
+        let r = check(request(dev, "spawn", json!({"path": path, "args": args, "env": env, "stdout": out, "stderr": err}), 60)?, "spawn")?;
+        let data = dev.data();
+        Ok(InDevice {
+            pid: r["pid"].as_i64().unwrap_or(0),
+            exit: data.join(format!("{out}.exit")),
+            out: data.join(out),
+            err: data.join(err),
+            pos: [0, 0],
+            errpart: vec![],
+        })
+    }
+
+    /// Passes on what it wrote since the last call: stdout to `out`, stderr's whole lines to `err` but the translator's
+    /// own ("arm64host: ...": a Mac's simulator prints nothing of the kind). Its wait status once it has ended and all
+    /// it wrote has been passed on.
+    pub fn poll(&mut self, out: &mut dyn FnMut(&[u8]), err: &mut dyn FnMut(&str)) -> Option<i32> {
+        // looked at before reading: what it wrote before it ended is read below
+        let ended = self.exit.exists();
+        let b = read_on(&self.out, &mut self.pos[0]);
+        if !b.is_empty() {
+            out(&b);
+        }
+        self.errpart.extend(read_on(&self.err, &mut self.pos[1]));
+        if ended && !self.errpart.is_empty() && !self.errpart.ends_with(b"\n") {
+            self.errpart.push(b'\n');
+        }
+        while let Some(i) = self.errpart.iter().position(|&b| b == b'\n') {
+            let l: Vec<u8> = self.errpart.drain(..=i).collect();
+            let l = String::from_utf8_lossy(&l[..i]);
+            if !l.starts_with("arm64host: ") {
+                err(&l);
+            }
+        }
+        ended.then(|| std::fs::read_to_string(&self.exit).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0))
+    }
+
+    /// Ends it as Ctrl-C does (SIGINT), passing on what it still writes; SIGKILL when it is still there after `grace`.
+    /// Its wait status, None when it had to be killed.
+    pub fn interrupt(&mut self, dev: &Dev, grace: Duration, out: &mut dyn FnMut(&[u8]), err: &mut dyn FnMut(&str)) -> Option<i32> {
+        let _ = request(dev, "kill", json!({"pid": self.pid, "signal": libc::SIGINT}), 10);
+        let end = Instant::now() + grace;
+        loop {
+            if let Some(st) = self.poll(out, err) {
+                return Some(st);
+            }
+            if Instant::now() > end {
+                let _ = request(dev, "kill", json!({"pid": self.pid, "signal": libc::SIGKILL}), 10);
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+impl Drop for InDevice {
+    fn drop(&mut self) {
+        for p in [&self.out, &self.err, &self.exit] {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// What `p` has from `pos` on (nothing when it is not there yet); `pos` moves past it
+fn read_on(p: &Path, pos: &mut u64) -> Vec<u8> {
+    let mut b = vec![];
+    if let Ok(mut f) = std::fs::File::open(p) {
+        let _ = f.seek(SeekFrom::Start(*pos)).and_then(|_| f.read_to_end(&mut b));
+        *pos += b.len() as u64;
+    }
+    b
 }
 
 /// Sleeps `d`, waking early when `stop()` turns true (checked every 50 ms)
@@ -1092,6 +1306,53 @@ mod tests {
         assert_eq!(runtime_program(&root, "/usr/bin/../libexec/testmanagerd"), None);
         assert_eq!(runtime_program(&rs, "log"), None);
         std::fs::remove_dir_all(r).unwrap();
+    }
+
+    // x86sim log stream|show: the runtime's `log` and its options, the predicate's strings quoted for NSPredicate
+    #[test]
+    fn log_query_args() {
+        let q = LogQuery { process: Some("mobiletimerd".into()), matching: Some(r#"say "hi" \ there"#.into()), ..Default::default() };
+        assert_eq!(q.predicate().as_deref(), Some(r#"process == "mobiletimerd" AND eventMessage CONTAINS "say \"hi\" \\ there""#));
+        assert_eq!(q.args(false), ["stream", "--predicate", q.predicate().unwrap().as_str()]);
+        // a pid, and nothing asked: no predicate
+        assert_eq!(LogQuery { process: Some("412".into()), ..Default::default() }.predicate().as_deref(), Some("processID == 412"));
+        assert_eq!(LogQuery::default().predicate(), None);
+        assert_eq!(LogQuery::default().args(true), ["show", "--last", "10m"]);
+        // levels: stream's --level, show's switches; the style as given
+        let q = LogQuery { level: Some("debug".into()), style: Some("compact".into()), last: Some("boot".into()), ..Default::default() };
+        assert_eq!(q.args(false), ["stream", "--level", "debug", "--style", "compact"]);
+        assert_eq!(q.args(true), ["show", "--last", "boot", "--info", "--debug", "--style", "compact"]);
+        let q = LogQuery { level: Some("info".into()), ..Default::default() };
+        assert_eq!(q.args(true), ["show", "--last", "10m", "--info"]);
+    }
+
+    // a program the device runs: its stdout as it comes, stderr in whole lines without the translator's, the wait
+    // status once the exit file is there (and only after what it wrote before it), its files gone with it
+    #[test]
+    fn in_device_output() {
+        let d = tmp("indevice");
+        let (out, err, exit) = (d.join("p.out"), d.join("p.err"), d.join("p.out.exit"));
+        let mut p = InDevice { pid: 7, out: out.clone(), err: err.clone(), exit: exit.clone(), pos: [0, 0], errpart: vec![] };
+        let (mut o, mut e) = (Vec::<u8>::new(), Vec::<String>::new());
+        assert_eq!(p.poll(&mut |b| o.extend_from_slice(b), &mut |l| e.push(l.into())), None);
+        std::fs::write(&out, "line 1\nhalf").unwrap();
+        std::fs::write(&err, "arm64host: jitcache: loaded\nlog: bad predicate\npart").unwrap();
+        assert_eq!(p.poll(&mut |b| o.extend_from_slice(b), &mut |l| e.push(l.into())), None);
+        assert_eq!((o.as_slice(), e.as_slice()), (b"line 1\nhalf".as_slice(), ["log: bad predicate".to_string()].as_slice()));
+        std::fs::write(&out, "line 1\nhalf line\n").unwrap();
+        std::fs::write(&exit, "256\n").unwrap();
+        assert_eq!(p.poll(&mut |b| o.extend_from_slice(b), &mut |l| e.push(l.into())), Some(256));
+        assert_eq!((o.as_slice(), e.last().map(String::as_str)), (b"line 1\nhalf line\n".as_slice(), Some("part")));
+        assert_eq!(spawn_exit(Some(256)), 1);
+        drop(p);
+        assert!(!out.exists() && !err.exists() && !exit.exists());
+        let mut got = vec![];
+        let mut part = b"a\nb\nc".to_vec();
+        whole_lines(&mut part, false, &mut |l| got.push(l.to_string()));
+        assert_eq!((got.as_slice(), part.as_slice()), (["a".to_string(), "b".to_string()].as_slice(), b"c".as_slice()));
+        whole_lines(&mut part, true, &mut |l| got.push(l.to_string()));
+        assert_eq!((got.len(), part.is_empty()), (3, true));
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     // appinfo_dict: Apple's keys from host/openurl's answer + the bundle's files (CFBundleName from an XML
