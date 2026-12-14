@@ -21,7 +21,7 @@ the x86sim fork (SSH for the ones in the first part of the table, HTTPS for the 
 | `external/darling/src/external/libunwind` | git@github.com:x86sim/darling-libunwind.git | darlinghq/darling-libunwind (`main`) | `a91da1a0` |
 | `external/darling/src/external/objc4` | git@github.com:x86sim/darling-objc4.git | darlinghq/darling-objc4 (`master`) | `1a12df76` |
 | `external/darling/src/external/sqlite` | git@github.com:x86sim/darling-sqlite.git | darlinghq/darling-sqlite (`master`) | `3472e256` |
-| `external/metal2vulkan` | git@github.com:x86sim/metal2vulkan.git | steelbrain/metal2vulkan (`master`) | `f6a96b7d` |
+| `external/metal2vulkan` | git@github.com:x86sim/metal2vulkan.git | steelbrain/metal2vulkan (`master`) | `32621de6` |
 | `external/dynarmic` | git@github.com:x86sim/dynarmic.git | azahar-emu/dynarmic | - |
 | `external/darling/src/external/foundation` | https://github.com/x86sim/darling-foundation.git | darlinghq/darling-foundation (`master`) | - |
 | `external/darling/src/external/corefoundation` | https://github.com/x86sim/darling-corefoundation.git | darlinghq/darling-corefoundation (`master`) | - |
@@ -197,7 +197,7 @@ from'` lists them):
   read-only commpage, thread stack guards, segment tail pages, launchd job fixes and XPC opcode-0 routines,
   shellspawn (taken whole up to 40887b5d8, before it waits for the system configuration), wrapgen vector registers,
   libm exp10, clang/MIG/DESTDIR build fixes. CTest stays off (its `test` target collides with shell_cmds').
-Merged from upstream: metal2vulkan (all), libkqueue (all but 64f45f2, which needs xnu's signal watch), iokitd
+Merged from upstream: metal2vulkan (all, up to steelbrain's cf06855ac), libkqueue (all but 64f45f2, which needs xnu's signal watch), iokitd
 (power assertions, registry/MIG fixes; our no-EGL IOSurfaceRoot, IO master port and MIG deallocate kept; no platform
 identity), libxpc, libplatform (AVX2 string routines), libpthread, libunwind, objc4 (now a release build), sqlite,
 dyld up to b15ee64 (the hardened-runtime commits after it need xnu's system config and sealing calls).
@@ -231,6 +231,22 @@ Points to know:
   `src/external/dynarmic` (not built: `WITH_DYNARMIC` is off) pins darlinghq/dynarmic's d81542f3, our dynarmic plus
   three commits that route LSE atomics through a compare-exchange callback; it is on x86sim/dynarmic's `darling`
   branch, not merged into `x86sim` (arm64jit's code generation and JIT cache would change with it).
+
+### metal2vulkan upstream sync 2026-12-13
+
+x86sim/metal2vulkan merged steelbrain's `master` at cf06855ac (125 commits; merge `32621de6`). Checked by the
+translator's, runtime's, validation's and conformance's tests, the runtime's device tests on the RTX 5090, RADV and
+lavapipe, `mtlvk selftest`, and an iPhone 17 Pro (Settings, Photos, tests/metal's mtlprobe, a framebuffer-fetch
+program), each compared with the previous pin (`de040ff8`). Points to know:
+- Upstream took our idle trim (`Device::forget_idle_contents`) and the MoltenVK event-semaphore device test, and went
+  on with them: the trim's entries take their use's time from the caller, and a command buffer that has not retired
+  holds its contents. Our copies were the ones it took, so the files are upstream's now.
+- `CommandBuffer::retained_shared_ranges` (ours) ported onto upstream's coherence ranges, which now count the blocks
+  a command buffer declares read; its device test takes a `Label` row as upstream's helpers now ask.
+- `SEMANTICS_VERSION` 2455 (above ours, 2447, and upstream's, 2454).
+- Upstream's coherent colour reads through `VK_EXT_shader_tile_image` need a feedback-loop device that reports
+  coherent tile-image reads; neither the RTX 5090 nor RADV offers the extension, so a framebuffer fetch still notes
+  its reads unordered within a draw and mtlvk still splits such draws (#387).
 
 ### Unmodified forks removed 2026-12-12
 
