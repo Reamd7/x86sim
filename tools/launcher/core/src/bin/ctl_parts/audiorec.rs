@@ -1,14 +1,14 @@
-//! x86sim ctl audio: `x86sim audio record [--secs N] OUT.wav`, what the phone plays: every output stream on
-//! simaudio's tap (<state>/simaudio-tap.sock, protocol in services/simaudio.rs) mixed into a 48 kHz stereo 16-bit WAV,
-//! each chunk placed by when it arrived (the phone writes in ~10 ms IO cycles, as it plays). Then a summary: streams,
-//! peak and RMS (dBFS), and the stretches with sound. For checking an app's sounds without listening.
+//! x86sim ctl audio: `x86sim audio record [--secs N] OUT.wav`, what the phone plays (share/audio.rs's record: every
+//! output stream on simaudio's tap mixed to 48 kHz stereo) as a 16-bit WAV. Then a summary: streams, peak and RMS
+//! (dBFS), and the stretches with sound. For checking an app's sounds without listening.
 use anyhow::{bail, Context, Result};
-use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
-use std::time::{Duration, Instant};
+use std::io::Write;
 use x86sim_core::exit;
+use x86sim_core::share::audio;
 
-const RATE: f64 = 48000.0;
+const RATE: f64 = audio::RATE as f64;
+/// an hour: the mix is held in memory (~1.4 GB)
+const MAX_SECS: f64 = 3600.0;
 const USAGE: &str = "x86sim audio record [--secs N] OUT.wav";
 
 pub fn main(a: Vec<String>) -> Result<i32> {
@@ -20,79 +20,19 @@ pub fn main(a: Vec<String>) -> Result<i32> {
     let mut it = a[1..].iter();
     while let Some(x) = it.next() {
         match x.as_str() {
-            "--secs" => secs = it.next().and_then(|s| s.parse().ok()).unwrap_or(secs),
+            "--secs" => match it.next().and_then(|s| s.parse::<f64>().ok()).filter(|s| *s > 0.0 && *s <= MAX_SECS) {
+                Some(s) => secs = s,
+                None => bail!(exit::fail(2, format!("x86sim audio record: --secs takes seconds, more than 0 and at most {MAX_SECS}"))),
+            },
             o if !o.starts_with('-') => out = Some(o.to_string()),
             o => bail!(exit::fail(2, format!("x86sim audio record: {o}? ({USAGE})"))),
         }
     }
     let Some(out) = out else { bail!(exit::fail(2, USAGE)) };
     let inst = x86sim_core::instance::load(&x86sim_core::devlife::configured_device());
-    let sock = inst.state_dir.join("simaudio-tap.sock");
-    let mut s = UnixStream::connect(&sock).with_context(|| format!("{} (is the phone running?)", sock.display()))?;
-    s.set_read_timeout(Some(Duration::from_millis(100)))?;
     eprintln!("recording {secs:.0} s of {} ...", inst.name);
-    let t0 = Instant::now();
-    let total = (secs * RATE) as usize;
-    let mut mix = vec![0f32; total * 2];
-    // stream id -> (rate, channels, next output frame)
-    let mut streams: std::collections::HashMap<u32, (f64, usize, Option<f64>)> = Default::default();
-    let mut opened = 0usize;
-    let mut buf: Vec<u8> = Vec::new();
-    let mut b = vec![0u8; 1 << 16];
-    while t0.elapsed().as_secs_f64() < secs {
-        match s.read(&mut b) {
-            Ok(0) => break,
-            Ok(n) => buf.extend_from_slice(&b[..n]),
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
-            Err(e) => return Err(e.into()),
-        }
-        let now = t0.elapsed().as_secs_f64();
-        let mut at = 0;
-        while buf.len() - at >= 9 {
-            let op = buf[at];
-            let sid = u32::from_le_bytes(buf[at + 1..at + 5].try_into().unwrap());
-            let len = u32::from_le_bytes(buf[at + 5..at + 9].try_into().unwrap()) as usize;
-            if buf.len() - at < 9 + len {
-                break;
-            }
-            let p = &buf[at + 9..at + 9 + len];
-            match op {
-                1 if len >= 8 => {
-                    let rate = u32::from_le_bytes(p[0..4].try_into().unwrap()) as f64;
-                    let ch = u32::from_le_bytes(p[4..8].try_into().unwrap()).max(1) as usize;
-                    streams.insert(sid, (rate.max(1.0), ch, None));
-                    opened += 1;
-                }
-                2 => {
-                    if let Some((rate, ch, next)) = streams.get_mut(&sid) {
-                        let frames = len / 4 / *ch;
-                        let dur = frames as f64 / *rate;
-                        // place by arrival, but keep a stream continuous (it arrives in bursts)
-                        let start = next.filter(|n| (*n - (now - dur) * RATE).abs() < 0.25 * RATE).unwrap_or(((now - dur).max(0.0)) * RATE);
-                        let sample = |f: usize, c: usize| f32::from_le_bytes(p[(f * *ch + c.min(*ch - 1)) * 4..(f * *ch + c.min(*ch - 1)) * 4 + 4].try_into().unwrap());
-                        let outn = (dur * RATE) as usize;
-                        for k in 0..outn {
-                            let o = start as usize + k;
-                            if o >= total {
-                                break;
-                            }
-                            let src = ((k as f64) * *rate / RATE) as usize;
-                            if src >= frames {
-                                break;
-                            }
-                            mix[o * 2] += sample(src, 0);
-                            mix[o * 2 + 1] += sample(src, 1);
-                        }
-                        *next = Some(start + outn as f64);
-                    }
-                }
-                3 => drop(streams.remove(&sid)),
-                _ => {}
-            }
-            at += 9 + len;
-        }
-        buf.drain(..at);
-    }
+    let rec = audio::record(&inst, secs).with_context(|| format!("{}'s sound (is the phone running?)", inst.name))?;
+    let mix = rec.mix;
     write_wav(&out, &mix)?;
     // summary
     let peak = mix.iter().fold(0f32, |m, x| m.max(x.abs()));
@@ -110,7 +50,7 @@ pub fn main(a: Vec<String>) -> Result<i32> {
             }
         }
     }
-    println!("{out}: {secs:.1} s, {opened} stream(s), peak {:.1} dBFS, RMS {:.1} dBFS", db(peak as f64), db(rms));
+    println!("{out}: {secs:.1} s, {} stream(s), peak {:.1} dBFS, RMS {:.1} dBFS", rec.streams, db(peak as f64), db(rms));
     println!("sound at: {}", if spans.is_empty() { "nothing (silent)".into() } else { spans.iter().map(|s| format!("{:.1}-{:.1}s", s.0, s.1)).collect::<Vec<_>>().join(", ") });
     Ok(0)
 }
