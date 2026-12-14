@@ -7,6 +7,10 @@ AI agents: answer these from what you actually did; AGENTS.md has the rules behi
 
 <!-- One change per pull request. What problem does it solve (link the issue), and what does it change? -->
 
+- **On Apple's simulator:** <!-- Does Apple's simulator behave this way? If yes, this change matches it (say how you
+  know). If not, what is it for, and who does it help (something only Linux needs, a tool for agents, a stand-in)?
+  AGENTS.md section 6. -->
+
 ## Fit
 
 - **Existing code searched:** <!-- What already does this job, or something close? Name the files/functions you
