@@ -9,6 +9,7 @@
 //! - UI services (Spotlight, DockFolderViewService) showing nothing, after UISVC s;
 //! - idle-exit daemons (tracked, clean, CPU-idle) after IDLE s, HOT ones after IDLE_HOT s while an app is in front or
 //!   the phone was touched lately; DEMAND daemons and .xpc services likewise; DIRTY_OK ones even dirty after DIRTY_IDLE s.
+//!   Clean daemons retain the foreground grace for one IDLE interval after the last sighting of an XCTest runner.
 //!
 //! Each quick relaunch after a kill doubles the grace (up to MAX s); a daemon back within INSTANT s twice is kept.
 //! Inputs, from Darling's libsystem_kernel: private/var/run/x86sim-suspended/<pid> and x86sim-jetsam/<pid> ("<band>
@@ -503,6 +504,7 @@ pub struct Jetsam {
     start: f64,
     warned: f64,
     front_asked: f64,
+    test_grace_until: f64,
     plists: HashMap<String, Option<plist::Dictionary>>,
     runner: HashMap<String, bool>,
     /// executable -> quick relaunches (each doubles its grace)
@@ -731,6 +733,12 @@ impl Jetsam {
         let testing = !runners.is_empty();
         let mut fg_app = testing;
         if testing {
+            // Clean daemons can already be past IDLE when the runner exits.
+            // Avoid reclaiming a batch just as teardown and uninstall need them.
+            // Keep their elapsed idle time so repeated runs cannot defeat MAX.
+            if !status {
+                self.test_grace_until = now + self.cfg.k("IDLE");
+            }
             app_rows.iter().for_each(|i| self.seen.get_mut(&rows[*i].key).unwrap().bg = None);
         }
         let judged: &[usize] = if testing { &[] } else { &app_rows };
@@ -844,6 +852,7 @@ impl Jetsam {
             let base = match (dirty & 4 != 0, fg_app || (self.cfg.hot.contains(name) && warm)) {
                 (true, _) => self.cfg.k("DIRTY_IDLE").max(if fg_app { self.cfg.k("IDLE_HOT") } else { 0.0 }),
                 (false, true) => self.cfg.k("IDLE_HOT"),
+                (false, false) if now < self.test_grace_until => self.cfg.k("IDLE_HOT").max(self.cfg.k("IDLE")),
                 (false, false) => self.cfg.k("IDLE"),
             };
             let g = self.grace(&r.exe, base);
@@ -1053,6 +1062,44 @@ mod tests {
         j.reclaimed.insert(11);
         // pid 11 reused by another pkd: the old one went (reclaimed: not logged), the new one started
         assert_eq!(j.watch(&vec![p(11, "/usr/libexec/pkd", 80.0), p(20, MTLC, 70.0)], 81.0), ["pkd started (pid 11)"]);
+    }
+
+    #[test]
+    fn clean_daemons_keep_bounded_grace_across_runner_exit() {
+        let mut cfg = Config { knobs: KNOBS.into_iter().collect(), daemons: true, ..Default::default() };
+        cfg.knobs.insert("IDLE", 20.0);
+        cfg.knobs.insert("IDLE_HOT", 60.0);
+        let sweep = |j: &mut Jetsam, now, runner| {
+            let mut procs = vec![(1, 101, "/usr/libexec/exampled".into(), 1.0, 0.0)];
+            if runner {
+                procs.push((2, 102, "/Demo-Runner.app/Demo-Runner".into(), 2.0, 0.0));
+            }
+            let s = Sweep {
+                now, procs, jetsam: Some(vec![(1, 5.0, vec![0, 3])]), susp: Some(vec![]), front: None, fresh: None,
+                start_of: HashMap::new(), status: false, verbose: false,
+            };
+            j.sweep(&mut Simulated { cfg: cfg.clone(), s, killed: vec![] }, false, false)
+        };
+        for (runner, expected_exit) in [(false, vec![101]), (true, vec![])] {
+            let mut j = Jetsam::new(cfg.clone(), 0.0);
+            for t in [1000.0, 1010.0] {
+                assert!(sweep(&mut j, t, runner).is_empty());
+            }
+            if runner {
+                assert!(sweep(&mut j, 1032.0, true).is_empty());
+            }
+            assert_eq!(sweep(&mut j, 1034.0, false), expected_exit);
+            if runner {
+                assert!(sweep(&mut j, 1051.0, false).is_empty());
+                assert_eq!(sweep(&mut j, 1052.0, false), [101]);
+            }
+        }
+        // Back-to-back targets do not restart the idle clock.
+        let mut j = Jetsam::new(cfg.clone(), 0.0);
+        for t in [1000.0, 1010.0, 1040.0, 1070.0] {
+            assert!(sweep(&mut j, t, true).is_empty());
+        }
+        assert_eq!(sweep(&mut j, 1072.0, false), [101]);
     }
 
     #[test]
