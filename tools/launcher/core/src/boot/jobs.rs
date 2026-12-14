@@ -267,6 +267,15 @@ fn ours(platform: &str, hostdir: &str, fm: bool, hid: bool) -> Vec<String> {
         v.push(format!("com.x86sim.nisimhost={}|mach:com.apple.CoreSimulator.NearbyInteraction", h("nisimhost")));
     }
     v.push(format!("com.x86sim.fseventsd={}|mach:com.apple.FSEvents", h("fseventsd")));
+    // Bluetooth LE (iOS; on demand: a CBManager's first lookup): host/bluetoothsim answers bluetoothd's
+    // com.apple.server.bluetooth.le.att.xpc with the virtual peripherals of `x86sim bluetooth`. MobileGestalt says the
+    // phone has Bluetooth, so CoreBluetooth connects there; with no such service the connection was invalid at once and
+    // every CBManager .unsupported, as in Apple's simulators. The device feature "bluetooth" (off by default; `x86sim
+    // bluetooth add` turns it on) drops the job when off: rapportd, sharingd and locationd connect at boot, so it would
+    // otherwise run on every phone.
+    if platform == "ios" {
+        v.push(format!("com.x86sim.bluetoothsim={}|mach:com.apple.server.bluetooth.le.att.xpc", h("bluetoothsim")));
+    }
     // Input: backboardd's SimulatorHID (Apple's from the user's Xcode.xip, else x86Sim's own drop-in, host/simhid;
     // mksimdevice points backboardd at it) registers at IndigoHIDRegistrationPort, which host/indigohid holds (started by
     // that registration) as a Mac's SimulatorKit does; it turns <data>/simhid.sock's lines into Apple's Indigo messages
@@ -455,7 +464,7 @@ pub struct Features {
 pub fn features(dev: &Path) -> Features {
     let defs = &crate::features::defs().features;
     let prof = crate::features::load(dev);
-    let mut on: std::collections::HashMap<&str, bool> = defs.iter().map(|f| (f.id.as_str(), prof.features.get(&f.id).copied().unwrap_or(f.default))).collect();
+    let mut on: std::collections::HashMap<&str, bool> = defs.iter().map(|f| (f.id.as_str(), prof.enabled(&f.id))).collect();
     // RAM 15: with the wallpaper off SpringBoard shows the poster's saved snapshot (RuntimeSnapshot-<hardware id>-home),
     // which PosterKit keys by the screen. A phone made from another model's data (every new phone copies the main
     // phone's) has none for its own screen and its home was black. Such a boot runs the wallpaper's jobs once:
@@ -520,6 +529,8 @@ mod tests {
         assert!(!j.iter().any(|x| x.starts_with("com.x86sim.openurl") || x == "com.apple.backboardd"));
         let ios = list("ios", "arm64", "full", true, false);
         assert!(ios.contains(&"com.apple.chronod".into()) && ios.contains(&"com.apple.dasd".into()));
+        assert!(ios.contains(&"com.x86sim.bluetoothsim=host/bluetoothsim/arm64/bluetoothsim|mach:com.apple.server.bluetooth.le.att.xpc".into()));
+        assert!(!j.iter().any(|x| x.starts_with("com.x86sim.bluetoothsim")));
         // #233: BackgroundShortcutRunner's progress UI (com.apple.shortcuts.view-service), else a shortcut never runs
         for p in ["ios", "xros"] {
             assert!(list(p, "arm64", "std", false, false).contains(&"com.apple.ShortcutsUI".into()), "{p}");

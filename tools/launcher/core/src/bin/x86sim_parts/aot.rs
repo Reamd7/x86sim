@@ -53,18 +53,38 @@ fn fmt_s(s: f64) -> String {
     }
 }
 
+const USAGE: &str = "usage: x86sim aot [--jc DIR] [--device D] COMMAND [--json]
+  status [--all]          the pre-translated image of the device's iOS version: current, stale or missing chunks
+  update | build [--full] | measure [--scope S] [--budget MB] [--workers N] [--only A,B] [--force]
+                          rebuild what is stale or missing (build --full: everything)
+  features [list] | get ID | set ID on|off | preset full|lean|minimal
+                          the device's feature toggles (features.json; they apply at its next boot)
+  sim status | start [--wait S] | stop | restart
+                          the device's phone; start returns once it is starting (--wait S: at a host limit, wait up
+                          to S s for room; `x86sim wait home` waits for its home screen)
+  config [KEY VALUE] | translator | check [--no-aot] | setup check|install-darling|link-runtime DIR|done
+  app install APP... | app prune [DATA_DIR] | app drain | maintain | gc | export-training [--out F]
+D: a device's folder, name or path; --jc: another cache dir";
+
 fn run(mut args: Vec<String>) -> Result<()> {
+    if matches!(args.first().map(String::as_str), Some("help" | "--help" | "-h")) {
+        println!("{USAGE}");
+        return Ok(());
+    }
     // a phone brings its iOS version, and with it the cache dir (27.0: the default one, others jc-<build>)
     // --device: a path, a folder (device-a64-qa) or a phone's name ("QA")
     // an existing path is made absolute: it ends up inside Darling under /Volumes/SystemRoot, where a relative
     // "var/device-a64" became "/Volumes/SystemRootvar/device-a64" and launchd_sim aborted on the missing plist
-    let dev = take(&mut args, "--device").map(|d| {
-        if std::path::Path::new(&d).exists() {
-            std::fs::canonicalize(&d).unwrap_or_else(|_| PathBuf::from(&d))
-        } else {
-            instance::find(&d).map(|i| i.dir).unwrap_or_else(|| PathBuf::from(&d))
-        }
-    });
+    // one that is neither: refused (`features set` made the folder and reported success, #488)
+    let dev = take(&mut args, "--device")
+        .map(|d| {
+            if std::path::Path::new(&d).exists() {
+                Ok(std::fs::canonicalize(&d).unwrap_or_else(|_| PathBuf::from(&d)))
+            } else {
+                instance::find(&d).map(|i| i.dir).ok_or_else(|| x86sim_core::exit::fail(2, format!("--device: no device {d} (x86sim device list)")))
+            }
+        })
+        .transpose()?;
     let rt = dev.as_deref().map(sim::device_runtime);
     let jc_arg = take(&mut args, "--jc").map(PathBuf::from);
     // #225: with neither --jc nor --device, the configured phone's iOS version and its cache dir (the one its boot
@@ -297,7 +317,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
                     features::apply_preset(&dev, name)?;
                     println!("preset {name} (restart the sim to apply)");
                 }
-                _ => bail!("features list|get|set|preset"),
+                _ => bail!("features [list] | get ID | set ID on|off | preset full|lean|minimal"),
             }
         }
         "translator" => {
@@ -380,12 +400,23 @@ fn run(mut args: Vec<String>) -> Result<()> {
                             let live =
                                 if s.state == "off" { String::new() } else { format!("  {:.0} MB  {:.0}% CPU  {} procs{}", s.memory_mb, s.cpu_pct, s.processes, if s.home { "  home" } else { "" }) };
                             // running, but SpringBoard does not answer (core liveness.rs): say so, and why
-                            let (state, why) = if s.hung { ("hung".to_string(), format!("  (SpringBoard does not answer: {}; restart it)", s.hung_reason)) } else { (s.state.clone(), String::new()) };
+                            let (state, why) = if s.hung {
+                                ("hung".to_string(), format!("  (SpringBoard does not answer: {}; restart it)", s.hung_reason))
+                            } else if let Some(w) = &s.stalled {
+                                ("stalled".to_string(), format!("  (its boot {w}; restart it)"))
+                            } else {
+                                (s.state.clone(), String::new())
+                            };
                             println!("{:20} {:18} {:10} {:9}{}{}{}", s.name, s.model, s.os, state, if s.installed { "" } else { "  (iOS not installed)" }, live, why);
                         }
                     }
                 }
-                "start" => println!("booting (pid {})", sim::start_wait(&dev, wait_s)?),
+                // as `x86sim start`: once the phone is starting, or why it did not (#441)
+                "start" => {
+                    let pid = sim::start_wait(&dev, wait_s)?;
+                    instance::wait_launched(&instance::load(&dev), pid, 150)?;
+                    println!("booting (pid {pid})");
+                }
                 "stop" => {
                     sim::stop(&dev)?;
                     println!("stopped");
@@ -394,7 +425,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
                 _ => bail!("sim status|start [--wait S]|stop|restart"),
             }
         }
-        _ => bail!("unknown command {cmd} (status, update, build, measure, config, features, sim)"),
+        _ => bail!("unknown command {cmd}\n{USAGE}"),
     }
     Ok(())
 }

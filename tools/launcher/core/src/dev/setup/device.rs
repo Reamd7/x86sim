@@ -1,8 +1,8 @@
 //! What real iPhones need: rcodesign (signs App Store builds), ipsw (the Swift runtime from a phone's shared cache for
 //! LLDB; Apple's iOS update for the no-Xcode sysroot), both pinned and checksummed into ~/.local/bin, and
 //! pymobiledevice3 in its own venv (~/pymobile3-venv: device installs, tunnels, the ship tools' `cryptography`)
-use super::super::{home, pins, stream};
-use super::pods::{sh, tempdir};
+use super::super::{home, pins, stream, tempdir};
+use crate::dev::sh;
 use super::{download, Say};
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};

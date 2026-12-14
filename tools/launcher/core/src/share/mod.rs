@@ -158,8 +158,9 @@ pub fn read_state() -> Option<State> {
     serde_json::from_str(&std::fs::read_to_string(state_path()).ok()?).ok()
 }
 
+/// The server of a state file still runs (a reused pid is another program)
 fn alive(pid: u32) -> bool {
-    pid > 0 && unsafe { libc::kill(pid as i32, 0) } == 0 && std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "x86sim-serve")
+    crate::boot::proc::is(pid, "x86sim-serve")
 }
 
 /// The running server's state; a state file left by a server that died is cleaned up (its tailscale ports turned off)

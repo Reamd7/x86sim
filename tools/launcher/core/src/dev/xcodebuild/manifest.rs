@@ -202,7 +202,7 @@ pub fn main(argv: Vec<OsString>) -> Result<i32> {
         eprintln!("manifest-swiftc: no swiftc on PATH");
         return Ok(127);
     };
-    let sdk = super::sweetpad::sdk_bundle()?.join("Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk");
+    let sdk = crate::dev::sdk_path(&super::sweetpad::sdk_bundle()?, "MacOSX");
     let includes: Vec<PathBuf> = args.windows(2).filter(|w| w[0] == "-I").map(|w| PathBuf::from(&w[1])).collect();
     let has = |m: &str| mac_module(m, &sdk, &includes);
     for o in args.windows(2).filter(|w| w[0] == "-vfsoverlay").map(|w| &w[1]) {

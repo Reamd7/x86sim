@@ -288,12 +288,12 @@ pub fn build_and_register(src: &Source, say: Say) -> Result<PathBuf> {
     }
     let cache = cache_dir();
     std::fs::create_dir_all(&cache)?;
-    let tmp = super::pods::tempdir(&cache, ".build")?;
+    let tmp = crate::dev::tempdir(&cache, ".build")?;
     let mut c = tc_command(xtool());
     c.args(["sdk", "build"]).arg(from).arg(&tmp.0);
     anyhow::ensure!(stream(c, say)? == 0, "xtool sdk build failed");
     // named after the iOS SDK inside it
-    let sdks = tmp.0.join("darwin.xtoolsdk/Developer/Platforms/iPhoneOS.platform/Developer/SDKs");
+    let sdks = crate::dev::sdks_dir(&tmp.0.join("darwin.xtoolsdk"), "iPhoneOS");
     let mut names: Vec<String> = std::fs::read_dir(&sdks)
         .into_iter()
         .flatten()
@@ -317,7 +317,7 @@ pub fn build_and_register(src: &Source, say: Say) -> Result<PathBuf> {
             }
             let ssu = app.join("Contents/Frameworks/SiriSSUKitModel.framework/Versions/A/Resources");
             if ssu.is_dir() {
-                super::pods::sh(Command::new("cp").arg("-R").arg(&ssu).arg(side("SiriSSUKitModel")))?;
+                crate::dev::sh(Command::new("cp").arg("-R").arg(&ssu).arg(side("SiriSSUKitModel")))?;
             }
         }
         Source::Xip(x) => {
@@ -344,10 +344,6 @@ pub fn build_and_register(src: &Source, say: Say) -> Result<PathBuf> {
     Ok(cached)
 }
 
-fn read_plist(p: &Path) -> Result<plist::Dictionary> {
-    plist::from_file(p).with_context(|| format!("reading {}", p.display()))
-}
-
 fn write_plist(p: &Path, d: &plist::Dictionary, binary: bool) -> Result<()> {
     let tmp = PathBuf::from(format!("{}.tmp", p.display()));
     if binary {
@@ -370,7 +366,7 @@ fn dict<'a>(d: &'a mut plist::Dictionary, k: &str) -> &'a mut plist::Dictionary 
 fn sdk_dirs(bundle: &Path) -> Vec<PathBuf> {
     let mut v = vec![];
     for p in tools::PLATFORMS {
-        let sdks = bundle.join(format!("Developer/Platforms/{p}.platform/Developer/SDKs"));
+        let sdks = crate::dev::sdks_dir(bundle, p);
         let mut d: Vec<PathBuf> = std::fs::read_dir(&sdks).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect();
         d.sort();
         v.extend(d);
@@ -384,7 +380,7 @@ pub fn binary_sdk_settings(bundle: &Path, say: Say) -> Result<()> {
     for sdk in sdk_dirs(bundle) {
         let p = sdk.join("SDKSettings.plist");
         if p.is_file() && !std::fs::read(&p)?.starts_with(b"bplist00") {
-            write_plist(&p, &read_plist(&p)?, true)?;
+            write_plist(&p, &crate::mksimdevice::load_dict(&p)?, true)?;
             say(&format!("swiftbuild: {} now a binary plist", p.strip_prefix(bundle).unwrap_or(&p).display()));
         }
     }
@@ -480,9 +476,9 @@ pub const STRINGS_INPUT_ENCODING: &str = "$(InputFileTextEncoding:default=utf-8)
 /// text-based stubs (Linux has no tapi)
 pub fn patch_sdk(bundle: &Path) -> Result<()> {
     for p in tools::PLATFORMS {
-        let info = bundle.join(format!("Developer/Platforms/{p}.platform/Info.plist"));
+        let info = crate::dev::platform_dir(bundle, p).join("Info.plist");
         if info.is_file() {
-            let mut d = read_plist(&info)?;
+            let mut d = crate::mksimdevice::load_dict(&info)?;
             dict(&mut d, "DefaultProperties").insert("STRINGS_FILE_INPUT_ENCODING".into(), STRINGS_INPUT_ENCODING.into());
             d.sort_keys();
             write_plist(&info, &d, false)?;
@@ -577,13 +573,13 @@ pub fn install_oam(say: Say) -> Result<()> {
     for patch in &patches {
         let applied = Command::new("git").arg("-C").arg(&src).args(["apply", "--reverse", "--check"]).arg(patch).stderr(Stdio::null()).status()?.success();
         if !applied {
-            super::pods::sh(Command::new("git").arg("-C").arg(&src).arg("apply").arg(patch))?;
+            crate::dev::sh(Command::new("git").arg("-C").arg(&src).arg("apply").arg(patch))?;
         }
     }
     say(&format!("Building OpenAppleMacrosServer {} (first run: about 5 minutes)", p.commit));
     swift_build(&src, &["-c", "release", "--static-swift-stdlib", "--product", "OpenAppleMacrosServer"], say)?;
     install(&src.join(".build/release/OpenAppleMacrosServer"), &bundle.join("OpenAppleMacrosServer"), 0o755)?;
-    let plugins = bundle.join("Developer/Platforms/iPhoneOS.platform/Developer/usr/lib/swift/host/plugins");
+    let plugins = crate::dev::platform_dir(&bundle, "iPhoneOS").join("Developer/usr/lib/swift/host/plugins");
     std::fs::create_dir_all(&plugins)?;
     for f in ["libSwiftDataMacros.so", "libFoundationMacros.so"] {
         std::fs::write(plugins.join(f), b"")?;
@@ -604,7 +600,7 @@ pub fn complete(say: Say) -> Result<()> {
 /// the MessagesApplicationExtensionStub Swift Build copies into iMessage app / sticker extensions). Bundles made
 /// before the SDK step took them have none.
 pub fn has_platform_support(bundle: &Path) -> bool {
-    bundle.join("Developer/Platforms/iPhoneSimulator.platform").join(crate::xip::PLATFORM_SUPPORT).join("MessagesApplicationExtensionStub").is_dir()
+    crate::dev::platform_dir(bundle, "iPhoneSimulator").join(crate::xip::PLATFORM_SUPPORT).join("MessagesApplicationExtensionStub").is_dir()
 }
 
 /// The fix `dev status` and repair name when a bundle lacks the platform stubs and no Xcode.xip is at hand
@@ -626,7 +622,7 @@ pub fn add_platform_support(xip: &Path) -> Result<usize> {
             if src.is_dir() && platform.is_dir() {
                 let _ = std::fs::remove_dir_all(&dest);
                 std::fs::create_dir_all(dest.parent().unwrap_or(&platform))?;
-                super::pods::sh(Command::new("cp").arg("-a").arg(&src).arg(&dest))?;
+                crate::dev::sh(Command::new("cp").arg("-a").arg(&src).arg(&dest))?;
             }
         }
     }

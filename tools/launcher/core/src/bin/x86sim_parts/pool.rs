@@ -5,8 +5,9 @@ use x86sim_core::pool;
 
 const USAGE: &str = "usage: x86sim pool <command> [--pool NAME] [--json]
   up N [--model M] [--os 27.2] [--preset lean|minimal|full] [--reserve-mb MB] [--force] [--watch | --watch-model M]
-     [--from SAVED] [--no-boot]
+     [--from SAVED] [--no-boot] [--wait S]
                     make the pool N phones (clones of <pool>-template) and boot them one at a time while memory allows;
+                    at a host limit it stops (--wait S: waits up to S s per phone in the boot queue for room);
                     a member whose boot fails is left off (why: status) and the next one booted (exit 1 at the end);
                     --no-boot: make them, boot none (a take that waits boots one);
                     --from: the template is made from a saved state (x86sim saved), its model and apps;
@@ -66,6 +67,7 @@ fn run(a: &mut Vec<String>) -> anyhow::Result<()> {
                 watch: if flag(a, "--watch") { Some(String::new()) } else { opt(a, "--watch-model") },
                 from: opt(a, "--from"),
                 no_boot: flag(a, "--no-boot"),
+                wait_s: num(opt(a, "--wait"), "--wait")?.unwrap_or(0),
             };
             let n: usize = a.first().and_then(|s| s.parse().ok()).ok_or_else(|| anyhow::anyhow!("up N: how many devices"))?;
             let up = pool::up(&name, n, &o, &mut say)?;

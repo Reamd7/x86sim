@@ -39,15 +39,19 @@ the same beforehand, `x86sim dev status` shows it):
   copies of `lldb`, `lldb-dap` and liblldb (lldb finds its resource dir from liblldb's real path): a reflink on btrfs /
   XFS (no space), else about 230 MB;
 - libraries swift.org's Ubuntu 24.04 build links that the system lacks (`ldd`): `libxml2.so.2` and the ICU 74 it
-  links, gone from Ubuntu 26.04, come from Ubuntu 24.04's packages (pinned by sha256, tools/dev/pins.toml
-  `[lldb_libs]`) into `~/.local/share/x86sim-dev/swift-lldb/lib`. Any other library lldb does not find is named in
-  the error.
+  links, which a system with libxml2 2.14 or newer no longer has. Ubuntu 26.04 gets swift.org's 26.04 build, so this
+  is for a 24.04 build installed there by an older x86Sim (`x86sim dev setup swift` replaces it) and for other
+  distributions that take the 24.04 build. They come from Ubuntu 24.04's packages (pinned by sha256,
+  tools/dev/pins.toml `[lldb_libs]`) into `~/.local/share/x86sim-dev/swift-lldb/lib`. Any other library lldb does not
+  find is named in the error.
 
 `x86sim debug` then points lldb at the phone's simulator SDK (`target.sdk-path`) and loads the app's dSYM (next to the
 `.app`, or `--symbols`): Swift's type info comes from the dSYM's `__swift_ast` and the binary's reflection metadata
 (`swiftc -g` makes both). Without the Swift toolchain it falls back to the host's `/usr/bin/lldb` (LLVM 17 or later) and
 says so: C and Objective-C as above, Swift frames symbolized but Swift values only as raw memory.
-`X86SIM_LLDB=/path/to/lldb` runs that lldb as is; `X86SIM_SWIFT_LLDB=0` skips the Swift one.
+`X86SIM_LLDB=/path/to/lldb` runs that lldb as is; `X86SIM_SWIFT_LLDB=0` skips the Swift one;
+`X86SIM_SWIFT_TOOLCHAIN=<toolchain root>` is looked at first for a Swift toolchain with an lldb (then the dev home's
+`swift`, then the `swift` on `PATH`).
 
 How: the app's arm64 code runs translated by libarm64jit, so no debugserver can see it. libarm64jit has a GDB remote
 stub (`linux/arm64jit/gdbstub.cpp`) that speaks debugserver's dialect on `/run/user/<uid>/x86sim-dbg-<UDID>-<pid>.sock`.
@@ -219,6 +223,8 @@ console messages or requests (with status codes).
   WebKitGTK package, sha256 checked), then the host's WebKitGTK (webkit2gtk-4.1 or webkitgtk-6.0, extracted once into
   `~/.cache/x86sim/webinspector`). `x86sim serve`'s log names the copy in use. It is a newer or older WebKit than the
   phone's, so a panel may miss a command now and then. The MCP tools work without it.
+- `X86SIM_RWI_TRACE=<file>` (in the hub's or the CLI's environment) appends every inspector message of every session to
+  that file (each cut at 4,000 characters).
 
 ## x86Sim's own logs
 
@@ -232,3 +238,14 @@ simaudio, mdnsresponder, fmrelay; also bootwatch.log, mtlvk-watch.log, prefetch.
   module: `X86SIM_LOG=info,x86sim_core::pool=debug`.
 - `X86SIM_LOG_FORMAT=json`: one JSON object per line (`ts`, `level`, `component`, `device`, `target`, `message` and
   the other fields), for agents and CI.
+
+More detail for one part, on stderr of the program that reads it (unset: off):
+
+- `X86SIM_AX_DEBUG`: the accessibility reader (`x86sim ax`, MCP `ui_*`) names each process that did not answer and
+  why, and the Apple TV focus moves it plans.
+- `X86SIM_HID_DEBUG`: every line sent to a phone's input socket.
+- `X86SIM_AOT_DEBUG`: the pre-translate planner's size budget and the chunks an image leaves out, and why;
+  `X86SIM_AOT_DEBUG_PLAN=<file>` appends each plan (one line per chunk wanted).
+- At boot, into the phone: `X86SIM_LAUNCHD_LOGIPC=1` (launchd_sim logs its IPC and every bootstrap error),
+  `X86SIM_SIMSHIM_XPC_LOG` (each process names, on its stderr, the first 32 connections that ask for sim-to-host
+  framing, `xpc_connection_enable_sim2host_4sim`).

@@ -5,7 +5,8 @@ Devices
                        can a phone run on this machine, what is missing: processor, kernel, memory, disk, Vulkan and
                        the GPU a phone gets, Darling (no-root mode or setuid), systemd user manager, runtimes and their
                        pre-translated image, each device (booted, SpringBoard answering); exit 1 when something fails
-  wait [home|app] [s]  wait for the home screen (or an app page) on the framebuffer
+  wait [home|app] [s]  wait for the home screen (or an app page) on the framebuffer, then for its input (home) and
+                       one answer of its app list
   device models|list   arm64 device models (iPhone, iPad, Apple TV, Apple Watch) / devices (var/device-a64*)
   device create --model "iPhone 17 Pro" [name]
                        new arm64 device of that model (var/device-a64-<name>); boot it with A64_DEVICE=<dir>. An Apple TV
@@ -17,9 +18,10 @@ Devices
                        folder; with an older Darling, --privileged does through pkexec (else it is reported; exit 3).
                        path: the folder of a device named by its name, folder, path or UDID
   device prune [--dry-run] [--json]
-                       remove the LaunchAngels folders (runtime/System/Library/LaunchAngels/.x86sim-<device>) of
-                       devices that are gone; never one of a device that exists or runs. Also stops phones that run
-                       with no device (their folder gone or half made)
+                       remove the LaunchAngels folders (runtime/System/Library/LaunchAngels/.x86sim-<hash>-<device>)
+                       of devices that are gone; never one of a device that exists or runs. Also removes the prefix
+                       work folders (<scratch>/a64prefix-<name>.workdir) whose prefix is gone, root-owned ones through
+                       Darling's launcher (no password), and stops phones that run with no device
   runtime list [ios|tvos|watchos|all] | url B | fetch B
                        26.x / 27.x simulator runtimes from Apple (no Mac / Apple ID): fetch downloads build B into runtimes/
   runtime delete B [--all] [--stop] [--yes] [--dry-run] [--json]
@@ -28,8 +30,9 @@ Devices
                        on it are shown first; a running device blocks it (--stop stops those devices first)
   logs [label]         list the device's job logs, or tail one (<device>/data/var/log/<label>.log)
   logs BUNDLEID [--follow] [--relaunch] [--lines N] [--translator N] [--grep T]
-                       an app's os_log and the crash report of its last run, symbolicated;
-                       --relaunch restarts it with its os_log recorded and follows it; --translator: the last N lines
+                       an app's os_log (its --oslog file, else what logd stored in the last hour) and the crash
+                       report of its last run, symbolicated; --relaunch restarts it with its os_log recorded and
+                       follows it; --follow: also what it logs from now on; --translator: the last N lines
                        (default 20, 0: none) of the translator's log of its newest run, --grep only those with T
   erase | clone NEWNAME
                        the device back to new (simctl erase) / a copy as a new device (simctl clone); the device must be off
@@ -190,17 +193,42 @@ Apps (as xcrun simctl install/uninstall/launch)
   location start|run [--speed=M/S] [--distance=M|--interval=S] LAT,LON LAT,LON...
                        simulated device location (CLSimulationManager -> locationd, as simctl location): one point,
                        a scenario (City Run, Freeway Drive, ...) or a route between waypoints (default 20 m/s, 1 s)
+  motion set [faceup|facedown|portrait|upsidedown|landscapeleft|landscaperight] [--attitude ROLL,PITCH,YAW]
+             [--quaternion X,Y,Z,W] [--gravity X,Y,Z] [--user-acceleration X,Y,Z] [--rotation-rate X,Y,Z]
+             [--magnetic-field X,Y,Z]
+  motion play FILE.csv|FILE.json [--rate R] [--loop] [--wait] | motion stop | motion status
+                       what CMMotionManager reads in third-party apps (accelerometer, gyro, magnetometer, device
+                       motion; push and pull), which Apple's simulator has none of: held still in an attitude
+                       (degrees, CMAttitude's roll / pitch / yaw) or with a gravity (a tilt), or a recording played at
+                       its timestamps (columns or fields t, attitude or quaternion or gravity, userAcceleration,
+                       rotationRate, magneticField, acceleration; docs/protocols/MOTION.md); stop: lying face up, still.
+                       set / play turn on the device's motion feature (off by default), from its next start
   privacy grant|revoke|reset SERVICE [BUNDLEID]
                        app permissions without a prompt (as simctl privacy): location, location-always, calendar,
                        contacts, photos, microphone, motion, reminders, siri, camera, homekit, all
   addmedia FILE...     add photos/videos to the Photos library (as simctl addmedia)
-  log stream [--app BUNDLEID] [--process NAME] [--match TEXT]
-                       os_log of an app (relaunched; libsimshim formats os_log into a file) or of a process
+  log stream|show [--process NAME|PID] [--app BUNDLEID] [--match TEXT] [--level info|debug] [--style S] [--last T]
+                       the device's os_log as its own `log` prints it (simctl spawn booted log stream|show): every
+                       process's messages with subsystem and category; stream live, show what logd stored (--last:
+                       30s, 2h, 1d, boot; default 10m); --match: messages containing TEXT; --style compact|json|ndjson|
+                       syslog. stream --app relaunches the app with its os_log formatted into a file instead
   pidof BUNDLEID       pid of the running app (inside Darling)
   debug [PHONE] BUNDLEID|PID [--launch|--wait] [--symbols X.dSYM] [--batch] [-o CMD]...
                        LLDB on the app: attach to it running, or --launch it stopped before dyld; breakpoints, step,
                        bt all, variables (C / Objective-C; Swift values need swift-lldb), registers, memory
                        (--start / --cmd / --stop: the MCP server's session)
+  bluetooth [PHONE] add FILE.json | remove NAME | list | notify NAME CHARACTERISTIC VALUE [--text] | on | off
+                       | log [--follow] | clear
+                       Bluetooth LE with virtual peripherals (JSON: name, advertisement, RSSI, services, characteristics
+                       with properties, values and notify streams; docs/protocols/BLUETOOTH.md): apps' CBCentralManager
+                       scans, connects, discovers, reads, writes and subscribes, an app's CBPeripheralManager advertises
+                       to the others (host/bluetoothsim stands in for bluetoothd); notify sends a value to subscribed
+                       apps, remove disconnects, log shows what apps did (JSON lines)
+  audio [PHONE] record [--secs N] [--json] OUT.wav | record start OUT.wav [--max S] | record stop | record status
+                       what the phone plays for N s (default 10, at most 3600; Ctrl-C ends it early; simaudio's tap,
+                       every output stream mixed) as a 48 kHz stereo WAV, with peak / RMS and the stretches that had
+                       sound: an app's sounds checked without listening; --json: the same answer as MCP
+                       sim_record_audio. start: in the background until stop (at most --max s, 300); JSON answers
   profile [PHONE] BUNDLEID|PID [--secs N] [--out FILE] [--format speedscope|gecko|text] [--period-us N]
                        CPU profile of the app (as Instruments' Time Profiler): top functions by self / total time per
                        thread, and a speedscope or Firefox Profiler file (the translator's sampler, profile.rs)
@@ -238,7 +266,9 @@ Apps (as xcrun simctl install/uninstall/launch)
   xcresulttool ARGS...  Apple's xcresulttool (as xcrun xcresulttool; from your Xcode.xip, run in a booted device: no Mac)
   spawn [--env K=V] [--timeout S] PROGRAM [args...]
                        run a simulator binary in the device (as simctl spawn): its output, its exit status. PROGRAM:
-                       a file here, or the runtime's (a path in it, or a name in its PATH: spawn log stream)
+                       a file here (run in place through /Volumes/SystemRoot: the dylibs next to it load), or the
+                       runtime's (a path in it, or a name in its PATH: spawn log stream). Host-path arguments (not
+                       in the runtime) go through /Volumes/SystemRoot too
   appinfo DEVICE BUNDLEID
                        the installed app's information as simctl prints it (bundle, containers, names, versions, type)
   install_app_data DEVICE PATH.xcappdata
@@ -308,7 +338,8 @@ Limits (docs/LIMITS.md; every boot checks them: the hub, MCP, pool, x86sim test,
                        freeze a running device (no CPU, its memory kept) / let it run on where it was, with no boot
 
 Pool (devices kept booted for agents / CI; `x86sim pool help`)
-  pool up N [--model M] [--preset lean] [--no-boot]   clone and boot N devices (memory permitting)
+  pool up N [--model M] [--preset lean] [--no-boot] [--wait S]
+                       clone and boot N devices (memory permitting; --wait: at a host limit, wait for room)
   pool take [--ttl S] [--reset none|apps|restart|erase] [--pid PID|--hold-parent] [--wait S] [--booted-only]
                        a booted free device's name; the lease ends at the TTL or when the holder process exits
   pool release PHONE [--reset MODE] | renew PHONE | status | prune | down [--delete] | ksm [on|off]
@@ -317,7 +348,8 @@ Pool (devices kept booted for agents / CI; `x86sim pool help`)
 Tools
   mcp                  the MCP server for AI agents (stdio): claude mcp add x86sim -- /path/to/x86sim mcp
   aot [--jc DIR] [--device D] status|update|build|config|features|sim|check|setup ...
-                       the pre-translated (AOT) image, feature toggles, sim control
+                       the pre-translated (AOT) image, feature toggles (features set ID on|off), sim control
+                       (`x86sim aot help` for all)
   ctl TOOL [ARGS]      the device-driving tools the boot and scripts run (`x86sim ctl help`)
   version | --version  this x86Sim's version (and its Darling build)
   update [--check] [--channel stable|pre|auto] [--json]

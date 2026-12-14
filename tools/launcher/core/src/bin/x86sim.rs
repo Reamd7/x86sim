@@ -38,7 +38,7 @@ const SETTINGS: &[&str] = &["ui", "status_bar", "statusbar", "pbcopy", "pbpaste"
 // input through the SimulatorHID stand-in, in device pixels (x86sim ctl simtouch)
 const SIMTOUCH: &[&str] = &["pinch", "pan2", "home", "lock", "crown", "openurl", "app", "dismiss", "raw", "button", "shake", "rotate", "orientation", "biometric", "gamepad", "memwarn", "pointer", "gesture", "appswitcher", "standby", "trackpad"];
 // the agent commands, in points (ax)
-const AX: &[&str] = &["snapshot", "snap", "find", "long-press", "scroll", "scroll-to", "wait-for", "press", "fill", "drag", "set-value", "expect", "app-state", "ps", "type", "keyboard", "gpu", "translator", "capture", "compare", "documents", "docs", "net", "record"];
+const AX: &[&str] = &["snapshot", "snap", "find", "long-press", "scroll", "scroll-to", "wait-for", "press", "fill", "drag", "set-value", "expect", "app-state", "ps", "type", "keyboard", "gpu", "translator", "capture", "compare", "documents", "docs", "net", "record", "motion"];
 /// Whether an `AppRun` fallback leading argument opens in the hub (`x86sim open [PAGE|DEVICE]`): a hub page, or the
 /// name of a device that exists. Everything else (commands, flags, typos) goes to the `x86sim` CLI, which reports an
 /// unknown command itself, so no list of commands is kept here.
@@ -64,6 +64,9 @@ fn resolve_apprun(mut raw: Vec<std::ffi::OsString>) -> std::result::Result<Vec<s
 fn main() -> ExitCode {
     // what this starts (a phone, a pool worker, a hub) must not hold this call's AppImage mount (#296)
     x86sim_core::setup::release_appimage_fds();
+    if let Ok(e) = std::env::current_exe() {
+        aot::set_bin(e);
+    }
     let raw: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let raw = if raw.get(1).is_some_and(|a| a == "_apprun") {
         match resolve_apprun(raw) {
@@ -114,6 +117,11 @@ fn dispatch(raw: Vec<std::ffi::OsString>) -> ExitCode {
         std::env::set_var("SIMHID_SOCKET", i.dir.join("data/simhid.sock"));
         use_device(&i, false);
     }
+    let dev = devlife::configured_device();
+    if !dev.join("sim.env").is_file() && dev != aot::repo_root().join("var/device-a64") {
+        let why = instance::ambiguous_error(&dev.to_string_lossy()).unwrap_or_else(|| "no such device (x86sim device list)".into());
+        eprintln!("x86sim: X86SIM_DEVICE={}: {why}", dev.display());
+    }
     let mut a = cli.args;
     if a.is_empty() {
         print!("{HELP}");
@@ -141,6 +149,11 @@ fn dispatch(raw: Vec<std::ffi::OsString>) -> ExitCode {
 fn pick(key: &str) -> Option<instance::Instance> {
     if key == "booted" {
         return Some(instance::load(&devlife::configured_device()));
+    }
+    // a name two devices share: never one of them silently (#454)
+    if let Some(e) = instance::ambiguous_error(key) {
+        eprintln!("x86sim: {e}");
+        std::process::exit(2);
     }
     instance::pick(key)
 }
@@ -170,14 +183,40 @@ fn leading(c: &str, a: &[String]) -> bool {
         "compare" => n >= 2 && not(&[]) && !f.ends_with(".png") && !f.ends_with(".PNG"),
         "documents" | "docs" => not(&["list", "ls", "add", "remove", "rm"]),
         "net" => not(&["capture", "log", "ls", "show", "request", "clear", "mock", "mocks"]),
+        "motion" => not(&["set", "play", "stop", "status"]),
         "profile" | "debug" => n >= 2 && not(&[]),
+        "bluetooth" => not(&["add", "remove", "rm", "list", "ls", "notify", "on", "off", "log", "clear"]),
+        "audio" => not(&["record"]),
         "test" | "xctest" => n >= 2 && not(&["fetch-platform"]) && !f.ends_with(".xctestrun"),
         "start" | "stop" | "restart" | "pause" | "resume" => not(&[]),
+        "wait" => not(&["home", "app"]) && f.parse::<f64>().is_err(),
+        "screenshot" | "shot" => not(&[]) && !f.to_lowercase().ends_with(".png") && f.parse::<u32>().is_err(),
         "env" => not(&["show", "help"]),
         c if SIMCTL.contains(&c) => n >= 2 || c == "listapps",
         c if SETTINGS.contains(&c) => n >= 2 || ["erase", "keychain", "ui", "fidelity", "timezone", "locale", "pbpaste", "pbsync"].contains(&c),
         _ => false,
     }
+}
+
+/// The commands that answer --help themselves, with more than their help.txt entry
+const OWN_HELP: &[&str] = &["pool", "dev", "account", "test", "xctest", "serve", "share", "inspect", "profile", "compare", "capture", "device", "runtime", "limits", "saved", "debug", "update", "env"];
+
+/// help.txt's entries of command `c`: each one whose first word (or the first after a " | ") is `c`, with its
+/// continuation lines
+fn usage(c: &str) -> String {
+    let mut take = false;
+    let mut out = String::new();
+    for l in HELP.lines() {
+        if let Some(e) = l.strip_prefix("  ").filter(|e| !e.starts_with(' ')) {
+            take = e.split(" | ").any(|s| s.split_whitespace().next() == Some(c));
+        } else if !l.starts_with("   ") {
+            take = false;
+        }
+        if take {
+            out = out + l + "\n";
+        }
+    }
+    out
 }
 
 enum Done {
@@ -193,6 +232,11 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
     };
     let num = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-');
     let capture_options = a.iter().any(|x| x.starts_with("--marks") || x == "--target" || x == "--scale");
+    // every command answers --help / -h with its usage (exit 0), here unless it has its own (#498, #521)
+    if matches!(a.first().map(String::as_str), Some("--help" | "-h")) && !OWN_HELP.contains(&c) && !usage(c).is_empty() {
+        print!("usage: x86sim {c} ...\n{}", usage(c));
+        return Ok(Done::Code(0));
+    }
     match c {
         "help" | "-h" | "--help" => {
             print!("{HELP}");
@@ -263,6 +307,8 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
         }
         "xcresulttool" => ctl(ctl::xcrt::main, a),
         "debug" => ctl(ctl::debug::main, a),
+        "bluetooth" => ctl(ctl::bluetooth::main, a),
+        "audio" => ctl(ctl::audiorec::main, a),
         c if SIMCTL.contains(&c) => ctl(ctl::simctl::main, with(c, a)),
         "limits" => match a.first().map(String::as_str) {
             Some("set" | "device" | "check" | "gate" | "release" | "status" | "park" | "unpark" | "keep" | "front" | "cancel") => ctl(ctl::limits::main, a),
@@ -456,11 +502,17 @@ mod tests {
         let l = |c: &str, a: &[&str]| leading(c, &a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert!(l("launch", &["qa", "com.foo"]) && !l("launch", &["com.foo"]) && l("listapps", &["qa"]));
         assert!(l("gpu", &["qa"]) && !l("gpu", &["list"]) && !l("gpu", &["--json"]));
+        assert!(l("bluetooth", &["qa", "list"]) && !l("bluetooth", &["list"]) && !l("bluetooth", &["notify", "HR", "2A37", "01"]) && !l("bluetooth", &[]));
+        assert!(l("audio", &["qa", "record", "o.wav"]) && !l("audio", &["record", "o.wav"]));
         assert!(!l("compare", &["base.png", "--json"]) && l("compare", &["qa", "base.png"]));
         assert!(!l("test", &["a.xctestrun", "--json"]) && !l("test", &["--spm"]) && l("test", &["qa", "--spm"]));
         assert!(l("erase", &["qa"]) && !l("pbcopy", &["text"]) && !l("env", &["--dry-run"]) && !l("env", &["show"]));
         assert!(l("record", &["qa", "stop"]) && !l("record", &["start", "a.mp4"]));
+        assert!(l("motion", &["qa", "set", "portrait"]) && !l("motion", &["set", "portrait"]) && !l("motion", &["--loop"]));
         assert!(!l("snapshot", &["qa"]) && !l("logs", &["job"]) && l("logs", &["qa", "job"]));
+        assert!(super::usage("wait").starts_with("  wait ") && super::usage("stop").contains("start NAME") && super::usage("nope").is_empty());
+        assert!(l("wait", &["qa", "home"]) && !l("wait", &["home", "60"]) && !l("wait", &["60"]));
+        assert!(l("screenshot", &["qa", "o.png"]) && !l("screenshot", &["o.png", "2"]) && !l("shot", &["--json"]));
     }
 
     #[test]

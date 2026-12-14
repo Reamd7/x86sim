@@ -60,7 +60,7 @@ function cleanup() { for (const p of procs) try { process.kill(p.pid, "SIGTERM")
 process.on("exit", () => { cleanup(); try { rmSync(T, { recursive: true, force: true }); } catch {} });
 const deadline = setTimeout(() => { console.error("hub-web: timed out"); cleanup(); process.exit(3); }, 420000);
 
-const env = { ...process.env, XDG_RUNTIME_DIR: join(T, "rt"), XDG_CONFIG_HOME: join(T, "cfg"), XDG_STATE_HOME: join(T, "state"), X86SIM_ROOT: join(T, "root"), X86SIM_SCRATCH: join(T, "scratch"), X86SIM_NO_AUTO_AOT: "1" };
+const env = { ...process.env, XDG_RUNTIME_DIR: join(T, "rt"), XDG_CONFIG_HOME: join(T, "cfg"), XDG_STATE_HOME: join(T, "state"), X86SIM_ROOT: join(T, "root"), X86SIM_SCRATCH: join(T, "scratch"), X86SIM_NO_AUTO_AOT: "1", X86SIM_LIMITS_DIR: join(T, "limits") };
 const srv = spawn(x86sim, ["serve", "run", "--listen", `127.0.0.1:${port}`], { env, stdio: ["ignore", "pipe", "pipe"] });
 procs.push(srv);
 const base = `http://127.0.0.1:${port}`;
@@ -132,10 +132,21 @@ ok(await waitFor("document.body.innerText.includes('logtest')"), "Devices: rende
 ok(await waitFor("document.body.innerText.includes('Add device')"), "Devices: Add device for the owner");
 ok(await waitFor("!!document.querySelector('a.badge[href$=\"#/settings\"]') && /\\d( of \\d+)? running · [\\d.]+ GB free · load/.test(document.querySelector('a.badge[href=\"/#/settings\"], a.badge[href$=\"#/settings\"]').innerText)"), "Devices: the limits badge (running · free memory · load)");
 ok(!(await ev("!!document.querySelector('[data-pool-group]:not([data-pool-group=Offline]):not([data-pool-group=Standalone])')")), "Devices: no pool, no pool group");
-ok(await ev("!document.querySelector('[data-devgrid]') && !document.querySelector('[aria-label=\"View\"]') && !document.querySelector('canvas, img[src*=thumb]')"), "Devices: no cards, no grid / list toggle, no screen pictures");
+ok(await ev("!document.querySelector('[data-devgrid]') && !document.querySelector('canvas, img[src*=thumb]')"), "Devices: no cards, no screen pictures");
 ok(await ev("(() => { const g = document.querySelector('[data-pool-group=\"Offline\"]'); return !!g && !!g.querySelector('[data-device=\"device-a64-logtest\"]') && g.innerText.includes('logtest'); })()"), "Devices: a device that is off is a row of the Offline group");
 ok(await ev("[...document.querySelectorAll('[aria-label=\"Device type\"] [role=radio]')].some(b => b.querySelector('[aria-hidden]')?.textContent === '1' && b.textContent.startsWith('All'))"), "…the type tabs count it (a count beside the name)");
 ok(await ev("(() => { const f = document.querySelector('input[aria-label=\"Search devices\"]'), g = document.querySelector('[data-groups]'); return !!(f.compareDocumentPosition(g) & Node.DOCUMENT_POSITION_FOLLOWING); })()"), "…search, types and sort above the groups");
+// running-only filter: hides offline devices and shows the empty state; toggling again brings them back
+await ev("document.querySelector('[data-filter-running]').click()");
+ok(await waitFor("document.querySelector('[data-filter-running]')?.getAttribute('aria-pressed') === 'true' && !document.querySelector('[data-device=\"device-a64-logtest\"]') && !!document.querySelector('[data-empty]')"), "Devices: Running filter hides offline devices");
+await ev("document.querySelector('[data-filter-running]').click()");
+ok(await waitFor("document.querySelector('[data-filter-running]')?.getAttribute('aria-pressed') === 'false' && !!document.querySelector('[data-device=\"device-a64-logtest\"]')"), "…toggling Running off restores them");
+// list / table view toggle: compact table with semantic headers and device row
+await ev("[...document.querySelectorAll('[aria-label=\"View\"] [role=radio]')].find(b => b.textContent.trim() === 'Table').click()");
+ok(await waitFor("(() => { const t = document.querySelector('table[data-device-table]'); return !!t && t.querySelectorAll('thead th').length >= 6 && !!t.querySelector('tbody tr[data-device=\"device-a64-logtest\"]'); })()"), "Devices: Table view shows a semantic table with the device row");
+await shot("devices-table");
+await ev("[...document.querySelectorAll('[aria-label=\"View\"] [role=radio]')].find(b => b.textContent.trim() === 'List').click()");
+ok(await waitFor("!!document.querySelector('[data-pool-group=\"Offline\"] [data-device=\"device-a64-logtest\"]')"), "…switching back to List restores grouped rows");
 // the row's menu: everything the card's menu had, and erase
 await ev("document.querySelector('[data-device=\"device-a64-logtest\"] button[aria-haspopup=menu]').click()");
 ok(await waitFor("(() => { const m = [...document.querySelectorAll('.menu')].find(m => m.matches(':popover-open')); return m && ['Open', 'Open in own window', 'Rename…', 'Clone…', 'Erase…', 'Remove…'].every(t => [...m.querySelectorAll('button')].some(b => b.innerText.trim() === t)); })()"), "Offline row menu: open, own window, rename, clone, erase, remove");
@@ -190,6 +201,14 @@ await search("logt");
 ok(await waitFor("!!document.querySelector('[data-pool-group=\"Offline\"] [data-device=\"device-a64-logtest\"]') && !document.querySelector('[data-pool-group=\"testpool\"]')"), "Search: a match keeps its group; a pool with no match is hidden");
 await search("");
 ok(await waitFor("!!document.querySelector('[data-pool-group=\"testpool\"]')"), "…cleared, every group again");
+// a pool's member in the table: its pool beside its name, and only Open (its pool starts, stops and releases it, as in the list)
+writeFileSync(join(T, "root/var/pool/testpool.json"), JSON.stringify({ pool: "testpool", model: "iPhone 17 Pro", cost_mb: 2000, members: { "device-a64-logtest": { id: "device-a64-logtest", state: "free", note: "" } } }));
+ok(await waitFor("!document.querySelector('[data-pool-group=\"Offline\"] [data-device=\"device-a64-logtest\"]')", 15000), "Pools: a member leaves Offline for its pool");
+await ev("[...document.querySelectorAll('[aria-label=\"View\"] [role=radio]')].find(b => b.textContent.trim() === 'Table').click()");
+ok(await waitFor("(() => { const r = document.querySelector('table[data-device-table] tr[data-device=\"device-a64-logtest\"]'); return !!r && r.innerText.includes('testpool') && !r.querySelector('button[aria-label=\"Start logtest\"], button[aria-haspopup=menu]'); })()"), "Table: a pool's member shows its pool, with no Start and no menu of its own");
+await ev("[...document.querySelectorAll('[aria-label=\"View\"] [role=radio]')].find(b => b.textContent.trim() === 'List').click()");
+writeFileSync(join(T, "root/var/pool/testpool.json"), JSON.stringify({ pool: "testpool", model: "iPhone 17 Pro", cost_mb: 2000, members: {} }));
+ok(await waitFor("!!document.querySelector('[data-pool-group=\"Offline\"] [data-device=\"device-a64-logtest\"]')", 15000), "…out of the pool, back in Offline");
 
 // ---- tooltips: inside the window, never over a device screen, wrapping when long
 // a screen's visible box: its rectangle cut by the window and every ancestor that clips (what the eye sees)
@@ -242,6 +261,26 @@ ok(await waitFor("document.querySelectorAll('#dv-logbox .ll').length >= 33", 150
 ok(await waitFor("(window.__x86simLat?.n || 0) > 0", 5000), "Screen: an off device's leftover frame is drawn");
 ok(await waitFor("(() => { const o = document.querySelector('.screenwrap .overlay'); return !!o && !o.hidden && o.innerText.trim().startsWith('Off') && [...document.querySelectorAll('[role=status]')].some(s => s.innerText.includes('logtest screen: Off')); })()", 5000),
   "Screen: a device that is off says Off, frame ring or not");
+// a stream of the width the page asks for (the room's, down to a multiple of 16) is shown pixel for pixel: the canvas
+// is the stream's size in the display's pixels; any other stream fills the room
+ok(await ev(`(() => { const e = window.__x86simEngine, c = e.o.canvas, was = [e.fw, e.fh, e.res], d = devicePixelRatio;
+  e.res = 0;
+  const scr = ({ ...e.phoneInfo, ...e.info }).screen, room = e.roomWidth(), w = e.wantWidth(), hOf = (x) => Math.floor((scr[1] * x) / scr[0]) & ~1;
+  e.setSize(w, hOf(w)); const a = c.getBoundingClientRect();
+  e.setSize(w - 64, hOf(w - 64)); const b = c.getBoundingClientRect();
+  e.setSize(was[0], was[1]); e.res = was[2];
+  return room > 0 && w <= room && room - w < 16 && Math.abs(a.width * d - w) < 0.01 && Math.abs(a.height * d - hOf(w)) < 0.01 && b.width * d > room - 1.5; })()`),
+  "Screen: a stream of the room's width is shown pixel for pixel, another fills the room");
+// Resolution: Auto until chosen. Sharp asks for twice the room's width (the device's own where it has fewer pixels)
+// whatever Quality's cap, and a stream of twice the room's width is shown at exactly half its size
+ok(await ev(`(() => { const e = window.__x86simEngine, c = e.o.canvas, was = [e.fw, e.fh, e.res, e.quality], d = devicePixelRatio;
+  const scr = ({ ...e.phoneInfo, ...e.info }).screen, own = Math.min(...scr), room = e.roomWidth(), hOf = (x) => Math.floor((scr[1] * x) / scr[0]) & ~1;
+  e.res = 1; e.quality = 0; const w = e.wantWidth(), two = Math.floor((2 * room) / 16) * 16;
+  e.setSize(two, hOf(two)); const a = c.getBoundingClientRect();
+  e.setSize(was[0], was[1]); [e.res, e.quality] = [was[2], was[3]];
+  return was[2] === 0 && w === (two <= own ? two : Math.ceil(own / 16) * 16) && Math.abs(a.width * d - two / 2) < 0.01 && Math.abs(a.height * d - hOf(two) / 2) < 0.01; })()`),
+  "Stream: Sharp is twice the room's width, shown at exactly half its size");
+ok(await ev("(() => { const e = window.__x86simEngine; e.setRes(0); const kept = JSON.parse(localStorage.getItem('x86sim_prefs')).res === 0; e.setRes(1); const one = JSON.parse(localStorage.getItem('x86sim_prefs')).res === 1; e.setRes(0); return kept && one; })()"), "…a chosen Resolution is kept");
 ok(await ev("(() => { const ls = [...document.querySelectorAll('#dv-logbox .ll')]; return ls.every(l => l.getBoundingClientRect().height <= 19); })()"), "…one line per entry");
 ok(await ev("(() => { const l = [...document.querySelectorAll('#dv-logbox .ll')].find(l => l.innerText.includes('END')); const m = l.querySelector('.lm'); return m.scrollWidth > m.clientWidth + 5; })()"), "…a long entry cut short");
 ok(await ev("[...document.querySelectorAll('#dv-logbox .ll')].every(l => !l.hasAttribute('title') && !l.hasAttribute('data-tip'))"), "…no tooltip over the lines");

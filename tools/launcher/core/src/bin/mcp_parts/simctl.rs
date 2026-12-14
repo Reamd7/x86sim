@@ -1,9 +1,9 @@
 //! x86sim mcp: simctl-parity tools (deleting an OS version, ui / status bar / pasteboard / keychain / language / time
-//! zone / fidelity, erase / clone, app logs, video recording). Kept apart from mcp.rs's own tools so the two merge
-//! easily; mcp.rs adds `tools()` to its list and asks `call()` first.
+//! zone / fidelity, erase / clone, app logs, video and audio recording). Kept apart from mcp.rs's own tools so the two
+//! merge easily; mcp.rs adds `tools()` to its list and asks `call()` first.
 //! The device settings, erase / clone and app logs are core devctl.rs; simctl's commands (screenshot, recordVideo,
-//! appinfo, install_app_data) core simctl.rs, getenv / logverbose / upgrade / diagnose core simdevice.rs and diagnose.rs:
-//! all called here directly.
+//! appinfo, install_app_data) core simctl.rs, getenv / logverbose / upgrade / diagnose core simdevice.rs and diagnose.rs,
+//! the audio recording core share/audio.rs (`x86sim audio record`): all called here directly.
 use serde_json::{json, Value};
 use x86sim_core::{instance, pairs, rtdelete};
 
@@ -25,7 +25,7 @@ pub fn tools(phone: &Value) -> Vec<Value> {
                "inputSchema": {"type": "object", "properties": {"phone": phone}, "required": ["phone"]}}),
         json!({"name": "sim_clone", "description": "Copy a device that is off as a new device with the given name (simctl clone): same model, version, apps and data (reflinked: no space until it changes).",
                "inputSchema": {"type": "object", "properties": {"phone": phone, "name": {"type": "string"}}, "required": ["phone", "name"]}}),
-        json!({"name": "app_logs", "description": "An app's logs in one answer: the crash report of its last run that crashed (the translator's guest backtrace, symbolicated against the dyld cache and the app; a guest signal or fault no handler took, a fatal native fault: the translator log's lines from there), why its last run aborted, the last `translator` lines (default 20; 0: none) of the translator's log of its newest run, the running one while it runs (guest signals, faults, GC suspend lines; filter: only lines containing that text), and the tail of its os_log file (recorded when it was launched with os_log on: relaunch=true restarts it that way and returns what it logs in the next `secs` seconds, its last `lines`).",
+        json!({"name": "app_logs", "description": "An app's logs in one answer: the crash report of its last run that crashed (the translator's guest backtrace, symbolicated against the dyld cache and the app; a guest signal or fault no handler took, a fatal native fault: the translator log's lines from there), why its last run aborted, the last `translator` lines (default 20; 0: none) of the translator's log of its newest run, the running one while it runs (guest signals, faults, GC suspend lines; filter: only lines containing that text), and the tail of its os_log: its file when it was launched with os_log on (relaunch=true restarts it that way and returns what it logs in the next `secs` seconds, its last `lines`), else what logd stored of it in the last hour (the phone's own `log show`).",
                "inputSchema": {"type": "object", "properties": {"phone": phone, "bundle_id": {"type": "string"}, "lines": {"type": "integer", "description": "os_log lines (the last; default 60): of the file, or of what a relaunch logged"}, "relaunch": {"type": "boolean"}, "secs": {"type": "number"},
                    "translator": {"type": "integer", "minimum": 0, "description": "lines of the translator log's tail (default 20, 0: none)"}, "filter": {"type": "string", "description": "only the translator log's lines that contain this text (e.g. \"suspend:\", \"signal\")"}}, "required": ["bundle_id"]}}),
         json!({"name": "sim_keychain_reset", "description": "Delete every keychain item (simctl keychain reset).", "inputSchema": {"type": "object", "properties": {"phone": phone}}}),
@@ -37,6 +37,8 @@ pub fn tools(phone: &Value) -> Vec<Value> {
                "inputSchema": {"type": "object", "properties": {"phone": phone, "preset": {"type": "string", "enum": ["fast", "high"]}}}}),
         json!({"name": "sim_record_video", "description": "Record the running device's screen to an MP4 (simctl io recordVideo). action=start begins recording into path and returns at once (it ends by itself after max_secs, default 300); action=stop finishes the file and answers its path, length (duration_ms) and size; action=status says whether it is recording and for how long. Without action: records for secs seconds (default 5, max 300) and answers when done.",
                "inputSchema": {"type": "object", "properties": {"phone": phone, "action": {"type": "string", "enum": ["start", "stop", "status"]}, "path": {"type": "string"}, "secs": {"type": "number"}, "max_secs": {"type": "number"}, "codec": {"type": "string", "enum": ["h264", "hevc"]}}}}),
+        json!({"name": "sim_record_audio", "description": "Record what the running device plays (every output stream of its apps and the system, mixed) into a 16-bit 48 kHz stereo WAV (x86sim audio record; Apple's simulator has no audio recording). action=start begins recording into path and returns at once (it ends by itself after max_secs, default 300, at most 3600): make the sound (tap, app_launch, ...), then action=stop ends it and answers the file; action=status says whether it is recording and for how long. Without action: records for secs seconds (default 10, at most 3600) and answers when done. The file's answer: path and size, duration_ms, streams (the output streams open while it recorded; 0: nothing played), peak_dbfs and rms_dbfs (-120: silence) and sound, the stretches with sound ({start, end} in seconds; empty: silent).",
+               "inputSchema": {"type": "object", "properties": {"phone": phone, "action": {"type": "string", "enum": ["start", "stop", "status"]}, "path": {"type": "string", "description": "the .wav to write (start, or without action)"}, "secs": {"type": "number", "exclusiveMinimum": 0, "maximum": 3600, "description": "without action: how long (default 10)"}, "max_secs": {"type": "number", "exclusiveMinimum": 0, "maximum": 3600, "description": "start: when it stops by itself (default 300)"}}}}),
         json!({"name": "sim_pair", "description": "Pair an Apple Watch device with an iPhone device (simctl pair): answers the pair's UUID; it becomes the iPhone's active pair. Without watch: a new watch is made for the iPhone (its iOS version's watchOS, the newest model) and paired. Booted devices restart to pair (apply=false: they pair at their next boot). With both booted, WatchConnectivity / IDS work between them (WCSession paired, the watch app installed). A watch is in one pair at most. together (default true): starting or stopping either device of the phone's active pair starts / stops the other.",
                "inputSchema": {"type": "object", "properties": {"watch": {"type": "string"}, "phone": {"type": "string"}, "together": {"type": "boolean"}, "apply": {"type": "boolean"}}, "required": ["phone"]}}),
         json!({"name": "sim_unpair", "description": "Remove a pair (simctl unpair): pair = its UUID, or a device of it. Its booted devices restart to drop the pairing (apply=false: at their next boot).",
@@ -168,6 +170,11 @@ pub fn call(name: &str, a: &Value, phone: &dyn Fn() -> anyhow::Result<instance::
             };
             let d = inst.dir.clone();
             let opt = |k: &str| s(a, k);
+            // a number argument, `default` when it is left out; anything else is an error, not the default
+            let num = |k: &str, default: f64| match &a[k] {
+                Value::Null => Ok(default),
+                v => v.as_f64().ok_or_else(|| anyhow::anyhow!("{k} {v}: a number of seconds")),
+            };
             let seq0 = x86sim_core::ax::frame_seq(&inst);
             let res = match name {
                 "sim_ui" => {
@@ -240,7 +247,7 @@ pub fn call(name: &str, a: &Value, phone: &dyn Fn() -> anyhow::Result<instance::
                 "sim_record_video" if a["action"].is_string() => match a["action"].as_str().unwrap_or("") {
                     "start" => x86sim_core::record::start(&inst, std::path::Path::new(&opt("path").unwrap_or_default()), a["max_secs"].as_f64().unwrap_or(300.0), &opt("codec").unwrap_or_else(|| "h264".into())).and_then(|r| x86sim_core::json::value(&r)),
                     "stop" => x86sim_core::record::stop(&inst).and_then(|r| x86sim_core::json::value(&r)),
-                    "status" => x86sim_core::record::status(&inst).and_then(|r| x86sim_core::json::value(&r)),
+                    "status" => x86sim_core::record::status(&inst, x86sim_core::record::Kind::Video).and_then(|r| x86sim_core::json::value(&r)),
                     o => Err(anyhow::anyhow!("action {o:?}: start, stop or status")),
                 },
                 "sim_record_video" => {
@@ -260,6 +267,20 @@ pub fn call(name: &str, a: &Value, phone: &dyn Fn() -> anyhow::Result<instance::
                             ..Default::default()
                         })
                     })
+                }
+                // start / stop / status: a recording in the background (x86sim_core::record, as the video's)
+                "sim_record_audio" if a["action"].is_string() => match a["action"].as_str().unwrap_or("") {
+                    "start" => num("max_secs", 300.0).and_then(|m| x86sim_core::record::start_audio(&inst, std::path::Path::new(&opt("path").unwrap_or_default()), m)).and_then(|r| x86sim_core::json::value(&r)),
+                    "stop" => x86sim_core::record::stop_audio(&inst).and_then(|r| x86sim_core::json::value(&r)),
+                    "status" => x86sim_core::record::status(&inst, x86sim_core::record::Kind::Audio).and_then(|r| x86sim_core::json::value(&r)),
+                    o => Err(anyhow::anyhow!("action {o:?}: start, stop or status")),
+                },
+                "sim_record_audio" => {
+                    let path = opt("path").unwrap_or_default();
+                    if path.is_empty() {
+                        return Some(Err(anyhow::anyhow!("path: the .wav to write")));
+                    }
+                    num("secs", 10.0).and_then(|secs| x86sim_core::share::audio::record_wav(&inst, secs, std::path::Path::new(&path), &|| false)).and_then(|r| x86sim_core::json::value(&r))
                 }
                 "sim_appinfo" => {
                     let bid = opt("bundle_id").unwrap_or_default();
@@ -309,7 +330,7 @@ pub fn call(name: &str, a: &Value, phone: &dyn Fn() -> anyhow::Result<instance::
 fn is_ours(name: &str) -> bool {
     matches!(
         name,
-        "sim_ui" | "sim_status_bar" | "sim_pasteboard" | "sim_erase" | "sim_clone" | "app_logs" | "sim_keychain_reset" | "sim_locale" | "sim_timezone" | "sim_fidelity" | "sim_record_video" | "sim_screenshot" | "sim_appinfo" | "sim_getenv" | "sim_install_app_data" | "sim_logverbose" | "sim_upgrade"
+        "sim_ui" | "sim_status_bar" | "sim_pasteboard" | "sim_erase" | "sim_clone" | "app_logs" | "sim_keychain_reset" | "sim_locale" | "sim_timezone" | "sim_fidelity" | "sim_record_video" | "sim_record_audio" | "sim_screenshot" | "sim_appinfo" | "sim_getenv" | "sim_install_app_data" | "sim_logverbose" | "sim_upgrade"
     )
 }
 

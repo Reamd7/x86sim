@@ -119,10 +119,6 @@ fn lib() -> PathBuf {
     crate::aot::repo_root().join("cli/lib")
 }
 
-fn plist_of(p: &Path) -> Option<plist::Dictionary> {
-    plist::Value::from_file(p).ok()?.into_dictionary()
-}
-
 /// The project's directory for an .xctestrun: Swift Build's metadata, else the derived data's info.plist
 /// (WorkspacePath), else the common directory of its coverage infos' sources
 pub fn xctestrun_source_root(path: &Path, d: &plist::Dictionary) -> Option<String> {
@@ -131,7 +127,7 @@ pub fn xctestrun_source_root(path: &Path, d: &plist::Dictionary) -> Option<Strin
         return Some(r.into());
     }
     let dd = std::path::absolute(path).ok()?.ancestors().nth(3)?.to_path_buf();
-    if let Some(ws) = plist_of(&dd.join("info.plist")).and_then(|i| i.get("WorkspacePath")?.as_string().map(String::from)).filter(|s| !s.is_empty()) {
+    if let Some(ws) = crate::mksimdevice::read_dict(&dd.join("info.plist")).and_then(|i| i.get("WorkspacePath")?.as_string().map(String::from)).filter(|s| !s.is_empty()) {
         return Path::new(&ws).parent().map(|p| p.display().to_string());
     }
     let infos = d.get("CodeCoverageBuildableInfos").or_else(|| md?.get("CodeCoverageBuildableInfos")).and_then(|v| v.as_array())?;
@@ -162,7 +158,7 @@ pub fn xctestrun_info(xctestrun: Option<&str>, products: Option<&Path>) -> Xctes
         cands.extend(v);
     }
     for p in cands {
-        let Some(d) = plist_of(&p) else { continue };
+        let Some(d) = crate::mksimdevice::read_dict(&p) else { continue };
         let md = d.get("__xctestrun_metadata__").and_then(|v| v.as_dictionary());
         let ci = d.get("ContainerInfo").and_then(|v| v.as_dictionary()).filter(|c| !c.is_empty()).or_else(|| md?.get("ContainerInfo")?.as_dictionary());
         let get = |k: &str| ci.and_then(|c| c.get(k)?.as_string().map(String::from));
@@ -444,7 +440,7 @@ pub fn testing_cancelled(s: &Summary) -> bool {
 
 /// The first test target's bundle name of an .xctestrun ("XCTestDemoTests.xctest")
 fn first_test_bundle(xctestrun: Option<&str>) -> Option<String> {
-    let d = plist_of(Path::new(xctestrun?))?;
+    let d = crate::mksimdevice::read_dict(Path::new(xctestrun?))?;
     let mut tts: Vec<&plist::Dictionary> = d
         .get("TestConfigurations")
         .and_then(|v| v.as_array())
