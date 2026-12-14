@@ -196,15 +196,20 @@ pub fn own_prefix(id: &str) -> PathBuf {
 pub(crate) fn remove_own_tree(p: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     fn open_up(p: &Path, uid: u32) -> std::io::Result<()> {
-        let m = p.symlink_metadata()?;
-        if !m.is_dir() {
+        use std::os::unix::fs::OpenOptionsExt;
+        if !p.symlink_metadata()?.is_dir() {
             return Ok(());
         }
+        // Pinned (O_PATH, not through a link) before the check: a folder swapped for a link meanwhile never has the
+        // link's target opened up. The mode is changed through the pinned descriptor's /proc link.
+        let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_DIRECTORY).open(p)?;
+        let m = f.metadata()?;
         if m.uid() != uid {
             return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
         }
         if m.mode() & 0o700 != 0o700 {
-            std::fs::set_permissions(p, std::fs::Permissions::from_mode((m.mode() | 0o700) & 0o7777))?;
+            use std::os::fd::AsRawFd;
+            std::fs::set_permissions(format!("/proc/self/fd/{}", f.as_raw_fd()), std::fs::Permissions::from_mode((m.mode() | 0o700) & 0o7777))?;
         }
         for e in std::fs::read_dir(p)? {
             open_up(&e?.path(), uid)?;
