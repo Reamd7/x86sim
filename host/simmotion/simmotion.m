@@ -516,10 +516,28 @@ static CMAttitudeReferenceFrame frames(id self, SEL _cmd)
 		CMAttitudeReferenceFrameXMagneticNorthZVertical | CMAttitudeReferenceFrameXTrueNorthZVertical;
 }
 
+// objc_getClass without ARC: a Class ARC holds is retained, and retaining a class that has not run its +initialize
+// sends it a message, which runs it (see own_method)
+extern void* raw_class(const char* name) __asm__("_objc_getClass");
+
+// A class's own method, found without running its +initialize (class_getInstanceMethod would): this runs inside dyld's
+// initializers with its loader lock held, and a +initialize that waits for another thread which needs that lock (the
+// BackgroundTasks one asks RunningBoard's queue, which logs and so looks an image up) hangs the app before its first frame
+static Method own_method(void* c, SEL sel)
+{
+	unsigned n = 0;
+	Method* ms = c ? class_copyMethodList((__bridge Class) c, &n) : NULL, found = NULL;
+	for (unsigned i = 0; i < n && !found; i++)
+		if (method_getName(ms[i]) == sel)
+			found = ms[i];
+	free(ms);
+	return found;
+}
+
 // a method's type encoding without its offsets, as this file declares it
 static bool layout_ok(const char* cls, const char* sel, const char* want)
 {
-	Method m = class_getInstanceMethod(objc_getClass(cls), sel_registerName(sel));
+	Method m = own_method(raw_class(cls), sel_registerName(sel));
 	const char* e = m ? method_getTypeEncoding(m) : NULL;
 	char b[256];
 	size_t n = 0;
@@ -537,7 +555,7 @@ static bool layout_ok(const char* cls, const char* sel, const char* want)
 __attribute__((constructor)) static void simmotion_init(void)
 {
 	const char* dir = getenv("X86SIM_MOTION_DIR");
-	Class mm = objc_getClass("CMMotionManager");
+	void* mm = raw_class("CMMotionManager");
 	if (!dir || !*dir || !mm || strlen(dir) >= sizeof g_dir)
 		return;
 	if (!layout_ok("CMAccelerometerData", "initWithAcceleration:andTimestamp:", "@@:{?=fff}d") ||
@@ -587,7 +605,7 @@ __attribute__((constructor)) static void simmotion_init(void)
 	};
 	int n = 0;
 	for (size_t i = 0; i < sizeof hooks / sizeof *hooks; i++) {
-		Method m = class_getInstanceMethod(mm, sel_registerName(hooks[i].sel));
+		Method m = own_method(mm, sel_registerName(hooks[i].sel));
 		if (!m) {
 			fprintf(stderr, "simmotion: CMMotionManager has no %s\n", hooks[i].sel);
 			continue;
@@ -595,7 +613,7 @@ __attribute__((constructor)) static void simmotion_init(void)
 		method_setImplementation(m, hooks[i].imp);
 		n++;
 	}
-	Method fm = class_getClassMethod(mm, @selector(availableAttitudeReferenceFrames));
+	Method fm = own_method((__bridge void*) object_getClass((__bridge id) mm), @selector(availableAttitudeReferenceFrames));
 	if (fm)
 		method_setImplementation(fm, (IMP) frames);
 	fprintf(stderr, "simmotion: CMMotionManager's sensors come from x86Sim (%d methods; x86sim motion)\n", n);
