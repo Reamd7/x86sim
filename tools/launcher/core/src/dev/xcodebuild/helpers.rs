@@ -338,7 +338,7 @@ fn version(v: &str) -> Vec<u64> {
 /// IOS on another platform by the SDK's version map (its greatest iOS version up to IOS), as Xcode aligns versions
 /// (iOS 17.6: tvOS 17.6, watchOS 10.6, visionOS 1.2)
 fn aligned(sdk: &str, map: &str, ios: &str) -> Option<String> {
-    let path = super::sweetpad::sdk_bundle().ok()?.join(format!("Developer/Platforms/{sdk}.platform/Developer/SDKs/{sdk}.sdk/SDKSettings.json"));
+    let path = crate::dev::sdk_path(&super::sweetpad::sdk_bundle().ok()?, sdk).join("SDKSettings.json");
     let settings: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
     let map = settings["VersionMap"][map].as_object()?;
     map.iter().filter(|(k, _)| version(k) <= version(ios)).max_by_key(|(k, _)| version(k)).and_then(|(_, v)| v.as_str()).map(String::from)

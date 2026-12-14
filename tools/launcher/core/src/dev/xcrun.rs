@@ -12,7 +12,7 @@
 //! - `xcrun@dotnet`: the .NET iOS SDK's MSBuild tasks. actool / ibtool (xml1 answers made from their text), clang with
 //!   a -target from -arch and -m<os>-version-min and the SDK's ld64.lld, LLVM's binutils, codesign and derq (core
 //!   dev::build::dotnet), `simctl list runtimes`; anything else is refused (exit 72).
-use super::tools;
+use super::{platform_dir, sdk_path, tools};
 use anyhow::{Context, Result};
 use indexmap::IndexMap;
 use serde::Serialize;
@@ -159,10 +159,6 @@ pub(crate) fn sysroot_target(args: &[String]) -> Option<[String; 2]> {
 /// SDK name (or a name it starts with: iphonesimulator27.2) -> (platform dir, clang's OS)
 fn platform_of(sdk: &str) -> Option<(&'static str, &'static str)> {
     PLATFORMS.iter().find(|p| sdk.starts_with(p.0)).map(|p| (p.1, p.2))
-}
-
-fn sdk_path(bundle: &Path, plat: &str) -> PathBuf {
-    bundle.join(format!("Developer/Platforms/{plat}.platform/Developer/SDKs/{plat}.sdk"))
 }
 
 fn exec_do(d: Do) -> Result<i32> {
@@ -400,13 +396,13 @@ fn dotnet(args: &[String], l: &dyn Look) -> Do {
                 }
             }
             "--show-sdk-path" => return Do::Out(sdk_path(&b, plat(&sdk)).display().to_string(), 0),
-            "--show-sdk-platform-path" => return Do::Out(b.join(format!("Developer/Platforms/{}.platform", plat(&sdk))).display().to_string(), 0),
+            "--show-sdk-platform-path" => return Do::Out(platform_dir(&b, plat(&sdk)).display().to_string(), 0),
             "--show-sdk-version" => return version(plat(&sdk)),
             _ => break,
         }
     }
     let Some((tool, rest)) = args.get(i..).unwrap_or_default().split_first() else { return Do::Err("usage: xcrun [-sdk SDK] tool [args]".into(), 64) };
-    let dev = b.join("Developer/Platforms/iPhoneOS.platform/Developer/usr/bin");
+    let dev = platform_dir(&b, "iPhoneOS").join("Developer/usr/bin");
     let toolset = b.join("toolset/bin");
     match tool.as_str() {
         "actool" | "ibtool" => {
