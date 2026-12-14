@@ -3,6 +3,7 @@
 //! Requests go to host/openurl in the device (crate::openurl), which does what CoreSimulatorBridge does on a Mac.
 //! The commands that answer as Apple's simctl does fail as it does: its message and exit status ([`sim_error`]).
 use crate::appstate::linux_path;
+use crate::boot::proc::ProcId;
 use crate::exit::fail;
 use crate::instance::Instance;
 use anyhow::{Context, Result};
@@ -197,18 +198,17 @@ impl Guest {
 /// alive. The next lookup discovers a relaunched app as before.
 #[derive(Clone, Copy)]
 struct AppProcess {
-    host: u32,
-    start: u64,
+    host: ProcId,
     guest: u32,
 }
 
 impl AppProcess {
     fn new(host: u32) -> Option<Self> {
-        Some(Self { host, start: crate::pool::proc_start(host)?, guest: nspid(host)? })
+        Some(Self { host: ProcId::of(host)?, guest: nspid(host)? })
     }
 
     fn alive(self) -> bool {
-        crate::pool::proc_start(self.host) == Some(self.start)
+        self.host.alive()
     }
 }
 
@@ -1030,7 +1030,7 @@ mod tests {
         let pid = std::process::id();
         let p = AppProcess::new(pid).unwrap();
         assert!(p.alive());
-        assert!(!AppProcess { start: p.start + 1, ..p }.alive());
+        assert!(!AppProcess { host: ProcId { start: p.host.start + 1, ..p.host }, ..p }.alive());
         let ns = std::fs::read_link("/proc/self/ns/pid").unwrap();
         let guest = Guest { ns, scope: Some("/dev/null".into()) };
         assert_eq!(guest.find(|d| (d == pid).then_some(d)), Some(pid));

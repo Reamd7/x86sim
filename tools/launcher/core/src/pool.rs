@@ -36,6 +36,7 @@
 //!   watch is made and booted). A reset acts on both: apps uninstalls those installed on either during the lease,
 //!   restart boots both again, erase re-clones both (same folders, same UDIDs: the pair stays).
 use crate::aot::repo_root;
+use crate::boot::proc::ProcId;
 use crate::instance::{self, Instance};
 use crate::queue::{self, Hold, Who};
 use anyhow::{bail, Context, Result};
@@ -90,7 +91,7 @@ pub struct Member {
     pub lease: Option<Lease>,
     /// the reset worker's pid while resetting
     pub worker: Option<u32>,
-    /// its start time (proc_start): a pid reused by another process (another pool worker even) is not our worker
+    /// its start time (ProcId): a pid reused by another process (another pool worker even) is not our worker
     #[serde(default)]
     pub worker_start: Option<u64>,
     /// last event (reaped: holder gone, reset failed: ...)
@@ -139,7 +140,7 @@ fn check_name(pool: &str) -> Result<()> {
 
 /// How many pool devices the process `pid` holds now (every pool; an MCP session's process: share/mcphttp)
 pub fn leases_held_by(pid: u32) -> usize {
-    let start = proc_start(pid);
+    let start = ProcId::of(pid).map(|p| p.start);
     std::fs::read_dir(dir())
         .into_iter()
         .flatten()
@@ -150,26 +151,20 @@ pub fn leases_held_by(pid: u32) -> usize {
         .sum()
 }
 
-/// Start time of a process (clock ticks since boot), None if it is gone
-pub fn proc_start(pid: u32) -> Option<u64> {
-    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let f: Vec<&str> = s.rsplit(')').next()?.split_whitespace().collect();
-    // a zombie (exited, not yet waited for) is gone
-    if f.first() == Some(&"Z") || f.first() == Some(&"X") {
-        return None;
-    }
-    f.get(19)?.parse().ok()
+/// The member's reset worker (its pid, with the start time recorded)
+fn worker_proc(m: &Member) -> Option<ProcId> {
+    m.worker.zip(m.worker_start).map(|(pid, start)| ProcId { pid, start })
 }
 
-/// The member's reset worker still runs (its pid, with the start time recorded)
+/// The member's reset worker still runs
 fn worker_running(m: &Member) -> bool {
-    m.worker.and_then(proc_start).is_some_and(|s| m.worker_start == Some(s))
+    worker_proc(m).is_some_and(ProcId::alive)
 }
 
 fn holder_alive(l: &Lease) -> bool {
     match l.holder_pid {
         None => true,
-        Some(p) => proc_start(p).is_some_and(|s| l.holder_start.is_none_or(|h| h == s)),
+        Some(p) => ProcId::of(p).is_some_and(|id| l.holder_start.is_none_or(|h| h == id.start)),
     }
 }
 
@@ -405,7 +400,7 @@ fn spawn_reset(st: &mut State, id: &str, mode: &str, why: &str) -> Result<()> {
     let mut child = cmd.spawn().context("starting the reset worker")?;
     m.state = "resetting".into();
     m.worker = Some(child.id());
-    m.worker_start = proc_start(child.id());
+    m.worker_start = ProcId::of(child.id()).map(|p| p.start);
     // a long-lived caller (the MCP server, the hub) waits for it, so it leaves no zombie
     std::thread::spawn(move || {
         let _ = child.wait();
@@ -609,7 +604,7 @@ fn side_pid(file: &str, name: &str) -> Option<u32> {
 fn sweep_side(name: &str) {
     for e in std::fs::read_dir(repo_root().join("var")).into_iter().flatten().flatten() {
         let f = e.file_name().to_string_lossy().into_owned();
-        if side_pid(&f, name).is_some_and(|p| proc_start(p).is_none()) {
+        if side_pid(&f, name).is_some_and(|p| ProcId::of(p).is_none()) {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
@@ -1172,7 +1167,7 @@ pub fn take(pool: &str, o: &TakeOpts) -> Result<Taken> {
                 cancelled = true;
                 return Ok(None);
             };
-            resetting.extend(st.members.values().filter(|m| m.state == "resetting").filter_map(|m| m.worker.zip(m.worker_start)));
+            resetting.extend(st.members.values().filter(|m| m.state == "resetting").filter_map(worker_proc));
             let free = |m: &&Member| m.state == "free" && ready(lv.get(&m.id));
             let watch_ready = |m: &Member| m.watch.as_ref().is_some_and(|w| ready(lv.get(w)));
             let nfree = st.members.values().filter(free).count();
@@ -1205,7 +1200,7 @@ pub fn take(pool: &str, o: &TakeOpts) -> Result<Taken> {
                         let by = st.members[&id].lease.as_ref().map(|l| l.holder.clone()).unwrap_or_default();
                         end_lease(st, &id, &format!("parked by {by}: given to {}", who.holder), None);
                         // its reset is this taker's to wait for
-                        resetting.extend(st.members[&id].worker.zip(st.members[&id].worker_start));
+                        resetting.extend(worker_proc(&st.members[&id]));
                         handed = true;
                         return Ok(None);
                     }
@@ -1224,7 +1219,7 @@ pub fn take(pool: &str, o: &TakeOpts) -> Result<Taken> {
             let l = Lease {
                 holder: who.holder.clone(),
                 holder_pid: o.holder_pid,
-                holder_start: o.holder_pid.and_then(proc_start),
+                holder_start: o.holder_pid.and_then(ProcId::of).map(|p| p.start),
                 taken: now(),
                 expires: now() + ttl,
                 reset: reset.clone(),
@@ -1324,17 +1319,17 @@ pub fn take(pool: &str, o: &TakeOpts) -> Result<Taken> {
 /// A reset often finishes just after a take checks. Wait on the actual
 /// workers (never while holding a pool or queue lock), up to the next queue
 /// heartbeat. An older kernel without pidfds keeps the timed retry.
-fn wait_for_reset(workers: &[(u32, u64)], timeout: Duration) {
+fn wait_for_reset(workers: &[ProcId], timeout: Duration) {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     let mut fds = vec![];
-    for &(pid, start) in workers {
+    for &w in workers {
         // SAFETY: pidfd_open takes a pid and flags. On success it returns a
         // fresh descriptor, owned here until poll has returned.
-        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, w.pid, 0) } as i32;
         if fd >= 0 {
             fds.push(unsafe { OwnedFd::from_raw_fd(fd) });
         }
-        if proc_start(pid) != Some(start) {
+        if !w.alive() {
             return;
         }
     }
@@ -2026,9 +2021,9 @@ mod tests {
     #[test]
     fn dead_and_reused_holders() {
         let me = std::process::id();
-        let l = Lease { holder_pid: Some(me), holder_start: proc_start(me), ..Default::default() };
+        let l = Lease { holder_pid: Some(me), holder_start: ProcId::of(me).map(|p| p.start), ..Default::default() };
         assert!(holder_alive(&l));
-        let reused = Lease { holder_pid: Some(me), holder_start: proc_start(me).map(|s| s + 1), ..Default::default() };
+        let reused = Lease { holder_pid: Some(me), holder_start: ProcId::of(me).map(|p| p.start + 1), ..Default::default() };
         assert!(!holder_alive(&reused));
         let gone = Lease { holder_pid: Some(0x3fff_fff0), holder_start: Some(1), ..Default::default() };
         assert!(!holder_alive(&gone));
@@ -2039,9 +2034,9 @@ mod tests {
     fn workers_by_pid_and_start_time() {
         let me = std::process::id();
         let m = |pid: Option<u32>, start: Option<u64>| Member { worker: pid, worker_start: start, ..Default::default() };
-        assert!(worker_running(&m(Some(me), proc_start(me))));
+        assert!(worker_running(&m(Some(me), ProcId::of(me).map(|p| p.start))));
         // the pid reused by another process (here: this test, under another start time) is not our worker
-        assert!(!worker_running(&m(Some(me), proc_start(me).map(|s| s + 1))));
+        assert!(!worker_running(&m(Some(me), ProcId::of(me).map(|p| p.start + 1))));
         assert!(!worker_running(&m(Some(0x3fff_fff0), Some(1))));
         assert!(!worker_running(&m(None, None)));
     }

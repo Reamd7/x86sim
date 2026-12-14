@@ -5,6 +5,51 @@ use std::process::Command;
 
 pub struct Proc(pub u32);
 
+/// A process by pid and start time (/proc/<pid>/stat field 22, clock ticks since boot): a reused pid is another
+/// process. Its text form is `pid:start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ProcId {
+    pub pid: u32,
+    pub start: u64,
+}
+
+impl ProcId {
+    /// The process running as `pid` now, None if it is gone (a zombie, exited and not yet waited for, is gone)
+    pub fn of(pid: u32) -> Option<ProcId> {
+        let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let mut rest = s.rsplit_once(')')?.1.split_whitespace();
+        if matches!(rest.next()?, "Z" | "X") {
+            return None;
+        }
+        Some(ProcId { pid, start: rest.nth(18)?.parse().ok()? })
+    }
+
+    /// From the i64 pair the limits' files keep; None when either cannot be a process's
+    pub fn from_i64(pid: i64, start: i64) -> Option<ProcId> {
+        Some(ProcId { pid: pid.try_into().ok()?, start: start.try_into().ok()? })
+    }
+
+    /// The same process still runs
+    pub fn alive(self) -> bool {
+        ProcId::of(self.pid) == Some(self)
+    }
+}
+
+impl std::fmt::Display for ProcId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}", self.pid, self.start)
+    }
+}
+
+impl std::str::FromStr for ProcId {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> anyhow::Result<ProcId> {
+        let (pid, start) = s.split_once(':').ok_or_else(|| anyhow::anyhow!("{s:?}: not pid:start"))?;
+        Ok(ProcId { pid: pid.parse()?, start: start.parse()? })
+    }
+}
+
 impl Proc {
     pub fn all() -> impl Iterator<Item = Proc> {
         std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok().map(Proc))
@@ -122,8 +167,8 @@ pub(super) fn end_if(p: &Proc, matches: impl FnOnce(&Proc) -> bool) {
             unsafe { libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), libc::SIGTERM, std::ptr::null::<libc::siginfo_t>(), 0) };
         }
     } else if std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOSYS) {
-        let Some(start) = crate::pool::proc_start(p.0) else { return };
-        if matches(p) && crate::pool::proc_start(p.0) == Some(start) {
+        let Some(id) = ProcId::of(p.0) else { return };
+        if matches(p) && id.alive() {
             kill(p.0, libc::SIGTERM);
         }
     }
@@ -220,6 +265,30 @@ pub fn spawn_detached(cmd: &mut Command, setsid: bool, oom: bool) -> std::io::Re
 mod tests {
     use super::*;
     use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn proc_ids_tell_a_reused_pid_and_read_back_their_text() {
+        let me = ProcId::of(std::process::id()).unwrap();
+        assert!(me.alive());
+        assert!(!ProcId { start: me.start + 1, ..me }.alive());
+        assert_eq!(me.to_string().parse::<ProcId>().unwrap(), me);
+        assert_eq!("12:345".parse::<ProcId>().unwrap(), ProcId { pid: 12, start: 345 });
+        for bad in ["bad", "12", "12:", ":3", "-1:3", "1:2:3"] {
+            assert!(bad.parse::<ProcId>().is_err(), "{bad}");
+        }
+        assert_eq!(ProcId::from_i64(12, 345), Some(ProcId { pid: 12, start: 345 }));
+        assert_eq!(ProcId::from_i64(-1, 345), None);
+        assert_eq!(ProcId::from_i64(1 << 40, 345), None);
+        assert_eq!(ProcId::from_i64(12, -1), None);
+        let mut child = Command::new("cat").stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let id = ProcId::of(child.id()).unwrap();
+        drop(child.stdin.take());
+        while ProcId::of(child.id()).is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!id.alive(), "a zombie is gone");
+        child.wait().unwrap();
+    }
 
     #[test]
     fn boot_services_can_be_stopped_even_in_a_cleanup_trap() {
