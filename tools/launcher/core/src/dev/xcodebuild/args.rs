@@ -350,10 +350,9 @@ impl Args {
     pub fn plan_path(&self) -> Option<PathBuf> {
         let name = match self.opt("-testPlan") {
             Some(n) => n.to_string(),
-            None => {
-                static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<TestPlanReference\s+reference\s*=\s*"container:([^"]+?)\.xctestplan"\s+default\s*=\s*"YES""#).unwrap());
-                base_name(&RE.captures(&self.scheme_text()?)?[1])
-            }
+            // (whatever the order of the reference's attributes: Xcode writes reference = before default =, XcodeGen
+            // 2.49 default = first)
+            None => self.default_plan()?,
         };
         self.find_plan(&name)
     }
@@ -501,6 +500,34 @@ mod tests {
         assert_eq!(crate::exit::code(&parse(&v(&["-scheme"])).unwrap_err()), 64);
         assert_eq!(parse(&v(&["what's"])).unwrap_err().to_string(), "error: unknown argument \"what's\"");
         assert!(parse(&v(&["-IDEBuildingContinueBuildingAfterErrors=YES"])).unwrap().continue_after_errors());
+    }
+
+    #[test]
+    fn plan_path_takes_the_default_plan_in_either_attribute_order() {
+        // Xcode's order, and XcodeGen 2.49's (default = "YES" first): the second was not found, so PlanForSweetpad
+        // left a StoreKit option in the plan and sweetpad refused it
+        let refs = [
+            ("xcode", "<TestPlanReference\n            reference = \"container:Plans/Main.xctestplan\"\n            default = \"YES\">"),
+            ("xcodegen", "<TestPlanReference\n            default = \"YES\"\n            reference = \"container:Plans/Main.xctestplan\">"),
+        ];
+        for (name, reference) in refs {
+            let d = std::env::temp_dir().join(format!("x86sim-args-plan-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            let schemes = d.join("App.xcodeproj/xcshareddata/xcschemes");
+            std::fs::create_dir_all(&schemes).unwrap();
+            std::fs::create_dir_all(d.join("Plans")).unwrap();
+            let other = "<TestPlanReference\n            reference = \"container:Plans/Other.xctestplan\">\n         </TestPlanReference>";
+            std::fs::write(schemes.join("App.xcscheme"), format!("<Scheme>\n   <TestAction>\n      <TestPlans>\n         {other}\n         {reference}\n         </TestPlanReference>\n      </TestPlans>\n   </TestAction>\n</Scheme>\n")).unwrap();
+            std::fs::write(d.join("Plans/Main.xctestplan"), "{}").unwrap();
+            std::fs::write(d.join("Plans/Other.xctestplan"), "{}").unwrap();
+            let project = d.join("App.xcodeproj").display().to_string();
+            let a = parse(&v(&["-project", &project, "-scheme", "App", "test"])).unwrap();
+            assert_eq!(a.plan_path().map(|p| p.file_name().unwrap().to_owned()), Some("Main.xctestplan".into()), "{name}");
+            // -testPlan still wins
+            let a = parse(&v(&["-project", &project, "-scheme", "App", "-testPlan", "Other", "test"])).unwrap();
+            assert_eq!(a.plan_path().map(|p| p.file_name().unwrap().to_owned()), Some("Other.xctestplan".into()), "{name}");
+            std::fs::remove_dir_all(&d).unwrap();
+        }
     }
 
     #[test]
