@@ -58,20 +58,21 @@ Do not "fix" these by building or committing them; each is deliberate.
   It requires: accessible to people and AI agents (WCAG 2.2 AA, checked by `tests/hub-web/a11y.mjs`), Tailwind
   defaults, strict CSP, conventional Dioxus.
 
-## 5. Credit AI agents
+## 5. Credit the AI models used
 
-- **End every commit an AI agent helped make with a `Co-Authored-By:` trailer** naming the agent and model actually
-  used, e.g. `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- **End every commit an AI model helped write with a `Co-Authored-By:` trailer naming the model,** e.g.
+  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
   - One trailer per model that wrote code or made design decisions in the commit; git takes any number.
-  - Helpers that only searched, read files or collected output need none.
-  - An orchestrating agent adds the trailers of the models it ran. Work carried over by hand from another tool gets
-    its trailer from whoever carried it.
-  - A commit no agent touched has none.
-- **End every pull request an AI agent helped make with a line saying so,** naming the agent or models (e.g.
-  "🤖 Generated with [Claude Code](https://claude.com/claude-code)").
-- **Hold contributors' pull requests to the same rule.** One whose commits or description lack the credit gets the
+  - Name the model, not the tool: which harness, editor or agent framework ran it (public or private) doesn't
+    matter and needn't be named.
+  - Models that only searched, read files or collected output need none.
+  - Whoever puts the commit together adds the trailers: an orchestrating agent for the models it ran, a person for
+    work carried over by hand.
+  - A commit no AI model touched has none.
+- **End every pull request an AI model helped write with a line naming the models used.**
+- **Hold contributors' pull requests to the same rule.** One whose commits or description lack it gets the
   `waiting: author` label and is not merged until the commits are amended (`git commit --amend` / `git rebase -i`,
-  adding the trailer), force-pushed, and the description updated. Reviewing it can go ahead meanwhile.
+  adding the trailers), force-pushed, and the description updated. Reviewing it can go ahead meanwhile.
 
 ## 6. Agree on anything new before writing it
 

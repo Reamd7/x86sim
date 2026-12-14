@@ -31,5 +31,5 @@ before/after numbers or screenshots. "CI passes" is not enough. Say what you cou
 
 ## AI credit
 
-<!-- Name the agent(s)/model(s) that wrote code or made decisions here. Each commit ends with a
-`Co-Authored-By:` trailer for each such model (AGENTS.md rule 5). Write "none" if no AI was used. -->
+<!-- Name the AI model(s) that wrote code or made decisions here (the tool or harness needn't be named). Each
+commit ends with a `Co-Authored-By:` trailer for each such model (AGENTS.md rule 5). Write "none" if no AI was used. -->
