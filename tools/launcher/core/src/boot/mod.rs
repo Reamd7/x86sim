@@ -23,7 +23,7 @@
 //! (share a running helper), A64_MTLVK_WAIT (a paired partner's state dir: wait for its helper), A64_ENV (extra K=V for
 //! launchd_sim), A64_RUNTIME, A64_DROP, A64_PARK, A64_SLIM, A64_KEEP_WIDGETS, A64_CLONE_FROM, A64_GATE_ONLY,
 //! X86SIM_LIMITS(_WAIT), A64_LAUNCH_WAIT, A64_PREFETCH (0: off; A64_PREFETCH_EARLY_CAPPED, A64_PREFETCH_EARLY_SECS), A64_BOOTWATCH, A64_MTLVK_WATCH, A64_PREFIX_HEAL, A64_HOST_DAEMONS, X86SIM_MDNS,
-//! X86SIM_JETSAM, X86SIM_AUDIO, X86SIM_OS_LOG, X86SIM_FM_RELAY, X86SIM_HID (auto|apple|own|0), X86SIM_BRIDGE (auto|apple|own|standin|0), X86SIM_AOT_AUTOUPDATE. Everything else comes
+//! X86SIM_JETSAM, X86SIM_AUDIO, X86SIM_OS_LOG, X86SIM_FM_RELAY, X86SIM_HID (auto|apple|own|0), X86SIM_BRIDGE (auto|apple|own|standin|0), X86SIM_AOT_AUTOUPDATE, X86SIM_AOT_POOL_WAIT. Everything else comes
 //! from cli/lib/config.sh (environment > x86sim.env > limits.env > defaults) and goes to the container's environment.
 pub mod container;
 pub mod jobs;
@@ -38,7 +38,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 /// The process name of a boot (comm), as the launcher, erase / clone and the GPU helpers' stops find it
@@ -87,6 +87,46 @@ fn launcher_said(st: &Path) -> String {
     let t = std::fs::read_to_string(st.join("lsim.out")).unwrap_or_default();
     let lines: Vec<&str> = t.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     lines[lines.len().saturating_sub(3)..].join(" / ")
+}
+
+/// When post-boot AOT upkeep (`aot_upkeep`) starts its next command; one rule (docs/ARCHITECTURE.md, Pre-translation):
+/// - at the first quiet sample, the phone's scope under half a core over 5 s (`usage`; at most 60 busy samples, 5 min;
+///   none without a scope), as for any phone;
+/// - but while the phone is taken from a pool or being reset (`taken`, crate::pool::in_use: a test run, whose quiet gaps
+///   between targets or during an app's install the idle check alone lets it land in), not at all, until `until` at
+///   most (X86SIM_AOT_POOL_WAIT, one bound for the commands of a boot): an image repair is put off, not dropped. A
+///   phone taken while it waits for a quiet sample (a take that boots it, one of a booted free member) is too, and a
+///   wait that ran out still ends at a quiet sample, not in the middle of the run;
+/// - the first command always waits for a quiet sample, a later one (the update after the check) only when the phone
+///   is taken then;
+/// - only while this boot's phone runs (`alive`): None once it stopped, the upkeep is left to its next boot.
+///
+/// Held (the hub's Start, MCP sim_start: crate::queue) but not taken from a pool, a phone is not put off: those holds
+/// last 30 min whether the phone is used or not. Some(how long it was put off for the pool).
+fn upkeep_wait(first: bool, until: Instant, now: impl Fn() -> Instant, taken: impl Fn() -> bool, usage: impl Fn() -> Option<u64>, alive: impl Fn() -> bool, wait: impl Fn()) -> Option<Duration> {
+    if !first && !taken() {
+        return alive().then_some(Duration::ZERO);
+    }
+    let deferred = || now() < until && taken();
+    let (mut put_off, mut busy) = (Duration::ZERO, 0);
+    loop {
+        if deferred() {
+            let t = now();
+            wait();
+            put_off += now().saturating_duration_since(t);
+        } else {
+            let Some(u0) = usage().filter(|_| busy < 60) else { break };
+            wait();
+            if usage().unwrap_or(u0).saturating_sub(u0) < 2_500_000 && !deferred() {
+                break;
+            }
+            busy += 1;
+        }
+        if !alive() {
+            return None;
+        }
+    }
+    alive().then_some(put_off)
 }
 
 /// The container's launcher (`darling shell` under `timeout`) has started the phone's launchd_sim: Ok. It is gone with
@@ -996,7 +1036,8 @@ impl Boot {
     /// runtime / placement / codegen (<state>/aot-status.txt, the launcher offers the rebuild). A missing image, one a
     /// translator update made stale, or one far smaller than planned is rebuilt at once (2 builders, nice 19, idle
     /// IO); X86SIM_AOT_AUTOUPDATE=1 also a partly stale one, =0 never. RAM 14: the programs running then are this
-    /// runtime's residents, ranked higher for the image (hot.rs RESIDENT_WEIGHT): the union over boots.
+    /// runtime's residents, ranked higher for the image (hot.rs RESIDENT_WEIGHT): the union over boots. When each
+    /// command may start: `upkeep_wait` (a phone taken from a pool puts it off, X86SIM_AOT_POOL_WAIT).
     fn aot_upkeep(&self, dev: &Path, st: &Path, prefix: &Path, jc: &Path) -> Option<std::thread::JoinHandle<()>> {
         let aot = crate::aot::bin();
         if !is_exec(&aot) {
@@ -1008,19 +1049,26 @@ impl Boot {
         }
         let (dev, st, prefix, jc, env) = (dev.to_path_buf(), st.to_path_buf(), prefix.to_path_buf(), jc.to_path_buf(), self.cfg.env.clone());
         let au = self.cfg.or("X86SIM_AOT_AUTOUPDATE", "translator");
+        let pool_wait = Duration::from_secs(self.cfg.or("X86SIM_AOT_POOL_WAIT", "1800").parse().unwrap_or(1800));
+        // this boot's phone: its launchd_sim as the launch found it (pid and start time; a reused pid is not it)
+        let phone = crate::devlife::launchd_pid(&dev).and_then(ProcId::of);
         Some(std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(90));
-            // Launch 1: only once the phone is idle (its scope used under half a core over 5 s; at most 5 min more): the
-            // check reads the image, its index and every training profile (~7 CPU s, GBs of IO) and landed in the
-            // middle of any app opened ~1.5 min after boot
+            // Launch 1: only once the phone is idle (its scope used under half a core over 5 s): the check reads the
+            // image, its index and every training profile (~7 CPU s, GBs of IO) and landed in the middle of any app
+            // opened ~1.5 min after boot
             let stat = container::darlingserver(&prefix).and_then(|d| Proc(d).cgroup()).map(|cg| format!("/sys/fs/cgroup{cg}/cpu.stat"));
             let usage = || stat.as_ref().and_then(|s| std::fs::read_to_string(s).ok()?.lines().find_map(|l| l.strip_prefix("usage_usec ")?.trim().parse::<u64>().ok()));
-            for _ in 0..60 {
-                let Some(u0) = usage() else { break };
-                std::thread::sleep(Duration::from_secs(5));
-                if usage().unwrap_or(u0).saturating_sub(u0) < 2_500_000 {
-                    break;
-                }
+            let taken = || crate::pool::in_use(&dev);
+            let alive = || phone.is_none_or(ProcId::alive);
+            let wait = || std::thread::sleep(Duration::from_secs(5));
+            let until = Instant::now() + pool_wait;
+            let Some(put_off) = upkeep_wait(true, until, Instant::now, taken, usage, alive, wait) else {
+                info!(component = "aot", "the phone stopped before its AOT upkeep: its next boot runs it");
+                return;
+            };
+            if !put_off.is_zero() {
+                info!(component = "aot", "AOT upkeep put off {} s while the phone was taken from a pool", put_off.as_secs());
             }
             if jc.join("aot").is_dir() {
                 let f = jc.join("aot/resident.txt");
@@ -1042,7 +1090,7 @@ impl Boot {
             run(&["status"], "aot-status.txt");
             let status = std::fs::read_to_string(st.join("aot-status.txt")).unwrap_or_default();
             let stale = status.lines().any(|l| (l.starts_with("image ") && l.ends_with("(missing)")) || l.contains("[translator update") || l.starts_with("warning: the image holds"));
-            if (au == "1" && status.contains("need rebuilding")) || (au == "translator" && stale) {
+            if ((au == "1" && status.contains("need rebuilding")) || (au == "translator" && stale)) && upkeep_wait(false, until, Instant::now, taken, usage, alive, wait).is_some() {
                 run(&["update", "--workers", "2"], "aot-update.log");
             }
         }))
@@ -1330,6 +1378,58 @@ mod tests {
             m.get() > 1
         };
         assert_eq!(await_launch(&late, &|| false, 0.0, 60.0, ms), Ok(()));
+    }
+
+    #[test]
+    fn upkeep_waits_for_a_pool_lease_then_a_quiet_sample() {
+        use std::cell::Cell;
+        use std::ops::Range;
+        // a phone over time in 5 s steps (`wait`): its scope's CPU use (a `busy` step uses a core); taken from a pool
+        // in the steps `lease`; stopped from step `stop`
+        let (t, used, t0) = (Cell::new(0u32), Cell::new(0u64), Instant::now());
+        let at_step = |n: u32| t0 + Duration::from_secs(5 * u64::from(n));
+        let run = |first: bool, cap: u32, lease: Range<u32>, busy: &dyn Fn(u32) -> bool, scope: bool, stop: u32| {
+            let wait = || {
+                if busy(t.get()) {
+                    used.set(used.get() + 5_000_000);
+                }
+                t.set(t.get() + 1);
+            };
+            t.set(0);
+            let r = upkeep_wait(first, at_step(cap), || at_step(t.get()), || lease.contains(&t.get()), || scope.then(|| used.get()), || t.get() < stop, wait);
+            (r, t.get())
+        };
+        // (steps waited, steps put off for the pool)
+        let at = |first: bool, cap: u32, lease: Range<u32>, busy: &dyn Fn(u32) -> bool, scope: bool| {
+            let (r, n) = run(first, cap, lease, busy, scope, u32::MAX);
+            (n, r.expect("the phone runs").as_secs() as u32 / 5)
+        };
+        const NONE: Range<u32> = 0..0;
+        const ALWAYS: Range<u32> = 0..u32::MAX;
+        // not taken: main's rule, the first quiet sample, at most 60; none without a scope
+        assert_eq!(at(true, 360, NONE, &|_| false, true), (1, 0));
+        assert_eq!(at(true, 360, NONE, &|t| t < 3, true), (4, 0));
+        assert_eq!(at(true, 360, NONE, &|_| true, true), (60, 0));
+        assert_eq!(at(true, 360, NONE, &|_| false, false), (0, 0));
+        // taken for 10 steps: put off until it is given back, then a quiet sample
+        assert_eq!(at(true, 360, 0..10, &|_| false, true), (11, 10));
+        // ... even without a scope
+        assert_eq!(at(true, 360, 0..10, &|_| false, false), (10, 10));
+        // taken while it waits for a quiet sample (a take that boots it: busy until its home screen at step 3)
+        assert_eq!(at(true, 360, 3..10, &|t| t < 3, true), (11, 7));
+        // taken past the cap (20 steps): then the first quiet moment of the run (busy until step 26), not the cap's
+        assert_eq!(at(true, 20, ALWAYS, &|t| t < 26, true), (27, 20));
+        // a run that never goes quiet: main's bound after the cap
+        assert_eq!(at(true, 20, ALWAYS, &|_| true, true), (80, 20));
+        // a later command (the update): at once unless taken then; past the cap (one for the boot) only the quiet sample
+        assert_eq!(at(false, 360, NONE, &|_| true, true), (0, 0));
+        assert_eq!(at(false, 360, 1..5, &|_| true, true), (0, 0));
+        assert_eq!(at(false, 0, ALWAYS, &|t| t < 2, true), (3, 0));
+        // the phone stops while it waits: nothing runs
+        for (lease, stop) in [(ALWAYS, 7), (NONE, 3)] {
+            assert_eq!(run(true, 360, lease, &|_| true, true, stop), (None, stop));
+        }
+        assert_eq!(run(false, 360, ALWAYS, &|_| true, true, 0), (None, 1));
     }
 
     #[test]
