@@ -1835,12 +1835,16 @@ impl State {
         if self.log || KNOBS.log_passes {
             let name = |f: u64| self.func_src.get(&f).map(|(_, n)| n.clone()).unwrap_or_default();
             PIPE_NAMES.with(|m| m.borrow_mut().insert(id, name(ff)));
+            // A fragment function that reads a colour attachment: the runtime notes it on every fetch, ordered within a
+            // draw or not (the form the startup line names, and Metrics::split_draw_primitives / unordered_fetch_draws).
+            let fetch = p.precision_notes().contains(&metal2vulkan::pipeline::PrecisionNote::UnorderedFetchWithinDraw);
             eprintln!(
-                "mtlvk: render pipeline {id:#x} {}/{}: colors [{}] depth {df} stencil {sf} samples {samples} ({:.1} ms)",
+                "mtlvk: render pipeline {id:#x} {}/{}: colors [{}] depth {df} stencil {sf} samples {samples} ({:.1} ms){}",
                 name(vf),
                 name(ff),
                 formats.join(" "),
-                t0.elapsed().as_secs_f64() * 1e3
+                t0.elapsed().as_secs_f64() * 1e3,
+                if fetch { " framebuffer fetch" } else { "" }
             );
         }
         self.objs.insert(id, Obj::Rps(p));
