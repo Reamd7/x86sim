@@ -282,7 +282,7 @@ pub fn demangle(names: &[String]) -> std::collections::HashMap<String, String> {
     }
     let mut c = std::process::Command::new(tool);
     c.arg("--simplified");
-    if let Some(o) = output_with_input(&mut c, (v.join("\n") + "\n").as_bytes(), std::time::Duration::from_secs(60)) {
+    if let Some(o) = crate::devlife::output_within_input(&mut c, (v.join("\n") + "\n").as_bytes(), std::time::Duration::from_secs(60)) {
         for (n, d) in v.iter().zip(String::from_utf8_lossy(&o.stdout).split('\n')) {
             if !d.is_empty() {
                 out.insert(n.clone(), d.to_string());
@@ -290,37 +290,6 @@ pub fn demangle(names: &[String]) -> std::collections::HashMap<String, String> {
         }
     }
     out
-}
-
-/// A command's output with `input` on its stdin, for up to `limit` (killed then: None)
-pub fn output_with_input(cmd: &mut std::process::Command, input: &[u8], limit: std::time::Duration) -> Option<std::process::Output> {
-    use std::io::{Read, Write};
-    use std::process::Stdio;
-    let mut c = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
-    let (mut sin, data) = (c.stdin.take()?, input.to_vec());
-    std::thread::spawn(move || sin.write_all(&data));
-    fn read<R: Read + Send + 'static>(r: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
-        std::thread::spawn(move || {
-            let mut b = vec![];
-            if let Some(mut r) = r {
-                let _ = r.read_to_end(&mut b);
-            }
-            b
-        })
-    }
-    let (o, e) = (read(c.stdout.take()), read(c.stderr.take()));
-    let t0 = std::time::Instant::now();
-    loop {
-        if let Ok(Some(status)) = c.try_wait() {
-            return Some(std::process::Output { status, stdout: o.join().unwrap_or_default(), stderr: e.join().unwrap_or_default() });
-        }
-        if t0.elapsed() >= limit {
-            let _ = c.kill();
-            let _ = c.wait();
-            return None;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
 }
 
 /// Python's json.dumps of a string with ensure_ascii (non-ASCII as \uXXXX, surrogate pairs above the BMP)

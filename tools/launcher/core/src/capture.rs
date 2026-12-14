@@ -433,7 +433,7 @@ fn dump(snap: &[Kept], path: &Path, secs: f64, fps: f64, until: Option<f64>) -> 
         let mut sin = c.stdin.take()?;
         let fed = ticks.iter().all(|k| sin.write_all(&k.jpeg).is_ok());
         drop(sin);
-        let o = wait_bounded(c, Duration::from_secs(45))?;
+        let o = crate::devlife::wait_within(c, Duration::from_secs(45)).ok()??;
         (fed && o.status.success()).then_some(())
     });
     if encoded.is_some() {
@@ -454,22 +454,6 @@ fn dump(snap: &[Kept], path: &Path, secs: f64, fps: f64, until: Option<f64>) -> 
         std::fs::write(dir.join(format!("{:.3}.jpg", k.t)), &*k.jpeg)?;
     }
     Ok(Dump { frames_dir: Some(dir), frames: snap.len(), note: "ffmpeg not available or failed: frames as JPEGs".into(), ..Default::default() })
-}
-
-/// Waits for a child at most `d`, then kills it (by its pid)
-fn wait_bounded(mut c: std::process::Child, d: Duration) -> Option<std::process::Output> {
-    let t0 = Instant::now();
-    loop {
-        match c.try_wait() {
-            Ok(Some(_)) => return c.wait_with_output().ok(),
-            Ok(None) if t0.elapsed() < d => std::thread::sleep(Duration::from_millis(50)),
-            _ => {
-                let _ = c.kill();
-                let _ = c.wait();
-                return None;
-            }
-        }
-    }
 }
 
 #[derive(Default, Clone)]
@@ -559,7 +543,7 @@ pub fn bundle(inst: &Instance, dir: &Path, o: &BundleOpts) -> Result<Capture> {
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .spawn()?;
-                let out = wait_bounded(c, Duration::from_secs(30)).ok_or_else(|| anyhow!("x86sim logs took over 30 s"))?;
+                let out = crate::devlife::wait_within(c, Duration::from_secs(30))?.ok_or_else(|| anyhow!("x86sim logs took over 30 s"))?;
                 let mut t = String::from_utf8_lossy(&out.stdout).into_owned();
                 t += &String::from_utf8_lossy(&out.stderr);
                 std::fs::write(dir.join("app.log"), &t)?;

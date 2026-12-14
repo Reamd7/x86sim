@@ -307,8 +307,6 @@ does. Setting one by hand breaks what sets it or does nothing useful. User setti
 - **Read where nothing passes them in** (x86Sim's own jobs get a fixed environment): `X86SIM_VKMTL_DUMP_DIR`,
   `X86SIM_VKMTL_KEEP_ON_LOSS` (metalhostd), `X86SIM_FP_HOSTVERSION` (fpsim2host), `X86SIM_FSE_DEBUG` (fseventsd; the
   file `$HOME/tmp/x86sim-fseventsd.debug` does the same), `X86SIM_FMRELAY_NO_SIM2HOST` (the relay's Mac end).
-- **Set, with no reader**: `X86SIM_PRIVATE_SHM` (the boot), `X86SIM_METAL_IN_SIM` (mksimdevice), `X86SIM_BOOT_SECS`
-  (config.sh), `X86SIM_FDDBG` (`tests/arm64/run.sh`).
 
 ## Counting a port round
 

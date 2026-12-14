@@ -515,9 +515,6 @@ impl Boot {
             m => m.to_string(),
         };
         let f = self.write_device(&dev, &fm_mac, extra)?;
-        // Speed 8: the container gets a private /dev/shm (darlingserver): its remount no longer stacks a tmpfs over the
-        // host's /dev/shm, and two devices' shm objects stay apart
-        self.cfg.set("X86SIM_PRIVATE_SHM", "1");
         // Speed 28: the AOT image's huge-page copy: a boot retries a copy the last one dropped for lack of 2 MB pages
         for e in std::fs::read_dir("/tmp/x86sim-a64-img").into_iter().flatten().flatten() {
             if e.path().extension().is_some_and(|x| x == "small") {

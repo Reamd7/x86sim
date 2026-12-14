@@ -344,10 +344,6 @@ pub fn build_and_register(src: &Source, say: Say) -> Result<PathBuf> {
     Ok(cached)
 }
 
-fn read_plist(p: &Path) -> Result<plist::Dictionary> {
-    plist::from_file(p).with_context(|| format!("reading {}", p.display()))
-}
-
 fn write_plist(p: &Path, d: &plist::Dictionary, binary: bool) -> Result<()> {
     let tmp = PathBuf::from(format!("{}.tmp", p.display()));
     if binary {
@@ -384,7 +380,7 @@ pub fn binary_sdk_settings(bundle: &Path, say: Say) -> Result<()> {
     for sdk in sdk_dirs(bundle) {
         let p = sdk.join("SDKSettings.plist");
         if p.is_file() && !std::fs::read(&p)?.starts_with(b"bplist00") {
-            write_plist(&p, &read_plist(&p)?, true)?;
+            write_plist(&p, &crate::mksimdevice::load_dict(&p)?, true)?;
             say(&format!("swiftbuild: {} now a binary plist", p.strip_prefix(bundle).unwrap_or(&p).display()));
         }
     }
@@ -482,7 +478,7 @@ pub fn patch_sdk(bundle: &Path) -> Result<()> {
     for p in tools::PLATFORMS {
         let info = crate::dev::platform_dir(bundle, p).join("Info.plist");
         if info.is_file() {
-            let mut d = read_plist(&info)?;
+            let mut d = crate::mksimdevice::load_dict(&info)?;
             dict(&mut d, "DefaultProperties").insert("STRINGS_FILE_INPUT_ENCODING".into(), STRINGS_INPUT_ENCODING.into());
             d.sort_keys();
             write_plist(&info, &d, false)?;

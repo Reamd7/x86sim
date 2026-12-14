@@ -984,6 +984,9 @@ fn write_msg(out: &Out, v: &Value) {
 /// A call with a progressToken gets notifications/progress every 5 s while it runs.
 pub fn main() -> std::process::ExitCode {
     x86sim_core::log::init("mcp");
+    // as `serve`: a closed pipe (an ffmpeg that gave up, a client gone) fails the write instead of ending the server
+    // SAFETY: signal() with SIG_IGN, for the server's whole life
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};

@@ -131,21 +131,9 @@ pub(crate) fn scan() -> HashMap<u32, Row> {
     m
 }
 
-/// The phone's processes: its launchd_sim and everything below it (Linux pids)
+/// The phone's processes: its launchd_sim (devlife::launchd_pid) and everything below it in `procs` (Linux pids)
 pub(crate) fn phone_pids(inst: &Instance, procs: &HashMap<u32, Row>) -> Vec<u32> {
-    let markers: Vec<String> = inst.dir_forms().iter().map(|d| format!("/Volumes/SystemRoot{d}/data/var/run/launchd_bootstrap.plist")).collect();
-    let Some(l) = procs
-        .iter()
-        .find(|(p, r)| {
-            r.comm == "launchd_sim" && {
-                let c = read(&format!("/proc/{p}/cmdline"));
-                markers.iter().any(|m| c.contains(m))
-            }
-        })
-        .map(|(p, _)| *p)
-    else {
-        return vec![];
-    };
+    let Some(l) = crate::devlife::launchd_pid(&inst.dir) else { return vec![] };
     let mut kids: HashMap<u32, Vec<u32>> = HashMap::new();
     for (p, r) in procs {
         kids.entry(r.ppid).or_default().push(*p);
@@ -662,19 +650,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn launch_and_exit_checks_follow_only_the_original_process() {
+    fn scan_rows_give_the_process_identity() {
+        // launch checks and kill_app make a ProcId from a scan row: its start must be the one ProcId reads (ProcId's
+        // own checks, a reused pid and a zombie, are boot::proc's tests)
         let pid = std::process::id();
-        let watch = ProcId { pid, start: scan()[&pid].start };
-        assert!(watch.alive());
-        assert!(!ProcId { start: watch.start + 1, ..watch }.alive());
-        let mut child = std::process::Command::new("cat").stdin(std::process::Stdio::piped()).spawn().unwrap();
-        let host = child.id();
-        let watch = ProcId::of(host).unwrap();
-        let before = watch.alive();
-        drop(child.stdin.take());
-        child.wait().unwrap();
-        assert!(before);
-        assert!(!watch.alive());
+        assert_eq!(Some(ProcId { pid, start: scan()[&pid].start }), ProcId::of(pid));
     }
 
     #[test]
