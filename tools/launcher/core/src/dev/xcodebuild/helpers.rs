@@ -1099,7 +1099,7 @@ pub fn nltraining_main(argv: Vec<OsString>) -> Result<i32> {
 
 /// The Developer dir `xcode-select -p` answers (made on its first call)
 pub fn developer_dir() -> PathBuf {
-    crate::dev::xdg("XDG_CACHE_HOME", ".cache").join("omarchy-apple-dev/Developer")
+    tools::wrapper_home(crate::dev::xdg("XDG_CACHE_HOME", ".cache").join("omarchy-apple-dev")).join("Developer")
 }
 
 /// `x86sim tool xcode-select`: for build scripts that ask where Xcode is (-p) and then use $DEVELOPER_DIR/usr/bin/

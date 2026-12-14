@@ -22,7 +22,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "`x86sim device prune --json`: the LaunchAngels folders of deleted devices",
+  "description": "`x86sim device prune --json`: the LaunchAngels folders and overlay work folders of deleted devices",
   "properties": {
     "dry_run": {
       "description": "--dry-run: listed, nothing removed",
@@ -41,6 +41,13 @@
     },
     "stopped": {
       "description": "phones that ran with no device (their folder is gone or half made: instance::orphans), stopped (--dry-run:\nlisted)",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "workdirs": {
+      "description": "prefix work folders whose prefix is gone ([`prune_workdirs`])",
       "items": {
         "type": "string"
       },

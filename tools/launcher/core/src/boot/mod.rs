@@ -294,15 +294,6 @@ fn service(cfg: &Cfg, st: &Path, name: &str, args: &[&std::ffi::OsStr], extra: &
     }
 }
 
-/// A socket of the phone's past Darwin's sun_path as the phone sees it (through /Volumes/SystemRoot, 103 bytes): what
-/// talks over it is off in the phone (a long root, a worktree's: #455, #501). Said loudly; it degrades silently.
-fn warn_long_socket(what: &str, sock: &Path) {
-    let inside = format!("{DV}{}", sock.display());
-    if inside.len() > 103 {
-        warn!("{what} will be off in this phone: its socket path is {} bytes in the phone (more than 103): {inside}", inside.len());
-    }
-}
-
 /// The x86sim-ctl of `args` is a host service of state dir `st`: the socket services by the socket in it their argv
 /// names, jetsam (no argument) by its environment's X86SIM_STATE (`state`)
 fn service_of(args: &[String], st: &Path, state: impl FnOnce() -> Option<String>) -> bool {
@@ -310,7 +301,8 @@ fn service_of(args: &[String], st: &Path, state: impl FnOnce() -> Option<String>
     if ctl != "ctl" {
         return false;
     }
-    let socket = |arg: &str, name: &str| same_path(Path::new(arg), &st.join(name));
+    // (in the state dir itself: a service a boot before #455 started)
+    let socket = |arg: &str, name: &str| [st.to_path_buf(), crate::rundir::sockets(st)].iter().any(|d| same_path(Path::new(arg), &d.join(name)));
     match (tool.as_str(), rest) {
         ("jetsam", []) => state().is_some_and(|s| !s.is_empty() && same_path(Path::new(&s), st)),
         ("simaudio", [s]) => socket(s, "simaudio.sock"),
@@ -328,7 +320,7 @@ fn stop_services(st: &Path) {
         proc::end_if(&p, |p| p.comm() == "x86sim-ctl" && service_of(&p.argv(), st, || p.var("X86SIM_STATE")));
     }
     for file in ["mDNSResponder", "simaudio-tap.sock"] {
-        let _ = std::fs::remove_file(st.join(file));
+        let _ = std::fs::remove_file(crate::rundir::sockets(st).join(file));
     }
 }
 
@@ -499,6 +491,7 @@ impl Boot {
         }
         std::env::set_current_dir(&root)?;
         std::fs::create_dir_all(&st)?;
+        std::fs::create_dir_all(crate::rundir::sockets(&st))?;
         std::fs::create_dir_all(&dev)?;
         // the last boot's records: what is there afterwards is this boot's (its post-boot upkeep: #502)
         for f in [failure_file(&st), crate::bootwatch::stall_file(&st), st.join("aot-maintain.log"), st.join("aot-status.txt"), st.join("aot-update.log")] {
@@ -653,9 +646,8 @@ impl Boot {
     /// The GPU helper this boot renders through (sets X86SIM_MTLVK_SOCKET, or X86SIM_METAL=0); returns mtlvk's path
     fn gpu_helper(&mut self, st: &Path, prefix: &Path) -> Option<PathBuf> {
         let key = mtlvk::key(Some(self.cfg.var("MTLVK_DEVICE_ID")).filter(|v| !v.is_empty()).as_deref(), Some(&self.cfg.var("MTLVK_DEVICE")));
-        let m = st.join(format!("mtlvk{key}"));
+        let m = crate::rundir::sockets(st).join(format!("mtlvk{key}"));
         let sock = |b: &Path| PathBuf::from(format!("{}.sock", b.display()));
-        warn_long_socket("Metal", &sock(&m));
         if !self.metal() {
             return None;
         }
@@ -663,7 +655,7 @@ impl Boot {
         // dir> waits up to 30 s for the partner's boot to bring up its helper for this GPU and shares it (~370 MB less)
         let wait = self.cfg.var("A64_MTLVK_WAIT");
         if !wait.is_empty() && self.cfg.var("A64_MTLVK_SOCKET").is_empty() {
-            let w = Path::new(&wait).join(format!("mtlvk{key}"));
+            let w = crate::rundir::sockets(Path::new(&wait)).join(format!("mtlvk{key}"));
             match (0..60).find_map(|i| {
                 if i > 0 {
                     std::thread::sleep(Duration::from_millis(500));
@@ -922,22 +914,21 @@ impl Boot {
     /// Intelligence runs the model, as Apple's simulators run it on theirs)
     fn start_services(&self, st: &Path, prefix: &Path, fm_mac: &str, dev: &Path) {
         let os = |s: &Path| s.as_os_str().to_owned();
+        let sk = crate::rundir::sockets(st);
         let play = if matches!(self.cfg.or("X86SIM_AUDIO", "0").as_str(), "0") { "0" } else { "1" };
-        warn_long_socket("Audio", &st.join("simaudio.sock"));
-        warn_long_socket("DNS (mDNSResponder)", &st.join("mDNSResponder"));
-        service(&self.cfg, st, "simaudio", &[&*os(Path::new("simaudio")), &os(&st.join("simaudio.sock"))], &[("X86SIM_AUDIO_PLAYBACK", play)]);
+        service(&self.cfg, st, "simaudio", &[&*os(Path::new("simaudio")), &os(&sk.join("simaudio.sock"))], &[("X86SIM_AUDIO_PLAYBACK", play)]);
         if self.cfg.var("X86SIM_JETSAM") != "0" {
             service(&self.cfg, st, "jetsam", &["jetsam".as_ref()], &[]);
         }
         if self.cfg.var("X86SIM_MDNS") != "0" {
-            service(&self.cfg, st, "mdnsresponder", &["mdnsresponder".as_ref(), &os(&st.join("mDNSResponder"))], &[]);
+            service(&self.cfg, st, "mdnsresponder", &["mdnsresponder".as_ref(), &os(&sk.join("mDNSResponder"))], &[]);
         }
         // generativeexperiencesd keeps the host model's availability in /var/mobile/Library/AppleIntelligencePlatform by
         // absolute path (on a Mac the host's, which it may not write): here it outlived the boot, and apps saw the model
         // available without the relay (ModelManagerError 1008 instead of modelNotReady)
         let _ = std::fs::remove_dir_all(prefix.join("var/mobile/Library/AppleIntelligencePlatform"));
         if !fm_mac.is_empty() {
-            service(&self.cfg, st, "fmrelay", &["fmrelay".as_ref(), &os(&st.join("fmrelay.sock")), fm_mac.as_ref()], &[]);
+            service(&self.cfg, st, "fmrelay", &["fmrelay".as_ref(), &os(&sk.join("fmrelay.sock")), fm_mac.as_ref()], &[]);
         } else {
             // nor its availability cache from a boot with the relay (com.apple.gms.* in its domain and the global one)
             let prefs = dev.join("data/Library/Preferences");
@@ -946,7 +937,7 @@ impl Boot {
         }
         // the services' sockets before the first guest looks for them
         for _ in 0..20 {
-            if st.join("simaudio.sock").exists() && (self.cfg.var("X86SIM_MDNS") == "0" || st.join("mDNSResponder").exists()) {
+            if sk.join("simaudio.sock").exists() && (self.cfg.var("X86SIM_MDNS") == "0" || sk.join("mDNSResponder").exists()) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -980,10 +971,10 @@ impl Boot {
             dev.display()
         );
         if self.cfg.var("X86SIM_MDNS") != "0" {
-            pre += &format!("ln -sf '{DV}{}/mDNSResponder' /var/run/mDNSResponder; ", st.display());
+            pre += &format!("ln -sf '{DV}{}/mDNSResponder' /var/run/mDNSResponder; ", crate::rundir::sockets(st).display());
         }
         if !fm_mac.is_empty() {
-            pre += &format!("ln -sf '{DV}{}/fmrelay.sock' /var/run/x86sim-fmrelay.sock; ", st.display());
+            pre += &format!("ln -sf '{DV}{}/fmrelay.sock' /var/run/x86sim-fmrelay.sock; ", crate::rundir::sockets(st).display());
         }
         // the phone's own time zone (x86sim timezone ZONE: <device>/timezone), else the host's (as a Mac's simulator)
         let host_tz = std::fs::canonicalize("/etc/localtime").ok().and_then(|p| p.to_string_lossy().split_once("/zoneinfo/").map(|(_, z)| z.to_string()));
@@ -1345,6 +1336,9 @@ mod tests {
             }
             assert!(service_of(&args, &other, || None));
             assert!(!service_of(&args, &dir, state));
+            let mut short = args.clone();
+            short[3] = crate::rundir::sockets(&other).join(sock).display().to_string();
+            assert!(service_of(&short, &alias, || None));
             args.push("extra".into());
             assert!(!service_of(&args, &other, state));
         }

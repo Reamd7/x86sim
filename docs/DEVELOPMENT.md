@@ -94,6 +94,9 @@ phone) from the hub's Setup page; see [docs/RELEASE.md](RELEASE.md). From source
    In a git worktree without `external/darling` checked out, point the build at the main checkout's Darling build:
    `X86SIM_DARLING_BUILD=<main checkout>/external/darling/build linux/arm64jit/install.sh` (arm64host takes Darling's
    headers from the tree that build dir was configured from).
+   The dev tools' wrappers (`~/.local/share/x86sim-dev/{bin,shims}`, the SDK bundle's, `xcode-select -p`'s) belong to
+   the x86sim they run: an installed one, or the checkout they point at. Another checkout's x86sim (a worktree's)
+   writes its own into `<checkout>/var/dev-wrappers` and leaves them alone (#456).
    **Testing a JIT build without touching the shared prefix:** install it into a copy of the prefix and boot through
    that copy in a user namespace of its own. The setuid launcher always loads from the prefix it was built for, so a
    copy needs `DARLING_ROOTLESS=1`:

@@ -77,7 +77,7 @@ x86sim device create --model "iPhone 17 Pro" work
 x86sim runtime list all                       # runtimes in Apple's catalogue
 x86sim runtime delete 24K150 --dry-run        # what deleting a version frees (--all: its caches too)
 x86sim device delete work --stop              # the device's folder, state, prefix and frame ring
-x86sim device prune --dry-run                 # LaunchAngels folders left by devices deleted by hand
+x86sim device prune --dry-run                 # LaunchAngels and work folders left by devices deleted by hand
 x86sim gpu work list                          # the host's GPUs and the one this device renders on
 x86sim gpu work set amd                       # auto | cpu | a GPU by name, id or list index; at the next start
 

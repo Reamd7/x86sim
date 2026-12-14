@@ -973,7 +973,7 @@ One that waits, as `x86sim limits` shows it
 <!-- fields device-prune -->
 `device-prune`
 
-`x86sim device prune --json`: the LaunchAngels folders of deleted devices
+`x86sim device prune --json`: the LaunchAngels folders and overlay work folders of deleted devices
 
 | field | type | present | meaning |
 |---|---|---|---|
@@ -981,6 +981,7 @@ One that waits, as `x86sim limits` shows it
 | `removed` | [Angels] | always |  |
 | `schema` | 1 | always | the layout version of this JSON |
 | `stopped` | [string] | optional | phones that ran with no device (their folder is gone or half made: instance::orphans), stopped (--dry-run: listed) |
+| `workdirs` | [string] | optional | prefix work folders whose prefix is gone ([`prune_workdirs`]) |
 
 `Angels`
 
