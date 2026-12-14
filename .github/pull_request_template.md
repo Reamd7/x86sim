@@ -22,6 +22,11 @@ AI agents: answer these from what you actually did; AGENTS.md has the rules behi
 <!-- How you tested it for real, as a user would: commands, device and runtime (e.g. iPhone 17 Pro, iOS 27.2),
 before/after numbers or screenshots. "CI passes" is not enough. Say what you could not test and why. -->
 
+- **Apple parity:** <!-- If the change touches behaviour Apple's simulator also has: did you run the same app, check
+  or input on Apple's simulator on Mac hardware (e.g. `tests/apps/sdkcov/ref-mac.sh`) and compare? Say what Apple
+  does and whether x86Sim now matches; if it deliberately differs, say why and add the PARITY.md row. Write
+  "not applicable" (and why) or "no Mac available" if so. -->
+
 ## Docs
 
 - [ ] A workaround (something skipped, faked or approximated) has its row in `docs/WORKAROUNDS.md` with the faithful fix
