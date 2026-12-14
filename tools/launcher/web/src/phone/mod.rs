@@ -495,8 +495,9 @@ pub fn PhoneView(id: String) -> Element {
                 }
             }
             div { class: "shrink-0 border-b px-2 py-1 sm:hidden", ToolColumn { vertical: false } }
+            // positioned, so its sr-only text's absolute boxes scroll with it instead of making the page area taller
             aside { id: "dv-side", "aria-label": "Device panels", tabindex: "-1",
-                class: "w-full shrink-0 overflow-y-auto border-l bg-white outline-none lg:w-88 dark:bg-zinc-950",
+                class: "relative w-full shrink-0 overflow-y-auto border-l bg-white outline-none lg:w-88 dark:bg-zinc-950",
                 onmounted: move |e| side.set(Some(e.data())),
                 panels::SidePanels {}
             }

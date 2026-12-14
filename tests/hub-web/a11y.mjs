@@ -576,6 +576,17 @@ if (!only || only.some((p) => p.startsWith("viewer"))) {
       await sleep(200);
       ok(await ev(still), `shell-${w}-${p}: the window never scrolls (wheels on the sidebar and past the ends, Tab, scrollIntoView)`, await ev("JSON.stringify({ x: window.scrollX, y: window.scrollY, top: document.getElementById('main').getBoundingClientRect().top })"));
       ok(await ev("['html', 'body', 'main'].every((q) => getComputedStyle(document.querySelector(q)).overscrollBehaviorY === 'none') && (!document.getElementById('pages') || getComputedStyle(document.getElementById('pages')).overscrollBehaviorY === 'none')"), `shell-${w}-${p}: no bounce or scroll hand-off from the shell's scroll areas`);
+      if (p === "phone" && w >= 1024) {
+        // beside the screen the panels are the only thing that scrolls: in a window short enough that they need
+        // their scrollbar (the tools beside the screen still fit), every fold open, the page area has nothing to
+        // scroll (the panels hold their own sr-only text)
+        await vp(w, 560);
+        await ev(`(async () => { for (const b of document.querySelectorAll('#dv-side button[aria-expanded="false"]')) { b.click(); await new Promise((r) => setTimeout(r, 60)); } })()`);
+        await sleep(400);
+        const sz = await ev("(() => { const m = document.querySelector('main'), a = document.getElementById('dv-side'); return { page: [m.clientHeight, m.scrollHeight], panels: [a.clientHeight, a.scrollHeight] }; })()");
+        ok(sz.panels[1] > sz.panels[0] && sz.page[1] <= sz.page[0] + 1, `shell-${w}-${p}: only the panels scroll beside the screen, not the page area too`, JSON.stringify(sz));
+        await vp(w, h);
+      }
     }
   }
   await vp(1280, 860);
