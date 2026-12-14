@@ -1,13 +1,10 @@
-// FastDispatch's idle trim (linux/arm64jit/fastdispatch_trim.h): tests/arm64/fastdispatch/run.sh runs it with
-// PROCMAP_QUERY (when the headers have it) and with -DTEST_LEGACY_MAPS (the /proc/self/maps scan).
+// FastDispatch's idle trim (linux/arm64jit/fastdispatch_trim.h): tests/arm64/fastdispatch/run.sh runs it on
+// /proc/self/maps (PROCMAP_QUERY when the kernel has it) and with -DTEST_LEGACY_MAPS on a copy of that text in a memfd,
+// where the ioctl fails with ENOTTY as on a kernel without it: the run-time fallback to the maps scan.
 #include <cstdio>
 #include <cstdlib>
-#include <linux/fs.h>
 #include <sys/prctl.h>
 #include <unistd.h>
-#ifdef TEST_LEGACY_MAPS
-#undef PROCMAP_QUERY
-#endif
 #include "../../../linux/arm64jit/fastdispatch_trim.h"
 
 // CHECK, not assert: several checks call what they test (prctl, ftruncate, write), which an NDEBUG build drops
@@ -36,9 +33,22 @@ int main() {
     *other = 17;
 
     FastDispatchTrim table;
-    auto trim = [&] {
+    auto open_maps = [] {
         FILE *f = fopen("/proc/self/maps", "re");
         CHECK(f);
+#ifdef TEST_LEGACY_MAPS
+        FILE *copy = fdopen(memfd_create("maps", MFD_CLOEXEC), "w+e");
+        CHECK(copy);
+        char buf[4096];
+        for (size_t n; (n = fread(buf, 1, sizeof buf, f));) CHECK(fwrite(buf, 1, n, copy) == n);
+        fclose(f);
+        rewind(copy);
+        f = copy;
+#endif
+        return f;
+    };
+    auto trim = [&] {
+        FILE *f = open_maps();
         table.trim(f);
         const long count = ftell(f);
         fclose(f);
@@ -51,19 +61,17 @@ int main() {
     *page = 11;
     const long bytes = trim();
     CHECK(!*page);
-#ifdef PROCMAP_QUERY
-    // Supported kernels should not consume any maps text on a cache hit.
-    procmap_query q{};
-    q.size = sizeof q;
+    // A kernel with PROCMAP_QUERY should not consume any maps text on a cache hit; the fallback reads it all.
+    a64::ProcmapQuery q{};
     q.query_addr = (unsigned long)page;
-    FILE *f = fopen("/proc/self/maps", "re");
-    CHECK(f);
-    if (ioctl(fileno(f), PROCMAP_QUERY, &q) == 0) CHECK(bytes == 0);
+    FILE *f = open_maps();
+    const bool queried = a64::procmap_query(fileno(f), q) == 0;
     fclose(f);
-#else
-    CHECK(bytes > 0);
+    CHECK(queried == table.queried && (queried ? bytes == 0 : bytes > 0));
+#ifdef TEST_LEGACY_MAPS
+    CHECK(!queried);
 #endif
-    printf("maps bytes on repeat: %ld\n", bytes);
+    printf("%s: maps bytes on repeat: %ld\n", queried ? "PROCMAP_QUERY" : "maps scan", bytes);
 
     // Reuse the address for unrelated data. A stale hint must never trim it.
     CHECK(name_range(page, "unrelated") == 0);
