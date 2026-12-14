@@ -26,6 +26,9 @@ xcrun -sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.0 -O
 $SIM -O1 -o "$O/rawsvc.sim" "$S/rawsvc.c"
 # probes that had no line here (built by hand from their headers' commands)
 for t in threadstack deadname forkstress sigmaskprobe fcntlprobe setattrprobe gheapzero dualbind; do $SIM -O1 -o "$O/$t.sim" "$S/$t.c"; done
+# GitHub issue #231: a hooking library that rewrites every image's symbol pointers, with libsimshim inserted (the same
+# source builds for tvOS and watchOS: -sdk appletvsimulator / watchsimulator)
+$SIM -o "$O/shimrebind.sim" "$S/shimrebind.c"
 # GitHub issue #231: a stop-the-world GC over many threads, and the library its dyld workers dlopen / dlclose
 $SIM -o "$O/gcsuspend.sim" "$S/gcsuspend.c"
 $SIM -dynamiclib -install_name @rpath/gcsuspend-lib.dylib -o "$O/gcsuspend-lib.dylib" "$S/gcsuspend-lib.c"

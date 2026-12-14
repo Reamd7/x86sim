@@ -71,7 +71,7 @@ pub fn compat(root: &Path, say: &mut dyn FnMut(&str)) -> Result<()> {
         missing.remove(&py);
         say(&format!("  lldb needs {py}: x86sim dev setup lldb"));
     }
-    anyhow::ensure!(missing.is_empty(), "still unresolved (no wide twin on this host): {}", missing.into_iter().collect::<Vec<_>>().join(", "));
+    anyhow::ensure!(missing.is_empty(), "still unresolved (no wide twin on this host): {}; the system packages: {}", missing.into_iter().collect::<Vec<_>>().join(", "), crate::dev::status::packages_command());
     say("  all sonames resolve");
     Ok(())
 }

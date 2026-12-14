@@ -296,7 +296,8 @@ async function tabWalk(name, o) {
   for (let i = 0; i < 120; i++) {
     await key("Tab");
     await sleep(25);
-    const s = await ev("(() => { const e = document.activeElement; if (!e || e === document.body) return null; e.blur(); const u = __a11y.unfocused(e); e.focus({ focusVisible: true }); return __a11y.focusState(u); })()");
+    // (a tabindex=-1 element is no Tab stop: the page heading the hub focuses when a page loads late, after the blur)
+    const s = await ev("(() => { const e = document.activeElement; if (!e || e === document.body || e.tabIndex < 0) return null; e.blur(); const u = __a11y.unfocused(e); e.focus({ focusVisible: true }); return __a11y.focusState(u); })()");
     if (!s) continue;
     if (first && s.tag + s.name === first) break;
     if (!first) first = s.tag + s.name;
@@ -330,17 +331,17 @@ async function dialogCheck(name, opener, o = {}) {
 
 // ---- the pages
 const PAGES = [["devices", "/#/", "Devices"], ["versions", "/#/versions", "Versions"], ["aot", "/#/aot", "Pre-translate"], ["settings", "/#/settings", "Settings"], ["setup", "/#/setup", "Setup"], ["develop", "/#/develop", "Develop"]];
-for (const [th, w, h] of [["light", 1280, 860], ["dark", 1280, 860], ["light", 390, 844]]) {
+for (const [th, w, h] of [["light", 1280, 860], ["dark", 1280, 860], ["light", 390, 844], ["dark", 390, 844]]) {
   await theme(th);
   await vp(w, h);
   for (const [p, path, title] of PAGES) {
     await go(path, p === "devices" ? "document.body.innerText.includes('f-iphone')" : undefined);
-    await checkState(`${th}-${w}-${p}`, { title, reflow: w < 500, narrow: w < 1024, tab: !(w < 500 && th === "light" && p !== "devices") });
+    await checkState(`${th}-${w}-${p}`, { title, reflow: w < 500, narrow: w < 1024, tab: !(w < 500 && p !== "devices") });
     if (p === "devices") {
       await ev("document.querySelector('main').scrollTop = 0; [...document.querySelectorAll('[aria-label=\"View\"] [role=radio]')].find(b => b.textContent.trim() === 'Table')?.click()");
       await waitFor("!!document.querySelector('table[data-device-table]')");
       await sleep(200);
-      await checkState(`${th}-${w}-devices-table`, { title, reflow: w < 500, narrow: w < 1024, tab: !(w < 500 && th === "light") });
+      await checkState(`${th}-${w}-devices-table`, { title, reflow: w < 500, narrow: w < 1024, tab: w >= 500 });
       await ev("document.querySelector('main').scrollTop = 0; [...document.querySelectorAll('[aria-label=\"View\"] [role=radio]')].find(b => b.textContent.trim() === 'List')?.click()");
       await waitFor("!document.querySelector('table[data-device-table]')");
     }
@@ -404,7 +405,7 @@ if (!only || only.some((p) => "dialog-share-agent".startsWith(p))) {
   const r = await fetch(`${base}/oauth/authorize?${q}`, { redirect: "manual" });
   const to = r.headers.get("location") || "";
   ok(to.startsWith("/#/oauth/"), "oauth: authorize sends the browser to the hub's consent page", to);
-  for (const [th, w, h] of [["light", 1280, 860], ["dark", 1280, 860], ["light", 390, 844]]) {
+  for (const [th, w, h] of [["light", 1280, 860], ["dark", 1280, 860], ["light", 390, 844], ["dark", 390, 844]]) {
     await theme(th);
     await vp(w, h);
     await go(to, "document.body.innerText.includes('Allow A11y client')");

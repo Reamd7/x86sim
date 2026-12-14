@@ -91,6 +91,18 @@ phone) from the hub's Setup page; see [docs/RELEASE.md](RELEASE.md). From source
    make mtlvk                            # Metal on Vulkan
    linux/arm64jit/install.sh             # the arm64 JIT, installed into Darling
    ```
+   In a git worktree without `external/darling` checked out, point the build at the main checkout's Darling build:
+   `X86SIM_DARLING_BUILD=<main checkout>/external/darling/build linux/arm64jit/install.sh` (arm64host takes Darling's
+   headers from the tree that build dir was configured from).
+   **Testing a JIT build without touching the shared prefix:** install it into a copy of the prefix and boot through
+   that copy in a user namespace of its own. The setuid launcher always loads from the prefix it was built for, so a
+   copy needs `DARLING_ROOTLESS=1`:
+   ```sh
+   cp -a "$X86SIM_PREFIX" ~/scratch/jit/prefix
+   X86SIM_PREFIX=~/scratch/jit/prefix ARM64JIT_BUILD=~/scratch/jit/build linux/arm64jit/install.sh
+   X86SIM_PREFIX=~/scratch/jit/prefix DARLING_ROOTLESS=1 A64_DEVICE=var/device-a64-<test phone> A64_KEEP=1 x86sim ctl boot
+   ```
+   Stop it with `x86sim ctl boot --stop` (same environment) and remove the copy afterwards.
 5. **Pre-translate** (optional, much faster boots and app opens):
    `tools/launcher/target/release/x86sim aot --device $PWD/var/device-a64 build --full`, or the hub's
    Pre-translate page.

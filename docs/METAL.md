@@ -146,12 +146,18 @@ More mtlvk diagnostics (all in mtlvk's environment, i.e. the launcher's; off whe
 Optional: `X86SIM_VKMTL_LOG=1` (metalhostd trace), `X86SIM_VKMTL_DUMP=1` (metalhostd saves every metallib it
 receives as `lib-<pid>-<n>.metallib` in its `$HOME/tmp`, the device's `data/tmp`), `X86SIM_METAL_PROFILE=<n>`
 (hostFeatureProfile, default 10001 =
-Mac2 + Common3, no tile shaders), `MTLVK_LOG=1` (mtlvk trace).
+Mac2 + Common3, no tile shaders), `MTLVK_LOG=1` (mtlvk trace). The `MTLVK_*` variables reach mtlvk from the
+environment of the boot that starts it (`MTLVK_LOG=1 x86sim aot --device PHONE sim start`), not from x86sim.env; an mtlvk already
+running for other phones on that GPU keeps the environment it started with.
 In the guest (libsimshim): every render or compute pipeline `MTLSimDevice` refuses is logged with its functions and the
 compiler's message (the first 30 per process, on the app's stderr: `x86sim launch --console`, `x86sim logs`;
 `X86SIM_METAL_ERRLOG=0` off); `X86SIM_METAL_RETARGET=0|log` and `X86SIM_METAL_FBFETCH=0` switch the device-build
 workarounds (WORKAROUNDS.md). These three are read at boot (the environment or x86sim.env) and reach every process of
 the phone through sim.env, MTLCompilerService included.
+Metal's shader cache hides a change of `X86SIM_METAL_RETARGET`: a function MTLCompilerService compiled once (with the
+retarget) is read from the cache (`com.apple.metal` in the process's `Library/Caches`, under the device's `data/`), so
+with `=0` the same metallib still works and only shaders not compiled before are refused. To see what `=0` does,
+remove those `com.apple.metal` folders with the phone stopped, or erase the app or the phone.
 Slow or hung GPU work (issue #37: amdgpu `ring gfx_0.0.0 timeout`, thread `m2v-submit`): mtlvk.log names the Vulkan
 driver and version at start, logs every command buffer still not complete `MTLVK_HANG_SECS` s after its commit
 (default 1, `0` = off) with what it carries (passes and target sizes, draws, dispatches, blits, its pipelines'
@@ -182,7 +188,8 @@ and the one a running device renders on.
   card moved to another slot gets a new one). The loader's index is never stored: its order can change between boots.
 - **Passing it on**: the launcher keeps the setting per device (`BootSettings::gpu`, `core/src/gpu.rs`) and passes it
   to the boot as `MTLVK_DEVICE_ID`. By hand, `MTLVK_DEVICE_ID=<id>|cpu|auto` or `MTLVK_DEVICE=<n>` (the n-th device
-  in the loader's order) do the same.
+  in the loader's order) do the same. A choice that is not there (`cpu` on a host without lavapipe, a GPU taken out)
+  falls back to mtlvk's own pick; the boot's log names the device used and warns when `cpu` got a GPU.
 - **One mtlvk per GPU choice**: the boot derives a key from the choice (`boot::mtlvk::key`: none for auto, `-cpu`,
   `-i<n>` for an index, else `-` and the first 8 hex digits of the UUID) and runs that choice's mtlvk at
   `<state dir>/mtlvk<key>.{sock,pid,log}`. Devices that want the same GPU share one mtlvk (it keeps an object table per
@@ -190,8 +197,8 @@ and the one a running device renders on.
   still render through. mtlvk writes the device it chose next to its socket (`mtlvk<key>.gpu`), which is how a
   start finds a helper on the same GPU and how a running device's GPU is shown (`phones_list`'s `gpu_name`, the
   hub's device list and overview).
-- **Lifetime**: an mtlvk's users are counted by the resolved socket path in the environment of other devices'
-  darlingservers and booting `x86sim-boot` processes; it is stopped only when none is left. Stopping a device starts
+- **Lifetime**: an mtlvk's users are the other devices whose darlingservers or booting `x86sim-boot` processes name
+  its resolved socket path in their environment (each device once, by its prefix); it is stopped only when none is left. Stopping a device starts
   no mtlvk.
 - **lavapipe for `cpu`**: x86Sim comes with its own lavapipe, so `cpu` is a choice on every computer: one with no GPU,
   one with no Vulkan driver or loader installed, or one whose user wants a device off the GPU. `build/lavapipe.sh`

@@ -6,10 +6,7 @@
 //! shared without copying: metalhostd passes the memfd behind each MTLBuffer (Darling syscall 599) and
 //! mtlvk maps it and imports the pages into Vulkan (VK_EXT_external_memory_host).
 //!
-//! Usage: mtlvk [socket path]      (default: var/run/mtlvk.sock, relative to the repo root)
-//!        mtlvk selftest           (memfd import, clear, blits on this GPU; no Darling needed)
-//!        mtlvk selftest-compute [metallib]  (stage 4: kernels of tests/metal/shaders/probe.metallib)
-//!        mtlvk --list-gpus   (every Vulkan device as JSON: name, type, driver, the id MTLVK_DEVICE_ID takes; gpus.rs)
+//! Usage: see USAGE
 
 mod bufstate;
 mod conn;
@@ -24,6 +21,12 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixListener;
 
 pub const DEFAULT_SOCKET: &str = "var/run/mtlvk.sock";
+
+const USAGE: &str = "usage: mtlvk [SOCKET]      serve phones on SOCKET (default: var/run/mtlvk.sock, relative to the repo root)
+       mtlvk selftest      memfd import, clear, blits on this GPU; no Darling needed
+       mtlvk selftest-compute [METALLIB]
+                           kernels of METALLIB (default: the probe library in tests/metal/shaders/probe_metallib.h)
+       mtlvk --list-gpus   every Vulkan device as JSON: name, type, driver, the id MTLVK_DEVICE_ID takes (gpus.rs)";
 
 extern "C" fn on_usr1(_: libc::c_int) {
     conn::STATS_REQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -242,18 +245,27 @@ fn tune_malloc() {
     }
 }
 
+/// Ends the process with CODE without running exit handlers: the Vulkan driver's threads still run, and tearing
+/// down under them crashed (exit 139 after a selftest's PASS)
+fn quit(code: i32) -> ! {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    // SAFETY: _exit has no preconditions
+    unsafe { libc::_exit(code) }
+}
+
 /// A selftest's verdict on stdout and as the exit code.
 fn exit_with(what: &str, r: Result<(), String>) -> ! {
-    match r {
+    quit(match r {
         Ok(()) => {
             println!("{what}: PASS");
-            std::process::exit(0)
+            0
         }
         Err(e) => {
             println!("{what}: FAIL: {e}");
-            std::process::exit(1)
+            1
         }
-    }
+    })
 }
 
 fn main() {
@@ -262,6 +274,14 @@ fn main() {
     // SAFETY: the handler only bumps an atomic.
     unsafe { libc::signal(libc::SIGUSR1, on_usr1 as extern "C" fn(libc::c_int) as libc::sighandler_t) };
     let arg = std::env::args().nth(1);
+    if let Some(a) = arg.as_deref().filter(|a| a.starts_with('-') && *a != "--list-gpus") {
+        if matches!(a, "-h" | "--help") {
+            println!("{USAGE}");
+            std::process::exit(0);
+        }
+        eprintln!("mtlvk: unknown option {a}\n{USAGE}");
+        std::process::exit(2);
+    }
     if matches!(arg.as_deref(), Some("--list-gpus" | "list-gpus")) {
         std::process::exit(match gpus::list() {
             Ok(()) => 0,
@@ -281,10 +301,15 @@ fn main() {
     let (name, registry) = conn::device_identity(&device);
     eprintln!("mtlvk: device {name} (registryID {registry:#x})");
     if arg.as_deref() == Some("selftest-compute") {
-        let path = std::env::args().nth(2).unwrap_or_else(|| "tests/metal/shaders/probe.metallib".into());
-        let data = std::fs::read(&path).unwrap_or_else(|e| {
+        // the default: the bytes of the committed C array (probe.metallib itself is a build output)
+        let path = std::env::args().nth(2).unwrap_or_else(|| "tests/metal/shaders/probe_metallib.h".into());
+        let data = std::fs::read(&path).map(|d| match path.ends_with(".h") {
+            true => String::from_utf8_lossy(&d).split([',', ' ', '\n', '{', '}']).filter_map(|t| u8::from_str_radix(t.strip_prefix("0x")?, 16).ok()).collect(),
+            false => d,
+        });
+        let data = data.unwrap_or_else(|e| {
             eprintln!("mtlvk: {path}: {e}");
-            std::process::exit(1);
+            quit(1);
         });
         exit_with("mtlvk selftest-compute", conn::selftest_compute(&device, &data));
     }

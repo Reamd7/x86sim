@@ -122,8 +122,9 @@ impl Js {
                 path.push(bin.with_context(|| format!("{} pins Node {pin}, which is not installed: mise install node@{pin}", file.display()))?);
             }
         }
-        // Corepack runs pnpm and yarn; npm comes with Node, bun is its own
-        let Some(pm) = pm_pin(d).filter(|p| p == "pnpm" || p == "yarn") else { return Ok(Js { path, pm: package_manager(d).into() }) };
+        // Corepack runs pnpm and yarn; npm comes with Node, bun is its own (its pin counts without a bun.lock too)
+        let pin = pm_pin(d);
+        let Some(pm) = pin.clone().filter(|p| p == "pnpm" || p == "yarn") else { return Ok(Js { path, pm: pin.filter(|p| p == "bun").unwrap_or_else(|| package_manager(d).into()) }) };
         let shims = crate::dev::work_dir().join("corepack");
         std::fs::create_dir_all(&shims)?;
         let mut js = Js { path, pm };
@@ -162,7 +163,8 @@ pub fn node_modules(d: &Path, say: Say) -> Result<Js> {
     let root = lock(d).map_or(d, |l| l.0);
     if !d.join("node_modules").is_dir() && !root.join("node_modules").is_dir() {
         let mut c = js.cmd(&js.pm);
-        c.arg("install").current_dir(d);
+        // without the package manager's update notice and Node's deprecation warnings (pnpm 9 on Node 26: DEP0169)
+        c.arg("install").current_dir(d).env("npm_config_update_notifier", "false").env("NODE_NO_WARNINGS", "1");
         titled(c, &format!("{} install", js.pm), say)?;
     }
     Ok(js)
@@ -195,6 +197,11 @@ mod tests {
         assert_eq!(super::pm_pin(&app).as_deref(), Some("pnpm"));
         std::fs::write(app.join("package.json"), r#"{"devEngines": {"packageManager": [{"name": "bun"}]}}"#).unwrap();
         assert_eq!(super::pm_pin(&app).as_deref(), Some("bun"));
+        // a bun pin without bun.lock runs bun, not npm (#461)
+        let bun = t.join("bun");
+        std::fs::create_dir_all(&bun).unwrap();
+        std::fs::write(bun.join("package.json"), r#"{"packageManager": "bun@1.3.0"}"#).unwrap();
+        assert_eq!(super::Js::of(&bun).unwrap().pm, "bun");
         std::fs::write(app.join("package.json"), r#"{"packageManager": "yarn@4.5.0+sha512.abc"}"#).unwrap();
         assert_eq!(super::pm_pin(&app).as_deref(), Some("yarn"));
         std::fs::remove_dir_all(&t).unwrap();

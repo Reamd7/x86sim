@@ -50,11 +50,11 @@ pub fn packages_command() -> String {
     let (id, like) = linux_id();
     let fam = format!("{id} {like}");
     if fam.contains("arch") {
-        "sudo pacman -S --needed usbmuxd zip base-devel git libimobiledevice openssl poppler libheif ninja rsync".into()
+        "sudo pacman -S --needed usbmuxd zip base-devel git libimobiledevice openssl libedit poppler libheif ninja rsync".into()
     } else if fam.contains("debian") || fam.contains("ubuntu") {
-        "sudo apt install build-essential git zip unzip curl pkg-config libimobiledevice-dev libssl-dev libcurl4-openssl-dev libxml2-dev libncurses6 python3 python3-venv usbmuxd poppler-utils libheif-examples ninja-build rsync (Ubuntu 24.04's libimobiledevice is too old for xtool: docs/BUILDING-APPS.md)".into()
+        "sudo apt install build-essential git zip unzip curl pkg-config libimobiledevice-dev libssl-dev libcurl4-openssl-dev libxml2-dev libncurses6 libedit2 python3 python3-venv usbmuxd poppler-utils libheif-examples ninja-build rsync (Ubuntu 24.04's libimobiledevice is too old for xtool: docs/BUILDING-APPS.md)".into()
     } else if fam.contains("fedora") || fam.contains("rhel") {
-        "sudo dnf install gcc gcc-c++ make git zip unzip curl pkgconf libimobiledevice-devel openssl-devel libcurl-devel libxml2-devel ncurses-libs python3 usbmuxd poppler-utils libheif-tools ninja-build rsync".into()
+        "sudo dnf install gcc gcc-c++ make git zip unzip curl pkgconf libimobiledevice-devel openssl-devel libcurl-devel libxml2-devel ncurses-libs libedit python3 usbmuxd poppler-utils libheif-tools ninja-build rsync".into()
     } else {
         "install: a C compiler, git, zip, curl, pkg-config, libimobiledevice (development files), openssl (development files), python3 with venv, usbmuxd (docs/BUILDING-APPS.md)".into()
     }

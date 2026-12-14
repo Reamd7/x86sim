@@ -279,7 +279,7 @@ mod tests {
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(other.join("xcodegen"), "").unwrap();
         let unreadable = src.join("SettingPresets/Products/application.yml");
-        std::fs::set_permissions(&unreadable, std::os::unix::fs::PermissionsExt::from_mode(0)).unwrap();
+        std::fs::set_permissions(&unreadable, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
         if std::fs::File::open(&unreadable).is_err() {
             assert!(add_setting_presets(&src, &other).is_err());
             assert_eq!(install_state(xcodegen, &other), Install::NoPresets);
