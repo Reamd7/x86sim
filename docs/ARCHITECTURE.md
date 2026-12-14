@@ -289,7 +289,9 @@ view that draws its own pixels, and `core/src/marks.rs` draws element outlines w
 `host/simnet` (`libsimnet.dylib`) is an `NSURLProtocol` in the app's own process that records URLSession requests
 (headers, bodies, timings) and answers mock rules; libsimshim records connections of other network stacks. Everything
 goes through files in `<device>/data/x86sim-net/`, read by `core/src/net.rs` ([protocols/NET.md](protocols/NET.md)).
-There is no proxy and no certificate: HTTPS is seen in the clear because the hook is above TLS.
+There is no proxy and no certificate: HTTPS is seen in the clear because the hook is above TLS. simnet's own trace:
+`x86sim launch --env X86SIM_NET_LOG=1`, written beside its records as `<log>.debug` (on stderr while it records
+nothing).
 
 ## Jetsam
 
@@ -402,7 +404,8 @@ port 5353 shared with avahi, a TTL cache of every record heard), so a phone find
 (an Expo Metro's `_expo._tcp`). The phone's own registrations are not advertised to the LAN.
 Network state (what a Mac's configd publishes) comes from core `mksimdevice.rs` (the Linux default-route
 interface as Setup:/State: keys), loaded by `host/netconfig` into a second `configd_sim` registered as
-`com.apple.SystemConfiguration.configd` (`com.x86sim.host-configd`), which the simulator's configd_sim mirrors. Sockets
+`com.apple.SystemConfiguration.configd` (`com.x86sim.host-configd`), which the simulator's configd_sim mirrors
+(`X86SIM_NETCONFIG=0` at boot: no snapshot and no netconfig job). Sockets
 and routing sockets themselves are Darling's (PF_ROUTE, socket options, EVFILT_SOCK).
 
 ## Host file services: fpsim2host
