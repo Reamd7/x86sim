@@ -542,10 +542,12 @@ void jitcache_set_shared(const std::shared_ptr<Dynarmic::A64::Jit::SharedCode> &
             last = n;
             since++;
             if (quiet >= 2 || since >= 12) {
-                const u64 before = g_saved_blocks.load();
+                // With an AOT image we normally save only the live profile. Its own
+                // counter advances even when full-cache autosaves are disabled.
+                const u64 before = g_saved_blocks.load(), live_before = g_live_saved.load();
                 save_if_grown(*sp, quiet >= 2 ? "idle" : "periodic");
                 save_live(*sp, quiet >= 2 ? "idle" : "periodic");
-                if (g_saved_blocks.load() != before) since = 0;
+                if (g_saved_blocks.load() != before || g_live_saved.load() != live_before) since = 0;
             }
         }
     }).detach();
