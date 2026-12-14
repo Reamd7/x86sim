@@ -70,7 +70,7 @@ performance metrics); repetitions, retries, time limits, test plan configuration
 | Face ID / Touch ID / Optic ID | `biometric enroll\|unenroll\|match\|nomatch`, MCP `sim_biometric` | same | inputs.sh |
 | Location (point, route, scenarios) | `x86sim location`, as `simctl location`; MCP `sim_location` | same | sdkcov location checks |
 | Push notifications | `x86sim push`, MCP `sim_push` | same | inputs.sh push |
-| Privacy grants | `x86sim privacy`, MCP `sim_privacy` | same | |
+| Privacy grants | `x86sim privacy`, MCP `sim_privacy` | same; plus `alarmkit` (AlarmKit's own store in mobiletimerd), which `simctl privacy` lacks: on both simulators an app's `requestAuthorization()` is refused without a prompt, and the grant is how to test its alarms | alarmkit: grant, revoke, reset on an iPhone 17 Pro, iOS 27.2 (2026-12-14) |
 | Game controller | `x86sim gamepad`, MCP `sim_gamepad` | same | inputs.sh |
 | iPad pointer and trackpad | `pointer`, `trackpad on\|off`, MCP `sim_pointer`, `sim_system` | close: trackpad gestures are not simulated (as Apple's "Simulate Trackpad"; pinch / pan2 instead) | GCMouse input unreachable on Apple's side too |
 | Digital Crown, watch side button, hand gestures | `crown`, `button side`, `gesture doubletap\|wristflick` | same | |

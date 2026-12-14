@@ -205,7 +205,8 @@ Apps (as xcrun simctl install/uninstall/launch)
                        set / play turn on the device's motion feature (off by default), from its next start
   privacy grant|revoke|reset SERVICE [BUNDLEID]
                        app permissions without a prompt (as simctl privacy): location, location-always, calendar,
-                       contacts, photos, microphone, motion, reminders, siri, camera, homekit, all
+                       contacts, photos, microphone, motion, reminders, siri, camera, homekit, all; alarmkit
+                       (not in all; reset needs BUNDLEID)
   addmedia FILE...     add photos/videos to the Photos library (as simctl addmedia)
   log stream|show [--process NAME|PID] [--app BUNDLEID] [--match TEXT] [--level info|debug] [--style S] [--last T]
                        the device's os_log as its own `log` prints it (simctl spawn booted log stream|show): every
