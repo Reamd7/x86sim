@@ -191,6 +191,8 @@ Paths are relative to `tools/launcher/core/src` (written "core/") unless they st
 - **Running a command:** check `cancel::output` and `devlife::run_within` (and its `output_within_input`, `wait_within`) before
   writing another `run(cmd)` or a `try_wait` loop with a deadline.
 - **A temp or work dir:** check `aot::scratch()`. For sockets, check `rundir::run_dir()`.
+- **Reading a file as it grows (a log, a reply):** check `logs::complete_lines` (whole lines, a partial one kept) and
+  `openurl::Answers` (a reply in the openurl log).
 
 ## 8. Reviewing pull requests
 

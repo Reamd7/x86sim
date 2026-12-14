@@ -910,7 +910,7 @@ impl<'c> Runner<'c> {
             if !b.is_empty() {
                 pos += b.len() as u64;
                 raw.write(&b);
-                let lines = parser::complete_lines(&mut buf, &b);
+                let lines = crate::logs::complete_lines(&mut buf, &b);
                 for l in lines.split_inclusive(|&c| c == b'\n') {
                     // (XCTest in an IDE session marks its output for the IDE; Xcode's console has none of the marks)
                     let mut s = String::from_utf8_lossy(&l[..l.len() - 1]).trim_end_matches('\r').replace("XCTestOutputBarrier", "");

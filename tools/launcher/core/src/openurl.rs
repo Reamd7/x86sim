@@ -4,7 +4,7 @@
 //! Clients stage their line in a file of their own and rename it in under <queue>.lock once the queue is empty: the
 //! helper takes the file whole and removes it (two clients at once otherwise lost a request).
 use serde_json::Value;
-use std::io::{BufRead, Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -65,23 +65,13 @@ impl Answers {
         if len == self.pos {
             return None;
         }
+        let mut b = vec![];
         f.seek(SeekFrom::Start(self.pos)).ok()?;
-        let mut r = std::io::BufReader::new(f.take(len - self.pos));
-        while let Ok(n) = r.read_until(b'\n', &mut self.line) {
-            if n == 0 {
-                break;
-            }
-            self.pos += n as u64;
-            // The install prefix alone is not success: "failed ..." may be in the next write.
-            if self.line.last() == Some(&b'\n') {
-                let answer = parse(String::from_utf8_lossy(&self.line).trim_end_matches(['\r', '\n']));
-                self.line.clear();
-                if answer.is_some() {
-                    return answer;
-                }
-            }
-        }
-        None
+        f.take(len - self.pos).read_to_end(&mut b).ok()?;
+        self.pos += b.len() as u64;
+        // whole lines only: an install's "<bid>: " alone is not its answer, "failed ..." may be in the next write
+        let lines = crate::logs::complete_lines(&mut self.line, &b);
+        lines.split_inclusive(|&c| c == b'\n').find_map(|l| parse(String::from_utf8_lossy(l).trim_end_matches(['\r', '\n'])))
     }
 
     pub(crate) fn wait<T>(mut self, timeout: Duration, parse: impl Fn(&str) -> Option<T>) -> Option<T> {
