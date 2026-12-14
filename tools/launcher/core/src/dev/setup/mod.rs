@@ -121,12 +121,27 @@ pub fn install_swift(say: &mut dyn FnMut(&str)) -> Result<()> {
     say("== swift: check");
     // a toolchain built for RHEL / Ubuntu needs the narrow curses sonames (Arch has only the wide ones), and libxml2.so.2,
     // which only swift-build of the three loads (a host with narrow curses and libxml2 2.14+ has only libxml2.so.16)
-    let runs =
-        |bin: &str| Command::new(dest.join("usr/bin").join(bin)).arg("--version").envs(env()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
-    if !runs("swift-frontend") || !runs("swift") || !runs("swift-build") {
+    const TOOLS: [&str; 3] = ["swift-frontend", "swift", "swift-build"];
+    // what each of TOOLS that does not start says (its first line on stderr, else its exit status)
+    let broken = || -> Vec<String> {
+        TOOLS
+            .iter()
+            .filter_map(|bin| {
+                let o = Command::new(dest.join("usr/bin").join(bin)).arg("--version").envs(env()).stdin(Stdio::null()).output();
+                match o {
+                    Ok(o) if o.status.success() => None,
+                    Ok(o) => Some(format!("{bin}: {}", String::from_utf8_lossy(&o.stderr).lines().find(|l| !l.trim().is_empty()).map_or_else(|| o.status.to_string(), str::to_string))),
+                    Err(e) => Some(format!("{bin}: {e}")),
+                }
+            })
+            .collect()
+    };
+    if !broken().is_empty() {
         say("the toolchain misses libraries this system names differently: adding aliases");
         curses::compat(&dest, say)?;
-        anyhow::ensure!(runs("swift"), "swift still does not start (see the unresolved libraries above)");
+        // all of them again, swift-build too: it alone loads libxml2.so.2
+        let still = broken();
+        anyhow::ensure!(still.is_empty(), "the Swift toolchain still does not start after adding aliases: {}", still.join("; "));
     } else if curses::libxml2_alias_stale() {
         // (an older x86Sim's libxml2.so.2 link: Swift starts, warning each time)
         curses::libxml2_alias(&dest, say)?;
