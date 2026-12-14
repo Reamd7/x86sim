@@ -429,12 +429,21 @@ pub fn list() -> Vec<Instance> {
     v
 }
 
+/// The device folder `id` (device-a64-qa) in `var`, if it is one (has sim.env); never a lookup by name
+fn id_dir(var: &Path, id: &str) -> Option<PathBuf> {
+    if !id.starts_with("device-a64") || id.contains('/') {
+        return None;
+    }
+    let dir = var.join(id);
+    dir.join("sim.env").exists().then_some(dir)
+}
+
 /// Even a CLI command such as `limits` first checks whether its name opens a
 /// phone. Read just the names at this point. Only an ambiguous match needs
 /// the full list's ordering (default first, then name and device label).
 fn matching_dirs(var: &Path, k: &str) -> Vec<PathBuf> {
-    if k.starts_with("device-a64") && !k.contains('/') && var.join(k).join("sim.env").exists() {
-        return vec![var.join(k)];
+    if let Some(dir) = id_dir(var, k) {
+        return vec![dir];
     }
     let mut names = Vec::new();
     let mut suffixes = Vec::new();
@@ -469,11 +478,7 @@ pub fn find(key: &str) -> Option<Instance> {
 /// A member recorded by folder id. A different device with that name is
 /// never a substitute for a missing member.
 pub(crate) fn by_id(id: &str) -> Option<Instance> {
-    if !id.starts_with("device-a64") || id.contains('/') {
-        return None;
-    }
-    let dir = repo_root().join("var").join(id);
-    dir.join("sim.env").exists().then(|| load(&dir))
+    id_dir(&repo_root().join("var"), id).map(|dir| load(&dir))
 }
 
 /// A device named on a command line (simctl's <device>): its folder or path, name (any case), the name's suffix
@@ -1888,6 +1893,11 @@ mod shared_pss_tests {
         std::fs::remove_file(b.join("sim.env")).unwrap();
         assert!(matching_dirs(&var, "DEVICE-A64-ONE").is_empty());
         assert!(matching_dirs(&var, "limits").is_empty());
+        // by_id's: the folder only, never a name
+        assert_eq!(id_dir(&var, "device-a64-one"), Some(var.join("device-a64-one")));
+        assert_eq!(id_dir(&var, "QA"), None);
+        assert_eq!(id_dir(&var, "device-a64-qa"), None);
+        assert_eq!(id_dir(&var, "device-a64-one/../device-a64-other"), None);
         std::fs::remove_dir_all(var).unwrap();
     }
 
