@@ -235,11 +235,20 @@ pub fn swift() -> Option<(PathBuf, String)> {
     Some((p, ver))
 }
 
-/// /etc/os-release's ID, ID_LIKE, VERSION_ID
-pub(crate) fn linux_id() -> (String, String, String) {
-    let s = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
-    let get = |k: &str| s.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).unwrap_or("").trim_matches('"').to_string();
-    (get("ID"), get("ID_LIKE"), get("VERSION_ID"))
+/// /etc/os-release's text ("" without one)
+pub(crate) fn os_release() -> String {
+    std::fs::read_to_string("/etc/os-release").unwrap_or_default()
+}
+
+/// KEY's value in an os-release text, unquoted ("" when it has none)
+pub(crate) fn os_release_value(s: &str, key: &str) -> String {
+    s.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).unwrap_or("").trim_matches(['"', '\'']).to_string()
+}
+
+/// /etc/os-release's ID, ID_LIKE
+pub(crate) fn linux_id() -> (String, String) {
+    let s = os_release();
+    (os_release_value(&s, "ID"), os_release_value(&s, "ID_LIKE"))
 }
 
 /// Runs a command with its output passed to `say` line by line (stdout and stderr together). Returns the exit code.
