@@ -489,6 +489,16 @@ fn rm(path: &Path, c: &mut Collected) {
     }
 }
 
+/// `dir`'s files named `*.tmp.*` older than TMP_AGE: what a writer that died between create and rename left (a
+/// running writer's file is younger)
+fn rm_stale_tmp(dir: &Path, c: &mut Collected) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().contains(".tmp.") && e.metadata().is_ok_and(|m| m.is_file() && older(&m, TMP_AGE)) {
+            rm(&e.path(), c);
+        }
+    }
+}
+
 fn dir_size(p: &Path) -> u64 {
     let mut n = 0;
     if let Ok(rd) = std::fs::read_dir(p) {
@@ -534,6 +544,8 @@ pub fn collect_with(p: &Paths, cfg: &Config, thorough: bool, now: &HashSet<Strin
     for d in ["stage", "work", "evicted"] {
         rm(&p.aot.join(d), &mut c);
     }
+    // and the temporary file of a hot.bin writer that died before its rename (hot::cache_ranks, ~150 MB)
+    rm_stale_tmp(&p.aot, &mut c);
     // manifest: apps no longer placed (uninstalled, replaced, evicted from the table): their records and chunk files
     let mut man = p.load_manifest();
     let before = man.chunks.len();
@@ -755,6 +767,24 @@ mod tests {
         std::fs::remove_file(app).unwrap();
         assert!(!has_local_app(&table, Some(&local)));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn stale_temporary_files_go_and_live_ones_stay() {
+        let d = std::env::temp_dir().join(format!("x86sim-aot-tmp-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let old = SystemTime::now() - TMP_AGE - Duration::from_secs(60);
+        for n in ["hot.tmp.1.ab", "hot.bin", "hot.tmp.2.cd"] {
+            std::fs::write(d.join(n), "x").unwrap();
+        }
+        for n in ["hot.tmp.1.ab", "hot.bin"] {
+            std::fs::File::options().write(true).open(d.join(n)).unwrap().set_modified(old).unwrap();
+        }
+        let mut c = Collected::default();
+        rm_stale_tmp(&d, &mut c);
+        assert_eq!(c.files, 1);
+        assert!(!d.join("hot.tmp.1.ab").exists() && d.join("hot.bin").exists() && d.join("hot.tmp.2.cd").exists());
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
