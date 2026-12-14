@@ -75,6 +75,13 @@ mod tests {
         // a type given as a list ("boolean" or "string") takes either
         assert_eq!(b(json!([{"tool": "screenshot", "marks": "actionable"}, {"tool": "screenshot", "marks": true}])), None);
     }
+
+    #[test]
+    fn record_audio_arguments() {
+        assert!(all_tools().as_array().unwrap().iter().any(|x| x["name"] == "sim_record_audio"));
+        assert_eq!(unknown_args("sim_record_audio", &json!({"phone": "qa", "action": "stop"})), None);
+        assert!(unknown_args("sim_record_audio", &json!({"phone": "qa", "codec": "h264"})).unwrap().contains("no argument \"codec\""));
+    }
 }
 
 fn tools() -> Value {
@@ -280,6 +287,9 @@ fn bad_values(props: &Value, args: &Value) -> Option<String> {
 fn phone_of(a: &Value, cfg: &aot::Config) -> anyhow::Result<instance::Instance> {
     let key = a["phone"].as_str().or(a["device"].as_str());
     if let Some(k) = key {
+        if let Some(e) = instance::ambiguous_error(k) {
+            anyhow::bail!(e);
+        }
         return instance::find(k).ok_or_else(|| {
             let names = instance::list().iter().map(|i| i.name.clone()).collect::<Vec<_>>().join(", ");
             if names.is_empty() {
@@ -974,6 +984,9 @@ fn write_msg(out: &Out, v: &Value) {
 /// A call with a progressToken gets notifications/progress every 5 s while it runs.
 pub fn main() -> std::process::ExitCode {
     x86sim_core::log::init("mcp");
+    // as `serve`: a closed pipe (an ffmpeg that gave up, a client gone) fails the write instead of ending the server
+    // SAFETY: signal() with SIG_IGN, for the server's whole life
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
@@ -1082,7 +1095,7 @@ mod pool_mcp {
         if let Some(arr) = tools.as_array_mut() {
             for t in arr.iter_mut() {
                 if t["name"] == "app_install" {
-                    t["description"] = json!("Install an app on a running device, as simctl install: installd installs it and the home screen shows its icon. Takes a simulator .app, or a device build: an .ipa, an .xcarchive or a device .app, also inside a .zip / .tar.gz / .tgz / .tar (a CI or cloud build's simulator artifact), or an http(s) URL of any of these (downloaded into ~/.cache/x86sim/downloads; asked again, kept unless it changed). Device builds are converted for the simulator first: every Mach-O retagged to the simulator platform, Info.plist platform keys, ad-hoc re-signed keeping entitlements; arm64 only; FairPlay-encrypted App Store downloads are refused). Returns the bundle id, build (the executable's platform, minos: the oldest OS it runs on, sdk: the SDK it was linked with) and, for a device build, what was converted.");
+                    t["description"] = json!("Install an app on a running device, as simctl install: installd installs it and the home screen shows its icon. Takes a simulator .app, or a device build: an .ipa, an .xcarchive or a device .app, also inside a .zip / .tar.gz / .tgz / .tar (a CI or cloud build's simulator artifact), or an http(s) URL of any of these (downloaded into ~/.cache/x86sim/downloads; asked again, kept unless it changed). Device builds are converted for the simulator first: every Mach-O retagged to the simulator platform, Info.plist platform keys, ad-hoc re-signed keeping entitlements; arm64 only; FairPlay-encrypted App Store downloads are refused). Returns the bundle id, build (the executable's platform, minos: the oldest OS it runs on, sdk: the SDK it was linked with), for a device build what was converted, and notes: what the device lacks for parts of the app (an app with a WidgetKit extension on a device whose widgets feature is off: its widgets and Live Activities need it).");
                     t["inputSchema"]["properties"]["path"]["description"] = json!("the .app directory, .ipa, .xcarchive, or .zip / .tar.gz / .tgz / .tar holding one, on this machine; or an http(s) URL of one");
                 }
             }

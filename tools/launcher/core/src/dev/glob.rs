@@ -1,5 +1,5 @@
 //! Shell-style globs on names and relative paths, shared by the build tools (Tuist's file lists, xtool's ROOT_RESOURCES,
-//! JavaScript workspace membership)
+//! JavaScript workspace membership, xcbuild's `KEY[sdk=iphonesimulator*]` conditions)
 
 /// fnmatch's pattern: * ? [seq] [!seq] (as a regex; None when it makes none)
 pub fn fnmatch(pat: &str) -> Option<regex_lite::Regex> {
@@ -25,6 +25,11 @@ pub fn fnmatch(pat: &str) -> Option<regex_lite::Regex> {
     regex_lite::Regex::new(&(re + "$")).ok()
 }
 
+/// Whether NAME matches the fnmatch pattern PAT (a pattern that makes no regex matches nothing)
+pub fn matches(name: &str, pat: &str) -> bool {
+    fnmatch(pat).is_some_and(|r| r.is_match(name))
+}
+
 /// Whether GLOB (parts split on "/": `**` any number of parts, the others fnmatch patterns) matches REL, a relative
 /// path's parts
 pub fn path_matches(glob: &str, rel: &[&str]) -> bool {
@@ -32,7 +37,7 @@ pub fn path_matches(glob: &str, rel: &[&str]) -> bool {
         match g.split_first() {
             None => p.is_empty(),
             Some((&"**", rest)) => (0..=p.len()).any(|i| parts(rest, &p[i..])),
-            Some((pat, rest)) => p.split_first().is_some_and(|(name, p)| fnmatch(pat).is_some_and(|r| r.is_match(name)) && parts(rest, p)),
+            Some((pat, rest)) => p.split_first().is_some_and(|(name, p)| matches(name, pat) && parts(rest, p)),
         }
     }
     let g: Vec<&str> = glob.split('/').filter(|s| !s.is_empty() && *s != ".").collect();
@@ -41,6 +46,14 @@ pub fn path_matches(glob: &str, rel: &[&str]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn names() {
+        use super::matches as m;
+        assert!(m("arm64", "arm6[0-9]") && !m("arm64", "arm6[!4]") && m("]", "[]]") && m("]x", "[]]x") && !m("a", "[]]"));
+        assert!(m("a[b", "a[b") && m("x?z", "x?z") && m("", "*") && !m("", "?") && m("iphonesimulator27.2", "iphonesimulator*"));
+        assert!(m("A.xcassets", "[A-Z].xc*") && !m("a.xcassets", "[!a-z]*") && m("a.b", "a.b") && !m("axb", "a.b") && m("a+b(c)", "a+b(c)"));
+    }
+
     #[test]
     fn paths() {
         let m = |g: &str, rel: &str| super::path_matches(g, &rel.split('/').collect::<Vec<_>>());

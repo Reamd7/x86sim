@@ -40,13 +40,12 @@ fn die<T>(msg: impl std::fmt::Display) -> Result<T> {
     Err(Exit(1, format!("error: {msg}")).into())
 }
 
-/// The Darwin SDK bundle ($DARWIN_SDK_BUNDLE, else SwiftPM's)
+/// The Darwin SDK bundle (dev::darwin_bundle()); exit 1 without it
 fn sdk_bundle() -> Result<String> {
-    let b = super::shims::bundle();
-    if !b.is_dir() {
-        return die("no darwin SDK bundle (x86sim dev setup registers it in ~/.config/swiftpm/swift-sdks)");
+    match super::darwin_bundle_dir() {
+        Ok(b) => Ok(b.to_string_lossy().into_owned()),
+        Err(why) => die(why),
     }
-    Ok(b.to_string_lossy().into_owned())
 }
 
 /// sdk name -> (platform dir name, triple os, triple environment, deployment target setting)
@@ -190,8 +189,9 @@ impl Build {
             return die(format!("unknown sdk {} ({})", a.sdk, SDKS.iter().map(|x| x.0).collect::<Vec<_>>().join(", ")));
         };
         let bundle = sdk_bundle()?;
-        let platform_dir = path::join(&bundle, &format!("Developer/Platforms/{platform}.platform"));
-        let sdkroot = path::join(&platform_dir, &format!("Developer/SDKs/{platform}.sdk"));
+        let s = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
+        let platform_dir = s(super::platform_dir(Path::new(&bundle), platform));
+        let sdkroot = s(super::sdk_path(Path::new(&bundle), platform));
         if !Path::new(&sdkroot).is_dir() {
             return die(format!("the darwin SDK has no {platform} SDK ({sdkroot})"));
         }
@@ -649,7 +649,7 @@ fn build_package(a: &Args) -> Result<i32> {
     .into_iter()
     .map(|(k, v): (&str, plist::Value)| (k.to_string(), v))
     .collect();
-    steps::write_plist(&fw.join("Info.plist"), info)?;
+    crate::mksimdevice::write_binary(&fw.join("Info.plist"), info)?;
     let dsym = bin.join(format!("lib{name}.dylib.dSYM"));
     if dsym.is_dir() {
         steps::copy_tree(&dsym, &products.join(format!("{name}.framework.dSYM")))?;

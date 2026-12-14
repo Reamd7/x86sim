@@ -16,6 +16,7 @@
 // libraries, then runs _dyld_sim_prepare() and main under the JIT on this (the main) thread. dyld_sim maps the
 // runtime's prebuilt shared cache itself (fixed at 0x1C0000000) through the SyscallHelpers table we hand it.
 #include "a64.h"
+#include "fastdispatch_trim.h"
 namespace Dynarmic::Backend { bool IsJitCodeAddress(unsigned long host_pc); }
 #include "macho.h"
 #include <cerrno>
@@ -1611,14 +1612,18 @@ static void cow_diff_once() {
 // crc32 over the whole table, so a process that ran a few thousand blocks has every page of it touched (36 MB over 38
 // processes at home). An idle process drops it (same as ClearFastDispatchTable: empty = zero bytes; entries are read
 // as one 16-byte access in shared mode, so a reader sees the entry or a miss). Under the shared emitter lock, which
-// GetBlock's fill holds. The next wakeup refills what it runs. X86SIM_A64_FDTRIM=0: off.
+// GetBlock's fill holds. The next wakeup refills what it runs. X86SIM_A64_FDTRIM=0: off. X86SIM_A64_STATS: the first
+// trims of each process are logged with the path that served them (PROCMAP_QUERY, or the maps text scan and its bytes).
 static void fastdispatch_trim_locked(void *) {
-    if (FILE *f = fopen("/proc/self/maps", "r")) {
-        char l[512];
-        while (fgets(l, sizeof l, f)) {
-            unsigned long a, b;
-            if (!strstr(l, "[anon:a64:fastdispatch]") || sscanf(l, "%lx-%lx", &a, &b) != 2) continue;
-            madvise((void *)a, b - a, MADV_DONTNEED);
+    static FastDispatchTrim table;
+    static int logged = 0;
+    static const bool stats = getenv("X86SIM_A64_STATS") != nullptr;
+    if (FILE *f = fopen("/proc/self/maps", "re")) {
+        table.trim(f);
+        if (stats && logged < 4) {
+            logged++;
+            logf("fastdispatch trim: %s, %ld bytes of maps read, table %#lx-%#lx",
+                 table.queried ? "PROCMAP_QUERY" : "maps scan", ftell(f), table.lo, table.hi);
         }
         fclose(f);
     }
@@ -1837,22 +1842,10 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
     // X86SIM_A64_SLIM_PARK=substr[,substr]: park matching executables before dyld/JIT so SpringBoard's
     // RunningBoard assertions stay satisfied (process alive) without translating Spotlight/WidgetRenderer
     // (~0.5–1.5 GB PSS each). Replaces the kill-every-5s slim-reaper thrash.
-    // Park list: env X86SIM_A64_SLIM_PARK, or file (launchd does not pass env to jobs).
-    // File default: <scratch_dir()>/a64-slim-park (written by the boot).
+    // Bootstrap.Child carries the phone's own list (#448: no shared file). Unset or empty: park nothing.
     {
-        std::string park;
-        if (const char *e = getenv("X86SIM_A64_SLIM_PARK")) park = e;
-        if (park.empty()) {
-            if (FILE *f = fopen((scratch_dir() + "/a64-slim-park").c_str(), "r")) {
-                char buf[512];
-                if (fgets(buf, sizeof buf, f)) {
-                    park = buf;
-                    while (!park.empty() && (park.back() == '\n' || park.back() == '\r' || park.back() == ' '))
-                        park.pop_back();
-                }
-                fclose(f);
-            }
-        }
+        const char *e = getenv("X86SIM_A64_SLIM_PARK");
+        const std::string park = e ? e : "";
         if (!park.empty()) {
             // any entry that is a substring of the executable's path (a whole basename is one too)
             bool hit = false;

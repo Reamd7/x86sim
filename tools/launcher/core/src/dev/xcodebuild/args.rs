@@ -52,6 +52,11 @@ pub fn sim_platform(sdk: &str) -> Option<&'static str> {
 
 static SETTING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])*=").unwrap());
 
+/// Whether an argument is a build setting, as xcodebuild takes them: KEY=VALUE or KEY[sdk=...]=VALUE
+pub fn is_setting(x: &str) -> bool {
+    SETTING.is_match(x)
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Args {
     /// the command line as given
@@ -89,7 +94,7 @@ pub fn parse(argv: &[String]) -> Result<Args> {
             a.only_testing.push(t.into());
         } else if let Some(t) = x.strip_prefix("-skip-testing:") {
             a.skip_testing.push(t.into());
-        } else if SETTING.is_match(x) {
+        } else if is_setting(x) {
             a.settings.push(x.clone());
         } else if x.starts_with('-') {
             a.flags.insert(x.clone());

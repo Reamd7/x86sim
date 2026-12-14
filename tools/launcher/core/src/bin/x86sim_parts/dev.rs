@@ -37,11 +37,11 @@ Toolchain (Swift, xtool, the iOS SDK; nothing needs root)
 Projects (DIR defaults to the current directory)
   new NAME [PARENT]    a new SwiftUI app (xtool new), for every platform x86Sim runs
   projects [--json]    recent projects
-  build [DIR] [--phone P | --platform ios|tvos|watchos|xros] [--release]
+  build [DIR] [--phone P | --platform ios|tvos|watchos|xros] [--release] [KEY=VALUE ...]
                        simulator build (xtool, laid out as Xcode does; for a React Native / Expo app: npm install, expo
                        prebuild, pod install and the CocoaPods workspace, built on Linux; for an .xcodeproj /
-                       .xcworkspace: Swift Build, scheme $XCODE_SCHEME or the project's name); the .app's path is the
-                       last line
+                       .xcworkspace: Swift Build, scheme $XCODE_SCHEME or the project's name; KEY=VALUE: build
+                       settings, as xcodebuild takes them); the .app's path is the last line
   run [DIR] [--phone P] [--start] [--release] [--no-build] [-- APP ARGS]
                        build for the phone's platform, install and launch it (--start: boot the phone if off)
   test [DIR] [--phone P] [--start] [--secs N] [--shot OUT.png]
@@ -118,7 +118,8 @@ enum Cmd {
         json: bool,
     },
     Build {
-        dir: Option<PathBuf>,
+        /// [DIR] [KEY=VALUE ...]: the project folder and build settings (an Xcode project's, as xcodebuild takes them)
+        args: Vec<String>,
         #[arg(long)]
         phone: Option<String>,
         #[arg(long, conflicts_with = "phone")]
@@ -296,13 +297,17 @@ fn run(cmd: Cmd, raw: &[String]) -> anyhow::Result<i32> {
             }
             0
         }
-        Cmd::Build { dir: d, phone, platform, release } => {
+        Cmd::Build { args, phone, platform, release } => {
+            let (settings, dirs): (Vec<String>, Vec<String>) = args.into_iter().partition(|a| dev::xcodebuild::args::is_setting(a));
+            if dirs.len() > 1 {
+                anyhow::bail!("x86sim dev build: one project folder, not {} ({})", dirs.len(), dirs.join(" "));
+            }
             let platform = match (platform, phone) {
                 (Some(p), _) => p,
                 (None, Some(ph)) => dev::pick_phone(Some(&ph))?.platform,
                 (None, None) => "ios".into(),
             };
-            let app = dev::build(&dir(d), &dev::BuildOpts { platform, release }, &mut |l| eprintln!("{l}"))?;
+            let app = dev::build(&dir(dirs.into_iter().next().map(PathBuf::from)), &dev::BuildOpts { platform, release, settings }, &mut |l| eprintln!("{l}"))?;
             println!("{}", app.display());
             0
         }

@@ -8,8 +8,10 @@ use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// In the dev home, with the toolchain it serves: one under $HOME (~/.local/lib) was shared by every dev home, so a
+/// test's setup rewrote the user's, and a fresh dev home's check passed on it and skipped the links (#494, #496)
 pub fn compat_dir() -> PathBuf {
-    super::super::home().join(".local/lib/curses-narrow-compat")
+    super::super::dev_home().join("curses-narrow-compat")
 }
 
 const LIB_DIRS: &[&str] = &["/usr/lib", "/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/lib64", "/lib", "/lib/x86_64-linux-gnu"];
@@ -69,7 +71,7 @@ pub fn compat(root: &Path, say: &mut dyn FnMut(&str)) -> Result<()> {
         missing.remove(&py);
         say(&format!("  lldb needs {py}: x86sim dev setup lldb"));
     }
-    anyhow::ensure!(missing.is_empty(), "still unresolved (no wide twin on this host): {}", missing.into_iter().collect::<Vec<_>>().join(", "));
+    anyhow::ensure!(missing.is_empty(), "still unresolved (no wide twin on this host): {}; the system packages: {}", missing.into_iter().collect::<Vec<_>>().join(", "), crate::dev::status::packages_command());
     say("  all sonames resolve");
     Ok(())
 }

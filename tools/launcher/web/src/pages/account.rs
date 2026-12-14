@@ -245,7 +245,14 @@ fn use_signed_in_toast(data: Poll<Value>) {
 /// Check: asks Apple again whether the session still works. Busy from the press until the server answers (the answer is
 /// the new view, `onanswer`) and while the view says a check runs
 #[component]
-fn AccountCheck(checking: bool, onanswer: EventHandler<Value>, #[props(default = "btn outline sm".to_string())] class: String, #[props(default)] onpress: EventHandler<()>) -> Element {
+fn AccountCheck(
+    checking: bool,
+    onanswer: EventHandler<Value>,
+    #[props(default = "btn outline sm".to_string())] class: String,
+    #[props(default)] onpress: EventHandler<()>,
+    #[props(default = "Check".to_string(), into)] label: String,
+    #[props(default = "Check the Apple Account".to_string(), into)] aria_label: String,
+) -> Element {
     let mut req = use_action(|| async move { api::post("/api/hub/account/check", json!({})).await });
     use_effect(move || match req.value() {
         Some(Ok(v)) => onanswer.call(v.read().clone()),
@@ -253,7 +260,7 @@ fn AccountCheck(checking: bool, onanswer: EventHandler<Value>, #[props(default =
         None => {}
     });
     rsx! {
-        CheckButton { label: "Check", class, aria_label: "Check the Apple Account", busy: req.pending() || checking,
+        CheckButton { label, class, aria_label, busy: req.pending() || checking,
             onclick: move |_| {
                 onpress.call(());
                 req.call();
@@ -288,7 +295,15 @@ pub fn AccountSection() -> Element {
                 }
             },
             SrOnly { text: announce(&a.run), live: true }
-            if let Some(e) = a.error.clone() { div { class: "px-4 py-3", ErrorLine { text: e } } }
+            // the error's action: ask again (the section's Check above stays in place, so a check that ends in this
+            // error keeps its focus; this one is named apart)
+            if let Some(e) = a.error.clone() {
+                div { class: "px-4 py-3",
+                    ErrorLine { text: e,
+                        action: rsx! { AccountCheck { checking: a.checking, class: "btn outline xs", label: "Check again", aria_label: "Check the Apple Account again", onanswer: move |v| data.set(v) } }
+                    }
+                }
+            }
             if a.signed_in {
                 Row { icon: (if a.expired { "user-round" } else { "user-round-check" }), title: a.apple_id.clone(), detail: format!("Signed in {}", a.signed_in_on),
                     tip: if a.store == "keyring" { "Kept in the Secret Service keyring" } else { "Kept in a 0600 file in ~/.config/x86sim" },
@@ -331,7 +346,9 @@ pub fn XcodeDialog(xcode: u64, onclose: EventHandler<()>, onstart: EventHandler<
             },
             div { class: "flex flex-col gap-3",
                 SrOnly { text: announce(&a.run), live: true }
-                if let Some(e) = a.error.clone() { ErrorLine { text: e } }
+                if let Some(e) = a.error.clone() {
+                    ErrorLine { text: e, action: rsx! { AccountCheck { checking: a.checking, class: "btn outline xs", onanswer: move |v| data.set(v) } } }
+                }
                 // a check of a signed-in account keeps what it shows (Check is busy): the focused Check stays in place
                 if a.terms_ok && (!a.known || (a.checking && !a.running && !a.signed_in)) { Busy { text: "Checking the Apple Account…" } }
                 else if a.signed_in && a.downloads_ok {

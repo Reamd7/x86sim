@@ -9,6 +9,11 @@
 //!     (default 30) after the first GRACE s: a slow boot is a busy one; a hung one sits in its run loops (a lost Mach
 //!     message or wakeup, a fresh device's LaunchServices database).
 //!
+//! Both clocks (no CPU, no new process) run at a tenth of their speed while the host is loaded (its 1-minute load at
+//! least its CPUs: runnable and disk-waiting tasks both count, crate::limits::load1): a phone waiting on a page read or
+//! for a CPU there is not stalled (#451). A stall is declared only when the host has spare CPU, or after ten times the
+//! wait.
+//!
 //! At home, its input must come up too (health.rs: the input socket answers and its SimulatorHID is there: Apple's
 //! or x86Sim's own registered with host/indigohid) within `A64_INPUT_WAIT` s (default 60); a phone that reached home with input that never came up (about
 //! one in eight cold pool starts on a loaded 8-core host, reported) is restarted like a stalled one.
@@ -113,12 +118,14 @@ pub fn watch(inst: &Instance, test: bool) -> Verdict {
     let idle_cpu = env_s("A64_STALL_IDLE_CPU", IDLE_CPU);
     let mut mon = instance::Monitor::default();
     let t0 = Instant::now();
-    let (mut framed, mut idle_since): (bool, Option<Instant>) = (false, None);
+    let (mut framed, mut idle_since): (bool, Option<f64>) = (false, None);
     // the names of the processes this boot has run (a respawning one is no progress), and when the last new one came
-    let (mut seen, mut new_at) = (std::collections::HashSet::new(), Instant::now());
+    // (on the load-weighted clock `now`)
+    let (mut seen, mut new_at) = (std::collections::HashSet::new(), 0.0);
+    let (mut now, mut last) = (0.0, Instant::now());
     let mut boot = None;
     loop {
-        let Some(st) = mon.poll(std::slice::from_ref(inst)).into_iter().next() else { return Verdict::Off };
+        let Some(st) = mon.poll_boot(inst) else { return Verdict::Off };
         match st.phase {
             Phase::Running if !test => return home_input(inst),
             Phase::Off | Phase::Stopping if t0.elapsed() > Duration::from_secs(60) || st.phase == Phase::Stopping => return Verdict::Off,
@@ -134,7 +141,9 @@ pub fn watch(inst: &Instance, test: bool) -> Verdict {
             boot = Some(b);
             framed = framed || lit_frame(inst, b - 2.0);
             // the first poll has no CPU figure yet (sampled between polls)
-            let now = Instant::now();
+            let loaded = crate::limits::load1() >= crate::limits::nproc() as f64;
+            now += last.elapsed().as_secs_f64() / if loaded { 10.0 } else { 1.0 };
+            last = Instant::now();
             for p in &st.procs {
                 if seen.insert(p.comm.clone()) {
                     new_at = now;
@@ -145,8 +154,8 @@ pub fn watch(inst: &Instance, test: bool) -> Verdict {
             } else {
                 idle_since = None;
             }
-            let idle_for = idle_since.map(|t| now.duration_since(t).as_secs_f64()).unwrap_or(0.0);
-            if let Some(why) = judge(up, framed, idle_for, now.duration_since(new_at).as_secs_f64(), &lim) {
+            let idle_for = idle_since.map_or(0.0, |t| now - t);
+            if let Some(why) = judge(up, framed, idle_for, now - new_at, &lim) {
                 // a shell that answers its reader is up: its home frame is only not recognised
                 if !test && crate::liveness::check(inst, b).responsive == Some(true) {
                     return home_input(inst);
@@ -158,6 +167,28 @@ pub fn watch(inst: &Instance, test: bool) -> Verdict {
         }
         std::thread::sleep(POLL);
     }
+}
+
+/// <state>/boot-stalled: why this boot stalled, once the watchdog leaves it as it is (the boot removes it when it starts)
+pub fn stall_file(st: &Path) -> PathBuf {
+    st.join("boot-stalled")
+}
+
+/// Why the phone's boot (state dir `st`) stalled and was left as it is (#440): waits for its home screen give up with it
+pub fn stalled(st: &Path) -> Option<String> {
+    std::fs::read_to_string(stall_file(st)).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// A missing pre-translated image: every process translates its code itself, and a boot slows down enough to stall (#499)
+fn image_missing(dev: &Path) -> String {
+    let rt = crate::sim::device_runtime(dev);
+    let p = crate::aot::Paths::new(&crate::sim::jc_for(&rt));
+    let Ok(c) = crate::dyldcache::Cache::open(&rt) else { return String::new() };
+    let img = p.jc.join(crate::key::image_name(&c.uuid_hex(), crate::key::build_id(&p.placement())));
+    if img.exists() {
+        return String::new();
+    }
+    format!("; its pre-translated image {} is missing (x86sim aot --device {} update builds it)", img.display(), dev.file_name().unwrap_or_default().to_string_lossy())
 }
 
 /// When the phone was last restarted for a stall, and why
@@ -180,7 +211,9 @@ pub fn guard(dev: &Path, st: &Path, prefix: &Path) {
     let v = watch(&inst, std::env::var("A64_STALL_TEST").is_ok_and(|v| v == "1"));
     tracing::debug!("{v:?}");
     let Verdict::Stalled(why) = v else { return };
+    let why = why + &image_missing(dev);
     if restarted_recently(dev) {
+        let _ = std::fs::write(stall_file(st), format!("stalled again ({why}) within {:.0} s of a restart for a stall: left as it is (see {})\n", env_s("A64_STALL_COOLDOWN", 600.0), st.join("bootwatch.log").display()));
         return tracing::warn!("{}: stalled again ({why}), within {:.0} s of the last restart: left as it is", inst.name, env_s("A64_STALL_COOLDOWN", 600.0));
     }
     note_restart(dev, &why);

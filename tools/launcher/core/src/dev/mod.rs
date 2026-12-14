@@ -108,6 +108,22 @@ pub fn work_dir() -> PathBuf {
     scratch().join("dev")
 }
 
+/// A directory removed when dropped
+pub(crate) struct TempDir(pub PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(crate) fn tempdir(parent: &Path, prefix: &str) -> Result<TempDir> {
+    let d = parent.join(format!("{prefix}.{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d)?;
+    Ok(TempDir(d))
+}
+
 fn settings_path() -> PathBuf {
     xdg("XDG_CONFIG_HOME", ".config").join("x86sim/develop.json")
 }
@@ -125,6 +141,38 @@ fn swiftpm_dir() -> PathBuf {
 
 pub fn sdk_bundle() -> PathBuf {
     swiftpm_dir().join("swift-sdks/darwin.artifactbundle")
+}
+
+/// A platform's dir in a Darwin SDK bundle: BUNDLE/Developer/Platforms/PLAT.platform (PLAT as Xcode names it:
+/// iPhoneSimulator, MacOSX)
+pub fn platform_dir(bundle: &Path, plat: &str) -> PathBuf {
+    bundle.join("Developer/Platforms").join(format!("{plat}.platform"))
+}
+
+/// The dir of a platform's SDKs in a Darwin SDK bundle (PLAT.sdk, PLAT<version>.sdk)
+pub fn sdks_dir(bundle: &Path, plat: &str) -> PathBuf {
+    platform_dir(bundle, plat).join("Developer/SDKs")
+}
+
+/// A platform's SDK in a Darwin SDK bundle: .../Developer/SDKs/PLAT.sdk
+pub fn sdk_path(bundle: &Path, plat: &str) -> PathBuf {
+    sdks_dir(bundle, plat).join(format!("{plat}.sdk"))
+}
+
+/// The Darwin SDK bundle a build and its tools use: the one it was handed ($SWEETPAD_DARWIN_SDK, $DARWIN_SDK_BUNDLE;
+/// the xcodebuild stand-in sets both for Swift Build), else the registered one (sdk_bundle())
+pub fn darwin_bundle() -> PathBuf {
+    ["SWEETPAD_DARWIN_SDK", "DARWIN_SDK_BUNDLE"].iter().find_map(|k| std::env::var_os(k).filter(|v| !v.is_empty())).map(PathBuf::from).unwrap_or_else(sdk_bundle)
+}
+
+/// darwin_bundle() when it is there; else why not, as a build says it
+pub fn darwin_bundle_dir() -> std::result::Result<PathBuf, String> {
+    let b = darwin_bundle();
+    if b.is_dir() {
+        Ok(b)
+    } else {
+        Err(format!("no Darwin SDK bundle at {} (x86sim dev setup sdk registers it in SwiftPM's swift-sdks)", b.display()))
+    }
 }
 
 /// The environment the toolchain runs with: x86Sim's own Swift (if installed) and ~/.local/bin (xtool, rcodesign,
@@ -183,6 +231,18 @@ pub(crate) fn output(prog: &Path, args: &[&str]) -> Option<String> {
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).to_string())
 }
 
+/// Runs C, its output as it is: an error unless it succeeded
+pub(crate) fn sh(c: &mut Command) -> Result<()> {
+    let s = c.status().with_context(|| format!("running {:?}", c.get_program()))?;
+    anyhow::ensure!(s.success(), "{:?} failed ({s})", c.get_program());
+    Ok(())
+}
+
+/// Runs C, its output as it is: its exit code (1 when a signal ended it)
+pub(crate) fn exit_code(c: &mut Command) -> Result<i32> {
+    Ok(c.status().with_context(|| format!("running {}", c.get_program().to_string_lossy()))?.code().unwrap_or(1))
+}
+
 /// The installed Swift: (path, version) of the swift on env()'s PATH
 pub fn swift() -> Option<(PathBuf, String)> {
     let p = which("swift")?;
@@ -191,11 +251,20 @@ pub fn swift() -> Option<(PathBuf, String)> {
     Some((p, ver))
 }
 
-/// /etc/os-release's ID, ID_LIKE, VERSION_ID
-pub(crate) fn linux_id() -> (String, String, String) {
-    let s = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
-    let get = |k: &str| s.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).unwrap_or("").trim_matches('"').to_string();
-    (get("ID"), get("ID_LIKE"), get("VERSION_ID"))
+/// /etc/os-release's text ("" without one)
+pub(crate) fn os_release() -> String {
+    std::fs::read_to_string("/etc/os-release").unwrap_or_default()
+}
+
+/// KEY's value in an os-release text, unquoted ("" when it has none)
+pub(crate) fn os_release_value(s: &str, key: &str) -> String {
+    s.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).unwrap_or("").trim_matches(['"', '\'']).to_string()
+}
+
+/// /etc/os-release's ID, ID_LIKE
+pub(crate) fn linux_id() -> (String, String) {
+    let s = os_release();
+    (os_release_value(&s, "ID"), os_release_value(&s, "ID_LIKE"))
 }
 
 /// Runs a command with its output passed to `say` line by line (stdout and stderr together). Returns the exit code.
@@ -381,11 +450,13 @@ pub fn new_project(name: &str, parent: &Path, say: &mut dyn FnMut(&str)) -> Resu
 // ---------------------------------------------------------------------------------------------------------------
 // build and run
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct BuildOpts {
     /// ios, tvos, watchos, xros (a phone's Instance::platform)
     pub platform: String,
     pub release: bool,
+    /// KEY=VALUE build settings for an Xcode project's build, as xcodebuild takes them
+    pub settings: Vec<String>,
 }
 
 /// One Swift build at a time on this computer (they are heavy): an flock on the work dir's build.lock
@@ -413,6 +484,7 @@ impl Drop for BuildLock {
 /// work_dir()/build-<name>.log. Returns the .app.
 pub fn build(dir: &Path, o: &BuildOpts, say: &mut dyn FnMut(&str)) -> Result<PathBuf> {
     let p = project(dir)?;
+    anyhow::ensure!(o.settings.is_empty() || p.kind.is_xcode() || p.kind.is_shell(), "{}: build settings ({}) apply to Xcode projects only (this one: {})", p.dir.display(), o.settings.join(" "), p.kind);
     // what x86sim dev setup installs, checked here so the error names the setup step
     match p.kind {
         Kind::Rust if o.platform == "ios" => {
@@ -432,7 +504,7 @@ pub fn build(dir: &Path, o: &BuildOpts, say: &mut dyn FnMut(&str)) -> Result<Pat
         }
         _ => {}
     }
-    let app = logged(&p, say, |say| build::build(&p, &o.platform, false, o.release, say))?;
+    let app = logged(&p, say, |say| build::build(&p, &o.platform, false, o.release, &o.settings, say))?;
     remember(&p.dir, None);
     Ok(app)
 }
@@ -440,7 +512,7 @@ pub fn build(dir: &Path, o: &BuildOpts, say: &mut dyn FnMut(&str)) -> Result<Pat
 /// An unsigned device build (React Native / Expo: what `x86sim dev device` signs and installs with xtool; Rust, .NET)
 pub fn device_build(dir: &Path, release: bool, say: &mut dyn FnMut(&str)) -> Result<PathBuf> {
     let p = project(dir)?;
-    logged(&p, say, |say| build::build(&p, "ios", true, release, say))
+    logged(&p, say, |say| build::build(&p, "ios", true, release, &[], say))
 }
 
 /// A build under the build lock, its output to `say` and to work_dir()/build-<name>.log
@@ -526,7 +598,7 @@ pub fn run(dir: &Path, inst: &Instance, o: &RunOpts, say: &mut dyn FnMut(&str)) 
     let app = if o.no_build {
         p.app.clone().context("no earlier build (xtool/<App>.app, target/ios-sim/<App>.app for Rust): build first")?
     } else {
-        build(&p.dir, &BuildOpts { platform: inst.platform.clone(), release: o.release }, say)?
+        build(&p.dir, &BuildOpts { platform: inst.platform.clone(), release: o.release, ..Default::default() }, say)?
     };
     let bundle_id = crate::apps::bundle_id(&app).unwrap_or(p.bundle_id.clone());
     // a Debug React Native / Expo build loads its JavaScript from Metro
@@ -622,6 +694,9 @@ pub fn passthrough(verb: &str, dir: &Path, args: &[String]) -> Result<Command> {
 pub fn pick_phone(key: Option<&str>) -> Result<Instance> {
     let names = || crate::instance::list().iter().map(|i| i.name.clone()).collect::<Vec<_>>().join(", ");
     if let Some(k) = key.filter(|k| !k.is_empty()) {
+        if let Some(e) = crate::instance::ambiguous_error(k) {
+            anyhow::bail!(e);
+        }
         return crate::instance::find(k).ok_or_else(|| anyhow::anyhow!("no device {k:?} (devices: {})", names()));
     }
     let running: Vec<_> = crate::instance::summaries_unprobed(0).into_iter().filter(|s| s.state != "off").collect();
@@ -659,8 +734,8 @@ pub fn mcp_tools() -> Vec<serde_json::Value> {
         json!({"name": "dev_new", "description": "Make a new SwiftUI app project (xtool new) in parent (default: ~/x86sim-apps), set up for every simulator platform. Returns its directory.",
                "inputSchema": {"type": "object", "properties": {"name": {"type": "string", "description": "a Swift identifier, e.g. HelloApp"}, "parent": {"type": "string"}}, "required": ["name"]}}),
         json!({"name": "dev_projects", "description": "Recently built app projects: name, kind, bundle id, directory, last build.", "inputSchema": {"type": "object", "properties": {}}}),
-        json!({"name": "dev_build", "description": "Build an app project for the simulator (xtool: xtool dev build, then the app laid out as Xcode does, icon included; an .xcodeproj / .xcworkspace: Swift Build; React Native / Expo: CocoaPods + xcbuild; a Rust cargo package: cargo for aarch64-apple-ios-sim; .NET for iOS: NativeAOT; Kotlin Multiplatform: the shared framework linked, then the xtool app; Flutter: a debug build with the simulator's JIT engine, as flutter run on a Mac, release refused), for a device's platform (or platform: ios, tvos, watchos, xros). Returns the .app path and the build log's tail.",
-               "inputSchema": {"type": "object", "properties": {"project": project, "phone": phone, "platform": {"type": "string", "enum": ["ios", "tvos", "watchos", "xros"]}, "release": {"type": "boolean"}}, "required": ["project"]}}),
+        json!({"name": "dev_build", "description": "Build an app project for the simulator (xtool: xtool dev build, then the app laid out as Xcode does, icon included; an .xcodeproj / .xcworkspace: Swift Build; React Native / Expo: CocoaPods + xcbuild; a Rust cargo package: cargo for aarch64-apple-ios-sim; .NET for iOS: NativeAOT; Kotlin Multiplatform: the shared framework linked, then the xtool app; Flutter: a debug build with the simulator's JIT engine, as flutter run on a Mac, release refused), for a device's platform (or platform: ios, tvos, watchos, xros). settings: KEY=VALUE build settings for an Xcode project's build, as xcodebuild takes them. Returns the .app path and the build log's tail.",
+               "inputSchema": {"type": "object", "properties": {"project": project, "phone": phone, "platform": {"type": "string", "enum": ["ios", "tvos", "watchos", "xros"]}, "release": {"type": "boolean"}, "settings": {"type": "array", "items": {"type": "string"}}}, "required": ["project"]}}),
         json!({"name": "dev_run", "description": "Build an app project for a device, install it and launch it (the edit-build-run loop). start=true boots the device first when it is off (minutes). args go to the app. Returns the bundle id, the install / launch answers and the log's tail.",
                "inputSchema": {"type": "object", "properties": {"project": project, "phone": phone, "start": {"type": "boolean"}, "release": {"type": "boolean"}, "no_build": {"type": "boolean"}, "args": args}, "required": ["project"]}}),
         json!({"name": "dev_test", "description": "Smoke-test an app project on a device: build, install, launch, wait secs (default 10), check it is still running, take a screenshot (PNG path in the answer). passed=false when the app died.",
@@ -759,7 +834,7 @@ pub fn mcp_call(name: &str, a: &serde_json::Value) -> Result<serde_json::Value> 
             } else {
                 "ios".into()
             };
-            let r = build(Path::new(&s("project")), &BuildOpts { platform, release: a["release"].as_bool().unwrap_or(false) }, &mut |l| log.push(l.to_string()));
+            let r = build(Path::new(&s("project")), &BuildOpts { platform, release: a["release"].as_bool().unwrap_or(false), settings: strs("settings") }, &mut |l| log.push(l.to_string()));
             let app = with_tail(r, &log)?;
             json!({"app": app, "bundle_id": crate::apps::bundle_id(&app), "log_tail": last_lines(&log, 25)})
         }
@@ -835,6 +910,15 @@ pub fn mcp_call(name: &str, a: &serde_json::Value) -> Result<serde_json::Value> 
 mod tests {
     use super::Lines;
 
+    /// The SDK bundle's layout, as Xcode's Developer dir has it
+    #[test]
+    fn sdk_paths() {
+        let b = std::path::Path::new("/b");
+        assert_eq!(super::platform_dir(b, "iPhoneOS"), std::path::Path::new("/b/Developer/Platforms/iPhoneOS.platform"));
+        assert_eq!(super::sdks_dir(b, "MacOSX"), std::path::Path::new("/b/Developer/Platforms/MacOSX.platform/Developer/SDKs"));
+        assert_eq!(super::sdk_path(b, "XRSimulator"), std::path::Path::new("/b/Developer/Platforms/XRSimulator.platform/Developer/SDKs/XRSimulator.sdk"));
+    }
+
     fn split(out: &[u8]) -> Vec<String> {
         let mut v = vec![];
         let mut l = Lines::default();
@@ -865,5 +949,17 @@ mod tests {
         assert_eq!(v[101], "[Installing SDKs] 100%");
         assert_eq!(v.last().unwrap(), "[Cleaning up]");
         assert!(v.iter().all(|l| !l.contains('\r')));
+    }
+
+    /// A command that must succeed (sh) and one whose code is the answer (exit_code); a program that is not there is
+    /// an error naming it
+    #[test]
+    fn run_helpers() {
+        use std::process::Command;
+        assert!(super::sh(&mut Command::new("true")).is_ok());
+        assert!(super::sh(&mut Command::new("false")).unwrap_err().to_string().contains("\"false\" failed"));
+        assert_eq!(super::exit_code(Command::new("sh").args(["-c", "exit 3"])).unwrap(), 3);
+        let missing = super::exit_code(&mut Command::new("x86sim-no-such-program")).unwrap_err();
+        assert!(format!("{missing:#}").starts_with("running x86sim-no-such-program"), "{missing:#}");
     }
 }

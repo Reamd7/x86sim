@@ -3,8 +3,8 @@
 //! (Project.swift; the project is written by XcodeGen). Each lives in $XDG_DATA_HOME/omarchy-apple-dev/NAME/NAME-<version>
 //! with `current` pointing at it.
 use super::super::status::Piece;
-use super::super::{assets, data_dir, pins, stream, which};
-use super::pods::{sh, tempdir};
+use super::super::{assets, data_dir, pins, stream, tempdir, which};
+use crate::dev::sh;
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -279,7 +279,7 @@ mod tests {
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(other.join("xcodegen"), "").unwrap();
         let unreadable = src.join("SettingPresets/Products/application.yml");
-        std::fs::set_permissions(&unreadable, std::os::unix::fs::PermissionsExt::from_mode(0)).unwrap();
+        std::fs::set_permissions(&unreadable, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
         if std::fs::File::open(&unreadable).is_err() {
             assert!(add_setting_presets(&src, &other).is_err());
             assert_eq!(install_state(xcodegen, &other), Install::NoPresets);

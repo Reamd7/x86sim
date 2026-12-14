@@ -91,20 +91,32 @@ fn dv(p: impl AsRef<Path>) -> String {
     format!("{DV}{}", p.as_ref().display())
 }
 
-/// A plist written as XML with its keys sorted at every level (as the devices' tools always wrote them)
-pub fn write_xml(path: &Path, v: impl Into<Value>) -> Result<()> {
-    let mut v = v.into();
+/// A plist as XML with its keys sorted at every level and a newline at the end (as the devices' tools and Python's
+/// plistlib write it)
+pub fn xml(mut v: Value) -> Result<Vec<u8>> {
     sort_keys(&mut v);
     let mut b = vec![];
     v.to_writer_xml(&mut b)?;
     b.push(b'\n');
-    std::fs::write(path, b).with_context(|| path.display().to_string())
+    Ok(b)
 }
 
+/// [`xml`] written to `path`
+pub fn write_xml(path: &Path, v: impl Into<Value>) -> Result<()> {
+    std::fs::write(path, xml(v.into())?).with_context(|| path.display().to_string())
+}
+
+/// A binary plist with its keys sorted at every level
 pub fn write_binary(path: &Path, v: impl Into<Value>) -> Result<()> {
     let mut v = v.into();
     sort_keys(&mut v);
     v.to_file_binary(path).with_context(|| path.display().to_string())
+}
+
+/// `v` with its keys sorted at every level
+pub fn sorted(mut v: Value) -> Value {
+    sort_keys(&mut v);
+    v
 }
 
 fn sort_keys(v: &mut Value) {
@@ -118,8 +130,14 @@ fn sort_keys(v: &mut Value) {
     }
 }
 
+/// A property list file's top dictionary (XML or binary); None when it is missing, unreadable or no dictionary
 pub fn read_dict(path: &Path) -> Option<Dictionary> {
     Value::from_file(path).ok()?.into_dictionary()
+}
+
+/// [`read_dict`] with the reason it failed
+pub fn load_dict(path: &Path) -> Result<Dictionary> {
+    Value::from_file(path).with_context(|| format!("reading {}", path.display()))?.into_dictionary().with_context(|| format!("{} is not a dictionary", path.display()))
 }
 
 fn dict<const N: usize>(kv: [(&str, Value); N]) -> Dictionary {
@@ -681,12 +699,16 @@ fn runtime_job(c: &Ctx, flags: &mut Flags, job: &str, angels: &Path, udid: &str,
     write_xml(&dst.join(format!("{job}.plist")), v)
 }
 
-/// The device's own folder of angels inside its runtime's LaunchAngels: `.x86sim-<device folder>`
+/// The device's own folder of angels inside its runtime's LaunchAngels: `.x86sim-<hash of the device's path>-<device
+/// folder>`, so devices of the same name in other checkouts sharing the runtime never take each other's (#500)
 pub fn angels_dir(runtime: &Path, dev: &Path) -> PathBuf {
-    realpath(&runtime.join("System/Library/LaunchAngels")).join(format!("{ANGELS_PREFIX}{}", realpath(dev).file_name().unwrap_or_default().to_string_lossy()))
+    use std::os::unix::ffi::OsStrExt;
+    let dev = realpath(dev);
+    let name = format!("{:08x}-{}", crate::key::fnv32(dev.as_os_str().as_bytes()), dev.file_name().unwrap_or_default().to_string_lossy());
+    realpath(&runtime.join("System/Library/LaunchAngels")).join(format!("{ANGELS_PREFIX}{name}"))
 }
 
-/// [`angels_dir`]'s name before the device folder
+/// [`angels_dir`]'s name before the hash
 pub const ANGELS_PREFIX: &str = ".x86sim-";
 
 /// Makes or refreshes `dev` with these jobs; returns its UDID. `dev` must be a device already (crate::sim::is_device:
@@ -717,6 +739,11 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     let _ = std::fs::remove_dir_all(dev.join("LaunchAngels"));
     let angels = angels_dir(&runtime, &dev);
     let _ = std::fs::remove_dir_all(&angels);
+    // this device's from before #500 (`.x86sim-<device folder>`)
+    let legacy = angels.with_file_name(format!("{ANGELS_PREFIX}{}", dev.file_name().unwrap_or_default().to_string_lossy()));
+    if crate::devdelete::angels_owner(&legacy).is_some_and(|o| o == dev) {
+        let _ = std::fs::remove_dir_all(&legacy);
+    }
     std::fs::create_dir_all(&angels)?;
     let ring = frame_ring(env, &dev);
     // simctl's app commands: Apple's CoreSimulatorBridge or x86Sim's own in host/openurl (applesim::bridge), as the boot
@@ -819,7 +846,7 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
         if metal_all {
             names.push("com.apple.metal.simulator".into());
         }
-        let mtlvk = env.val("X86SIM_MTLVK_SOCKET").map(String::from).unwrap_or_else(|| state.join("mtlvk.sock").display().to_string());
+        let mtlvk = env.val("X86SIM_MTLVK_SOCKET").map(String::from).unwrap_or_else(|| crate::rundir::sockets(&state).join("mtlvk.sock").display().to_string());
         let mut menv = strings([("X86SIM_METAL_NAMES", &names.join(",")), ("OS_ACTIVITY_MODE", "disable"), ("X86SIM_MTLVK_SOCKET", &mtlvk)]);
         menv.extend(["X86SIM_VKMTL_LOG", "X86SIM_VKMTL_DUMP", "X86SIM_METAL_PROFILE"].into_iter().filter_map(|k| Some((k.to_string(), env.val(k)?.to_string()))));
         // RunAtLoad: started on demand under the JIT, CoreAnimation could time out waiting for it
@@ -861,7 +888,7 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     let host = |rel: &str| c.host_path(rel).map(dv);
     let rt = dv(realpath(&runtime));
     let home = dv(&data);
-    let audio_socket = env.val("X86SIM_AUDIO_SOCKET").map(String::from).unwrap_or_else(|| state.join("simaudio.sock").display().to_string());
+    let audio_socket = env.val("X86SIM_AUDIO_SOCKET").map(String::from).unwrap_or_else(|| crate::rundir::sockets(&state).join("simaudio.sock").display().to_string());
     // libsimshim (stand-ins for host services), libsimaudio (the audio devices), X86SIM_INSERT (diagnostics)
     let insert: Vec<String> = [host("host/simshim/compat/libsimshim.dylib"), host("host/simaudio/libsimaudio.dylib")]
         .into_iter()
@@ -919,7 +946,7 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     }
     let boot_time = std::fs::metadata(&data)?.modified()?.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let (version, build) = system_version(&runtime, "ProductVersion").zip(system_version(&runtime, "ProductBuildVersion")).unwrap_or_else(|| ("27.0".into(), "24A434".into()));
-    let name = std::fs::read_to_string(dev.join("name")).map(|n| n.trim().to_string()).ok().filter(|n| !n.is_empty()).unwrap_or_else(|| "x86sim".into());
+    let name = crate::instance::name_file(&dev).unwrap_or_else(|| "x86sim".into());
     for (k, v) in [
         ("SIMULATOR_UDID", udid.clone()),
         ("SIMULATOR_DEVICE_NAME", name),
@@ -947,10 +974,6 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     }
     if iosurfaced.is_none() {
         sim.put("IOSURFACE_REMOTE_EMULATED", "1".into());
-    }
-    // metalhostd runs in the simulator: simshim skips sim2host framing for com.apple.metal.simulator*
-    if !metal.is_empty() {
-        sim.put("X86SIM_METAL_IN_SIM", "1".into());
     }
     for k in ["X86SIM_SIMSHIM_XPC_LOG", "X86SIM_SHIMLOG"] {
         if env.val(k).is_some() {
@@ -1079,6 +1102,32 @@ fn fit_display(caps: &mut serde_json::Value, dt: &DevType) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plist_files_read_and_write_sorted() {
+        let d = std::env::temp_dir().join(format!("mksim-plist-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("Mac.app/Contents")).unwrap();
+        let inner = dict([("z", Value::from(1)), ("a", Value::from(2))]);
+        let top = dict([("b", Value::Dictionary(inner)), ("CFBundleIdentifier", Value::from("com.example.x"))]);
+        // XML: keys sorted at every level, a newline at the end; binary: sorted too
+        let x = String::from_utf8(xml(Value::Dictionary(top.clone())).unwrap()).unwrap();
+        assert!(x.ends_with("</plist>\n"));
+        let at = |k: &str| x.find(&format!("<key>{k}</key>")).unwrap();
+        assert!(at("CFBundleIdentifier") < at("b") && at("a") < at("z"));
+        write_xml(&d.join("Info.plist"), top.clone()).unwrap();
+        write_binary(&d.join("Mac.app/Contents/Info.plist"), top).unwrap();
+        assert_eq!(load_dict(&d.join("Info.plist")).unwrap().keys().collect::<Vec<_>>(), ["CFBundleIdentifier", "b"]);
+        assert_eq!(read_dict(&d.join("Mac.app/Contents/Info.plist")).unwrap()["b"].as_dictionary().unwrap().keys().collect::<Vec<_>>(), ["a", "z"]);
+        // the bundle id of an app (XML) and, through Contents/, of a macOS bundle (binary)
+        assert_eq!(crate::apps::bundle_id(&d).as_deref(), Some("com.example.x"));
+        assert_eq!(crate::apps::bundle_id(&d.join("Mac.app/Contents")).as_deref(), Some("com.example.x"));
+        // a missing file, or a plist that is no dictionary: None, and an error that names the file
+        std::fs::write(d.join("list.plist"), xml(Value::Array(vec![])).unwrap()).unwrap();
+        assert!(read_dict(&d.join("list.plist")).is_none() && read_dict(&d.join("none.plist")).is_none());
+        assert!(format!("{:#}", load_dict(&d.join("list.plist")).unwrap_err()).contains("list.plist is not a dictionary"));
+        assert!(format!("{:#}", load_dict(&d.join("none.plist")).unwrap_err()).contains("reading "));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn udid_is_uuid5_of_the_path() {
