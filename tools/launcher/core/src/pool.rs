@@ -1431,42 +1431,30 @@ pub fn renew(pool: &str, phone: &str, ttl_s: u64) -> Result<u64> {
 /// `pool prune` / `pool up` deal with it.
 pub fn reset_worker(pool: &str, id: &str, mode: &str, apps_at_take: &[String], watch_apps_at_take: &[String]) -> Result<()> {
     let r = reset_member(pool, id, mode, apps_at_take, watch_apps_at_take);
-    let me = std::process::id();
-    match &r {
-        // Publish completion under the same lock as the handoff. A waiter
-        // need not wait for a later status poll to reap a successful worker.
-        Ok(()) => with_state(pool, |st| {
-            if let Some(m) = st.members.get_mut(id) {
-                finish_reset(m, me);
-            }
-            Ok(())
-        })?,
-        Err(e) => with_state(pool, |st| {
-            let Some(m) = st.members.get_mut(id).filter(|m| m.state == "resetting" && m.worker == Some(me)) else { return Ok(()) };
-            let gone = std::iter::once(id).chain(m.watch.as_deref()).any(|d| !var_dir(d).join("sim.env").is_file());
-            m.note = format!("{}; reset {mode} failed: {e:#}", m.note);
-            if gone {
-                m.state = "broken".into();
-                m.lease = None;
-                m.worker = None;
-                m.worker_start = None;
-                m.note += "; no device left (x86sim pool prune drops it, pool up N makes it again)";
-            }
-            Ok(())
-        })?,
-    }
+    // settled here, under the lock a take waits on (reap does it for a worker that was killed)
+    with_state(pool, |st| {
+        if let Some(m) = st.members.get_mut(id) {
+            finish_reset(m, std::process::id(), r.as_ref().err().map(|e| format!("reset {mode} failed: {e:#}")));
+        }
+        Ok(())
+    })?;
     r
 }
 
-fn finish_reset(m: &mut Member, worker: u32) {
+/// The reset worker's end: settles the member it still resets (not a later lease, nor another worker's reset), with why
+/// it failed in its note
+fn finish_reset(m: &mut Member, worker: u32, failed: Option<String>) {
     if m.state != "resetting" || m.worker != Some(worker) {
         return;
+    }
+    if let Some(why) = failed {
+        m.note = format!("{}; {why}", m.note);
     }
     settle_reset(m);
 }
 
-/// Shared by the worker and the fallback reaper. A worker killed mid
-/// re-clone may leave no device; never publish that member as free.
+/// A member whose reset ended (its worker's end, or reap's for a worker that was killed): free, or broken when the
+/// reset left it (or its watch) no device, e.g. a re-clone cut short: never handed out
 fn settle_reset(m: &mut Member) {
     let gone = std::iter::once(m.id.as_str()).chain(m.watch.as_deref()).any(|id| !var_dir(id).join("sim.env").is_file());
     m.state = if gone { "broken" } else { "free" }.into();
@@ -2151,15 +2139,17 @@ mod tests {
     #[test]
     fn stale_reset_completion_never_frees_a_later_lease_or_a_new_worker() {
         let mut m = Member { id: "device-a64-gone-fixture".into(), state: "leased".into(), ..Default::default() };
-        finish_reset(&mut m, 42);
+        finish_reset(&mut m, 42, None);
         assert_eq!(m.state, "leased");
         m.state = "resetting".into();
         m.worker = Some(43);
         m.worker_start = Some(100);
-        finish_reset(&mut m, 42);
+        finish_reset(&mut m, 42, Some("reset apps failed: x".into()));
         assert_eq!(m.state, "resetting");
-        finish_reset(&mut m, 43);
+        assert_eq!(m.note, "");
+        finish_reset(&mut m, 43, Some("reset apps failed: x".into()));
         assert_eq!(m.state, "broken");
+        assert!(m.note.starts_with("; reset apps failed: x; its reset ended with no device left"), "{}", m.note);
         assert_eq!(m.worker, None);
         assert_eq!(m.worker_start, None);
     }
