@@ -255,9 +255,8 @@ fn service(cfg: &Cfg, st: &Path, name: &str, args: &[&std::ffi::OsStr], extra: &
     }
 }
 
-/// A pidfile can name a different phone's x86sim-ctl after PID reuse.
-/// Socket services name their state directory in argv. Jetsam gets it
-/// from the boot environment and takes no socket argument.
+/// The x86sim-ctl of `args` is a host service of state dir `st`: the socket services by the socket in it their argv
+/// names, jetsam (no argument) by its environment's X86SIM_STATE (`state`)
 fn service_of(args: &[String], st: &Path, state: impl FnOnce() -> Option<String>) -> bool {
     let [_, ctl, tool, rest @ ..] = args else { return false };
     if ctl != "ctl" {
@@ -273,8 +272,9 @@ fn service_of(args: &[String], st: &Path, state: impl FnOnce() -> Option<String>
     }
 }
 
-/// The existing sweep for mDNS servers whose pidfiles were overwritten
-/// also covers lost or overwritten files for the other three services.
+/// Ends the boot's host services of state dir `st` (jetsam, mDNS, simaudio, the FoundationModels relay): every
+/// x86sim-ctl that service_of says is one of them, found by its arguments, not its pidfile (one a later boot or a reused
+/// pid made stale named another phone's), pinned before the signal (proc::end_if). Then their pidfiles and sockets go.
 fn stop_services(st: &Path) {
     for p in Proc::all().filter(|p| p.comm() == "x86sim-ctl") {
         proc::end_if(&p, |p| p.comm() == "x86sim-ctl" && service_of(&p.argv(), st, || p.var("X86SIM_STATE")));
