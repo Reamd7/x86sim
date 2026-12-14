@@ -1003,6 +1003,12 @@ fn chunk_state(p: &Paths, m: &Manifest, c: &PlanChunk) -> (String, Vec<String>) 
 // ---------------------------------------------------------------------------------------------------------------
 // Building
 
+/// The pid of a build's progress (Progress::pid) is a running x86sim aot: not a reused pid
+pub fn build_alive(pid: u32) -> bool {
+    let p = crate::boot::proc::Proc(pid);
+    pid != 0 && p.comm().starts_with("x86sim-aot") && !p.zombie()
+}
+
 /// An AOT build's progress (`x86sim aot update --json`: one a line; also <cache>/progress.json)
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Progress {

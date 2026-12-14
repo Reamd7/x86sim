@@ -145,7 +145,7 @@ impl Aot {
     /// The pid of a live run this server didn't start (from progress.json).
     fn external_run(&self) -> Option<u32> {
         let p = self.progress.as_ref()?;
-        (self.child.is_none() && matches!(p.state.as_str(), "planning" | "building" | "assembling") && aot_running(p.pid)).then_some(p.pid)
+        (self.child.is_none() && matches!(p.state.as_str(), "planning" | "building" | "assembling") && aot::build_alive(p.pid)).then_some(p.pid)
     }
 
     /// Check every version again soon (a device stopped, the versions changed).
@@ -390,10 +390,4 @@ fn read_progress(p: &aot::Paths) -> Option<aot::Progress> {
 /// The device whose apps and feature choices a version's image follows: the one saved for it, else its first device.
 fn device_for(rt: &Path, cfg: &aot::Config) -> Option<PathBuf> {
     cfg.device.clone().filter(|d| sim::device_runtime(d) == rt).or_else(|| sim::devices().into_iter().map(|d| d.1).find(|d| sim::device_runtime(d) == rt))
-}
-
-/// The pid is a running x86sim aot (a reused pid is not a run)
-fn aot_running(pid: u32) -> bool {
-    let p = crate::boot::proc::Proc(pid);
-    p.comm().starts_with("x86sim-aot") && !p.zombie()
 }

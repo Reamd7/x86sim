@@ -441,8 +441,7 @@ pub fn run(exe: &Path, args: &[OsString]) -> Result<i32> {
     }
     // and a container a run left up (one killed before its shutdown) is stopped: a run from another namespace (a
     // build's) refuses to join it ("Cannot examine the Darling container"), and nothing else uses it under the lock
-    let pid = std::fs::read_to_string(prefix.join(".init.pid")).ok().and_then(|p| p.trim().parse::<u32>().ok());
-    if pid.is_some_and(|p| Path::new(&format!("/proc/{p}")).exists()) {
+    if crate::boot::container::darlingserver(&prefix).is_some() {
         let _ = quiet(cmd(&["shutdown".as_ref()]));
     }
     let guest = Path::new("/Volumes/SystemRoot").join(exe.strip_prefix("/").unwrap_or(exe));
