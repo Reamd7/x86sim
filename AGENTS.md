@@ -71,8 +71,8 @@ Do not "fix" these by building or committing them; each is deliberate.
   - A commit no AI model touched has none.
 - **Fill a pull request's "AI credit" section with the same `Co-Authored-By:` lines** as its commits, one per model,
   and nothing else (no account of who did what).
-- **Ask contributors for it, but don't hold their pull requests for it.** A review of a pull request without the
-  credit asks for it; the pull request is reviewed and merged as usual.
+- **Don't hold or chase contributors' pull requests for it.** One without the credit is reviewed and merged as usual;
+  reviewers note it to the maintainer, not in the pull request.
 
 ## 6. Start from Apple's simulator
 
