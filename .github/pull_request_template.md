@@ -31,12 +31,13 @@ before/after numbers or screenshots. "CI passes" is not enough. Say what you cou
 
 ## Docs
 
+<!-- Tick only the items this pull request did. Leave the rest unticked, with no note. -->
+
 - [ ] A workaround (something skipped, faked or approximated) has its row in `docs/WORKAROUNDS.md` with the faithful fix
 - [ ] New `X86SIM_*` / `MTLVK_*` knobs are documented (docs and `x86sim.env.example`)
 - [ ] User-visible behaviour is reflected in USAGE / PARITY / ARCHITECTURE as needed
-- [ ] Committed guest binaries were built by the project's scripts (`build/mac-build-arm64-shims.sh`), on Linux
 
 ## AI credit
 
-<!-- Name the AI model(s) that wrote code or made decisions here (the tool or harness needn't be named). Each
-commit ends with a `Co-Authored-By:` trailer for each such model (AGENTS.md rule 5). Write "none" if no AI was used. -->
+<!-- Only the trailer lines, one per model that wrote code or made decisions (the same ones the commits end with,
+AGENTS.md rule 5), e.g. `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. No prose. "none" if no AI was used. -->
