@@ -199,6 +199,11 @@ pub fn join_scope(prefix: &Path, udid: &str) {
     }
 }
 
+/// The darlingserver <prefix>/.init.pid names runs (no /proc scan)
+pub(crate) fn darlingserver_recorded(prefix: &Path) -> bool {
+    recorded_server(prefix).is_some()
+}
+
 /// `x86sim ctl boot inner` (in the scope): warm the page cache with the last boot's hot ranges (A64_PREFETCH_HOT,
 /// read from inside the scope so they count against its IO cap), join the phone's escapees for 90 s (a child, ending
 /// with the darlingserver), then become `timeout A64_TIMEOUT darling shell sh -c <A64_CMDFILE>`.
