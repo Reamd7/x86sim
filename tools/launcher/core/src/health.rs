@@ -127,6 +127,15 @@ pub fn wait_input(inst: &Instance, max: Duration) -> InputState {
     }
 }
 
+/// Whether the phone's app-list service (host/openurl's listapps, simctl.rs) answers within `max`: one request. A
+/// phone whose home screen is drawn may not answer yet for a while after its first boot (#443). A phone booted with no
+/// Bridge (applesim::Bridge::None) has none to wait for.
+pub fn apps_answer(inst: &Instance, max: Duration) -> bool {
+    use crate::applesim::{recorded, Bridge, BRIDGE_USE};
+    recorded(&inst.dir, BRIDGE_USE).and_then(|r| Bridge::parse(&r)).is_some_and(|b| matches!(b, Bridge::None(_)))
+        || crate::simctl::request(&crate::simctl::Dev::new(&inst.dir), "listapps", serde_json::json!({}), max.as_secs().max(1)).is_ok_and(|r| r["ok"] == true)
+}
+
 /// Of a running phone's processes: is backboardd there?
 pub fn has_backboardd(procs: &[Proc]) -> bool {
     procs.iter().any(|p| p.comm == "backboardd")
