@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """x86Sim: every environment knob the code reads (X86SIM_*, MTLVK_*) is documented: named in docs/**/*.md,
-x86sim.env.example or the CLI's help text (tools/launcher/core/src/**/*help*.txt, *usage*.txt).
+x86sim.env.example or the CLI's help text (tools/launcher/core/src/**/*help*.txt, *usage*.txt). Plumbing that x86Sim,
+a build script or a test sets for itself is named in docs/DEVELOPMENT.md's "Internal variables" (a docs/ file too).
 
   tests/ci/env_knobs.py [--base REV]  fail on a knob that is read, undocumented and not in the baseline (nor added to
                                       the baseline since REV: fitlib.base_rev)
@@ -113,7 +114,8 @@ def main():
         path, n = undocumented[k][0]
         error(path, n, f"{k} is read here but documented nowhere: describe it in the docs/*.md that covers this area "
                        f"(docs/USAGE.md for a user setting, docs/DEBUGGING.md for a diagnostic), x86sim.env.example or "
-                       f"the CLI help (tools/launcher/core/src/bin/x86sim_parts/help.txt)")
+                       f"the CLI help (tools/launcher/core/src/bin/x86sim_parts/help.txt); a variable x86Sim sets only "
+                       f"for its own child processes goes in docs/DEVELOPMENT.md's Internal variables")
     gone = sorted(known - set(undocumented))
     if gone:
         warning(BASELINE, "documented or no longer read, remove from the baseline: " + " ".join(gone))

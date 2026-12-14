@@ -119,8 +119,33 @@ against a CPU decoder.
 What a pipeline costs the GPU: `MTLVK_DRAW_STATS=1` counts draws by pipeline name ("vertex/fragment"), and
 `MTLVK_SKIP_PSO=a,b` skips the draws of pipelines whose name holds one of them, to measure a frame without it.
 `SIGUSR1` makes mtlvk print its statistics and the runtime's metrics to its log.
+More mtlvk diagnostics (all in mtlvk's environment, i.e. the launcher's; off when unset):
+- With `MTLVK_DUMP_PASSES`: `MTLVK_DUMP_IDS=<hex id,...>` only passes rendering into one of these textures,
+  `MTLVK_DUMP_RESOLVES` only passes with a resolve texture (either one leaves compute encoders out),
+  `MTLVK_DUMP_AFTER=<s>` nothing until that many seconds after the first pass that would be dumped,
+  `MTLVK_DUMP_SAMPLED_BY=<fragment function>` also the textures the draws of that fragment function sample.
+- `MTLVK_FAILED_DIR=<dir>`: where refused pipelines go (default `var/metal/failed`, relative to mtlvk's working
+  directory).
+- `MTLVK_LOG_PASSES`: every pass, binding and draw on mtlvk's stderr.
+- `MTLVK_TIMING`: per command buffer its encode, commit-to-complete and GPU time, summarised every 300 command
+  buffers; `MTLVK_TIMING=2` adds a line per command buffer (its stages on the GPU clock, its mirror copies).
+- `MTLVK_SKIP_RESOLVE_DRAWS`: skips every draw of passes with a resolve texture; `MTLVK_SKIP_FRAG=a,b` skips, in those
+  passes, the draws whose fragment function is named (exactly) in the list.
+- `MTLVK_MIRROR_CHANGED=0`: a mirror is copied back whole after a command buffer, not only the chunks the GPU changed.
+- `MTLVK_OCCLUSION_HACK` (test, visionOS): pipelines whose fragment function is none, `fsOcclusion` or
+  `fragmentShaderClearAll` write no colour (RealityKit's fsOcclusion writes only a sample mask; Vulkan leaves the
+  attachment undefined, NVIDIA showed black).
+- `MTLVK_PROF_TRIGGER=<file>`: with `MTLVK_MEMSTATS=<s>` and jemalloc preloaded, the file's appearance makes mtlvk
+  remove it and write a jemalloc heap profile (`prof.dump`).
+- Memory: `MTLVK_MMAP_THRESHOLD=<KiB>` (default 256; `0`: glibc's dynamic threshold) and `MTLVK_ARENA_MAX` (default 4;
+  `0`: glibc's 8 per core) for mtlvk's malloc; `MTLVK_FILETRIM=<MB>` (default 8) drops clean file pages once mtlvk's
+  file-backed memory grew that much since the last trim.
+- `MTLVK_IDLE_EXIT=<s>`: mtlvk ends after this long with no client and no running phone naming its socket
+  (default 30; `0`: never).
+
 Optional: `X86SIM_VKMTL_LOG=1` (metalhostd trace), `X86SIM_VKMTL_DUMP=1` (metalhostd saves every metallib it
-receives to `var/metal/captured/`), `X86SIM_METAL_PROFILE=<n>` (hostFeatureProfile, default 10001 =
+receives as `lib-<pid>-<n>.metallib` in its `$HOME/tmp`, the device's `data/tmp`), `X86SIM_METAL_PROFILE=<n>`
+(hostFeatureProfile, default 10001 =
 Mac2 + Common3, no tile shaders), `MTLVK_LOG=1` (mtlvk trace).
 In the guest (libsimshim): every render or compute pipeline `MTLSimDevice` refuses is logged with its functions and the
 compiler's message (the first 30 per process, on the app's stderr: `x86sim launch --console`, `x86sim logs`;

@@ -139,7 +139,14 @@ same GPU share one GPU helper process (mtlvk). On an AMD GPU, give your user rea
 Every device has audio devices. `X86SIM_AUDIO=1` in `x86sim.env` (or the hub's environment) plays a device's
 output on PipeWire and records the host's microphone; without it nothing is played on the host and inputs read
 silence. The browser view plays a device's sound either way (below). How it works:
-[ARCHITECTURE.md](ARCHITECTURE.md#audio-simaudio).
+[ARCHITECTURE.md](ARCHITECTURE.md#audio-simaudio). With `X86SIM_AUDIO=1`, read at boot:
+
+- `X86SIM_AUDIO_VOLUME`: gain on the host, `0`..`1` (default `0.5`).
+- `X86SIM_AUDIO_MIC=0`: inputs read silence while output still plays (default: the host's default source).
+- `X86SIM_AUDIO_PLAYER=pw-cat|pacat`: the player program (default: `pw-cat` when it has `--raw`, else `pacat`).
+
+`X86SIM_AUDIO_LOG=1` (with or without `X86SIM_AUDIO`, at boot): the device's audio driver (libsimaudio) logs calls on its
+objects and unknown properties to each process's stderr.
 
 ### Apple TV screen size
 
@@ -197,6 +204,9 @@ x86sim pool status                            # who holds what, memory per devic
 x86sim pool prune                             # drop members that are no device any more (missing, broken)
 x86sim pool down --delete
 ```
+
+`X86SIM_POOL` names the pool when `--pool` is not given (default `pool`), for the `x86sim pool` commands and the MCP
+pool tools.
 
 - **Leases** end at their TTL (`--ttl`, default 30 min; `pool renew`) or when the holder process exits (`--pid`,
   `--hold-parent`; the MCP server holds with its own process, so a session that ends frees its devices). Any pool

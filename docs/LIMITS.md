@@ -9,7 +9,7 @@ scope with its own caps.
 
 Set once for the whole machine, in `~/.config/x86sim/limits.env` (`x86sim limits set`, or the web hub's
 Settings › Limits, owner only; the badge on the Devices page opens it). `x86sim.env` in a checkout and the environment
-override the file, in that order.
+override the file, in that order. `X86SIM_LIMITS_CONFIG` names another file in its place.
 
 | Setting | Default | What |
 |---|---|---|
@@ -42,6 +42,7 @@ the device's next start.
 | `cpu_weight` | `X86SIM_CPU_WEIGHT` | `40` | `CPUWeight` (desktop apps: 100) |
 | `io_max` | `X86SIM_IO_MAX` | `40M` | `IOReadBandwidthMax` / `IOWriteBandwidthMax` (`0`: no scope at all) |
 | `io_iops` | `X86SIM_IO_IOPS` | `4000` | `IOReadIOPSMax` |
+| | `X86SIM_IO_DEV` | the device under the checkout (`df`) | The block device the two I/O limits name |
 
 Set them with `x86sim limits device NAME cpu_quota=400% mem_max=6G` (empty value: the default), the MCP `sim_limits`
 tool, or the device page's **Limits** fold in the web hub. A variable in the environment of the process that boots the
