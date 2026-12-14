@@ -296,6 +296,7 @@ pub fn stop_cli() -> Result<i32> {
 /// `x86sim ctl boot [JOB...]`: boots A64_DEVICE (extra JOBs: mksimdevice's job specs). Exit 3 at a host limit, 1 when
 /// the device can't boot.
 pub fn start(extra: &[String]) -> Result<i32> {
+    proc::enable_stop_signal().context("enabling SIGTERM for the boot and its services")?;
     let root = crate::aot::repo_root();
     let dev = device_of_env(&root);
     // the device resolved in the environment and the boot's name, for every check that looks for a boot of a device
