@@ -98,7 +98,7 @@ pub struct Row {
     pub downloaded: bool,
 }
 
-/// The arm64 27.x runtimes of these platforms in the catalogue
+/// The arm64 27.x (and iOS 26.x) runtimes of these platforms in the catalogue
 pub fn catalogue(idx: &plist::Dictionary, platforms: &[&str]) -> Vec<Row> {
     let s = |d: &plist::Dictionary, k: &str| d.get(k).and_then(Value::as_string).unwrap_or("").to_string();
     let maps: Vec<&plist::Dictionary> = idx.get("sdkToSimulatorMappings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_dictionary).collect();
@@ -118,7 +118,8 @@ pub fn catalogue(idx: &plist::Dictionary, platforms: &[&str]) -> Vec<Row> {
             let v = x.get("simulatorVersion").and_then(Value::as_dictionary)?;
             let key = PLATFORMS.iter().find(|p| platforms.contains(&p.0) && s(x, "platform") == p.1)?.0;
             let (version, build) = (s(v, "version"), s(v, "buildUpdate"));
-            if !version.starts_with("27") {
+            // iOS 26.x runtimes ship without a prebuilt shared cache; fetch() builds it on Linux with x86sim-dsc-builder.
+            if !(version.starts_with("27") || needs_own_cache(key, &version)) {
                 return None;
             }
             let size = x.get("fileSize").and_then(|n| n.as_real().or_else(|| n.as_unsigned_integer().map(|u| u as f64))).unwrap_or(0.0);
@@ -238,9 +239,106 @@ fn files_named(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
     }
 }
 
+fn is_exec_file(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
+}
+
+fn find_dsc_builder() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("X86SIM_DSC_BUILDER").map(PathBuf::from).filter(|p| is_exec_file(p)) {
+        return Some(p);
+    }
+    let root = repo_root();
+    for cand in [root.join("bin/x86sim-dsc-builder"), root.join("linux/dsc-builder/target/x86sim-dsc-builder")] {
+        if is_exec_file(&cand) {
+            return Some(cand);
+        }
+    }
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|d| d.join("x86sim-dsc-builder"))
+            .find(|p| is_exec_file(p))
+    })
+}
+
+fn find_darling_system_libs() -> Option<PathBuf> {
+    let root = repo_root();
+    [
+        root.join("darling-prefix/libexec/darling/usr/lib/system"),
+        PathBuf::from("/opt/x86sim/darling/libexec/darling/usr/lib/system"),
+    ]
+    .into_iter()
+    .find(|d| d.join("libsystem_kernel.dylib").is_file())
+}
+
+const NO_DSC_BUILDER: &str = "this runtime does not include a prebuilt dyld_sim_shared_cache_arm64 and x86sim-dsc-builder \
+     was not found (build it with `make dsc-builder` or set X86SIM_DSC_BUILDER)";
+
+/// iOS 26.x runtimes ship no dyld shared cache: fetch builds one (ensure_shared_cache)
+fn needs_own_cache(key: &str, version: &str) -> bool {
+    key == "ios" && version.starts_with("26")
+}
+
+/// Ensures `RuntimeRoot/System/Library/Caches/com.apple.dyld/dyld_sim_shared_cache_arm64` exists.
+///
+/// iOS 27.x runtimes ship with a prebuilt cache; iOS 26.x runtimes do not, so x86sim-dsc-builder (a Linux port of
+/// Apple's open-source dyld shared-cache builder, `build/dsc-builder.sh`) builds it locally from the runtime's
+/// on-disk dylibs with `-dylibs_removed_in_mastering` (`dylibsExpectedOnDisk = 0`).
+pub fn ensure_shared_cache(runtime_root: &Path) -> Result<()> {
+    let cache_dir = crate::dyldcache::Cache::cache_dir(runtime_root);
+    if cache_dir.join(crate::dyldcache::CACHE_NAME).is_file() {
+        return Ok(());
+    }
+    let builder = find_dsc_builder().context(NO_DSC_BUILDER)?;
+    let canonical_root = runtime_root.canonicalize().unwrap_or_else(|_| runtime_root.to_path_buf());
+    let stage = cache_dir.with_file_name("com.apple.dyld.building");
+    let _ = std::fs::remove_dir_all(&stage);
+    std::fs::create_dir_all(&stage)?;
+    println!("Building arm64 dyld shared cache on Linux (once per runtime)...");
+    let mut cmd = Command::new(&builder);
+    cmd.args(["-arch", "arm64", "-dylibs_removed_in_mastering"]);
+    if let Some(host_libs) = find_darling_system_libs() {
+        cmd.arg("-host_libs_dir").arg(host_libs);
+    }
+    cmd.arg("-root").arg(&canonical_root).arg("-cache_dir").arg(&stage).arg("-force");
+    // the builder's output (hundreds of "not placed in shared cache" warnings) goes to a log beside the runtime
+    let log = runtime_root.parent().unwrap_or(runtime_root).join("dsc-builder.log");
+    let out = std::fs::File::create(&log).with_context(|| format!("{}", log.display()))?;
+    cmd.stdout(out.try_clone()?).stderr(out);
+    let res = run(&mut cmd);
+    if let Err(e) = res {
+        let _ = std::fs::remove_dir_all(&stage);
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        let tail: Vec<&str> = text.lines().rev().take(20).collect();
+        for l in tail.into_iter().rev() {
+            eprintln!("  {l}");
+        }
+        return Err(e).context(format!("building dyld_sim_shared_cache_arm64 on Linux (log: {})", log.display()));
+    }
+    if !stage.join(crate::dyldcache::CACHE_NAME).is_file() {
+        let _ = std::fs::remove_dir_all(&stage);
+        bail!("x86sim-dsc-builder succeeded but did not produce {}", crate::dyldcache::CACHE_NAME);
+    }
+    std::fs::create_dir_all(&cache_dir)?;
+    for entry in std::fs::read_dir(&stage)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with(crate::dyldcache::CACHE_NAME) {
+            std::fs::rename(entry.path(), cache_dir.join(&name))?;
+        }
+    }
+    let _ = std::fs::remove_dir_all(&stage);
+    println!("Built {} (builder's log: {})", crate::dyldcache::CACHE_NAME, log.display());
+    Ok(())
+}
+
 /// Downloads, decrypts and unpacks a runtime into runtimes/<platform>-<version>-<build>-arm64/ (RuntimeRoot)
 pub fn fetch(build: &str) -> Result<PathBuf> {
     let (version, a, key) = asset(build)?;
+    // before the 8 GB download: without the builder the runtime could not be used
+    if needs_own_cache(key, &version) && find_dsc_builder().is_none() {
+        bail!("{NO_DSC_BUILDER}");
+    }
     let name = platform(key).map_or("iOS", |p| p.3);
     let dst = repo_root().join(format!("runtimes/{key}-{version}-{build}-arm64"));
     let dl = dst.join("download");
@@ -313,6 +411,7 @@ pub fn fetch(build: &str) -> Result<PathBuf> {
     if link.symlink_metadata().is_err() {
         std::os::unix::fs::symlink(&rr, &link)?;
     }
+    ensure_shared_cache(&link)?;
     crate::cachefw::ensure_or_warn(&link, &crate::aot::scratch());
     Ok(dst)
 }
@@ -335,5 +434,44 @@ mod tests {
         let der = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
         // Apple Root CA's SHA-256 fingerprint, as Apple's trust stores list it
         assert_eq!(crate::hex(&Sha256::digest(&der)), "b0b1730ecbc7ff4505142c49f1295e6eda6bcaed7e2c68c5be91b5a11001f024");
+    }
+
+    #[test]
+    fn catalogue_includes_ios_26_and_all_27() {
+        use plist::{Dictionary, Value};
+        let row = |plat: &str, ver: &str, build: &str| {
+            let mut sv = Dictionary::new();
+            sv.insert("version".into(), Value::String(ver.into()));
+            sv.insert("buildUpdate".into(), Value::String(build.into()));
+            let mut d = Dictionary::new();
+            d.insert("platform".into(), Value::String(plat.into()));
+            d.insert("name".into(), Value::String(format!("Sim {ver}")));
+            d.insert("fileSize".into(), Value::Integer(8_000_000_000u64.into()));
+            d.insert("simulatorVersion".into(), Value::Dictionary(sv));
+            Value::Dictionary(d)
+        };
+        let mut idx = Dictionary::new();
+        idx.insert(
+            "downloadables".into(),
+            Value::Array(vec![
+                row("com.apple.platform.iphoneos", "18.5", "22F77"),
+                row("com.apple.platform.iphoneos", "26.5", "23F77"),
+                row("com.apple.platform.iphoneos", "27.2", "24B8117"),
+                row("com.apple.platform.appletvos", "26.5", "23L77"),
+                row("com.apple.platform.appletvos", "27.2", "24K150"),
+            ]),
+        );
+        let builds: Vec<String> = super::catalogue(&idx, &["ios", "tvos"]).into_iter().map(|r| r.build).collect();
+        assert_eq!(builds, vec!["23F77", "24B8117", "24K150"]);
+    }
+
+    #[test]
+    fn ensure_shared_cache_skips_when_present() {
+        let dir = std::env::temp_dir().join(format!("x86sim-dsc-skip-{}", std::process::id()));
+        let cd = crate::dyldcache::Cache::cache_dir(&dir);
+        std::fs::create_dir_all(&cd).unwrap();
+        std::fs::write(cd.join(crate::dyldcache::CACHE_NAME), b"dyld_v1").unwrap();
+        assert!(super::ensure_shared_cache(&dir).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

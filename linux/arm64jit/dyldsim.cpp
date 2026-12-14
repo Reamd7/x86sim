@@ -241,13 +241,15 @@ void dyld_scan_step(GuestThread &t, bool b) {
 // (host.cpp dyld_hides), so these stubs are the only overrides left. Its "ldr w19, [x0, #0x418]" (the count) reads
 // "mov w19, #0". X86SIM_A64_DYLD_OVERRIDES=1 keeps dyld's answer.
 // Applied by the AOT builder too (jitcache.cpp), so the image's dyld_sim chunk is translated from the same words.
-constexpr uint32_t kOverriddenCount[] = {0xb9441813u /* ldr w19, [x0, #0x418] */, 0xf9400408u /* ldr x8, [x0, #8] */};
+constexpr uint32_t kOverriddenCount27[] = {0xb9441813u /* ldr w19, [x0, #0x418] */, 0xf9400408u /* ldr x8, [x0, #8] */};
+constexpr uint32_t kOverriddenCount26[] = {0x394e3813u /* ldrb w19, [x0, #0x38e] */, 0xf9400408u /* ldr x8, [x0, #8] */};
 
 static void patch_overridden(u64 slide) {
     if (const char *e = getenv("X86SIM_A64_DYLD_OVERRIDES"); e && atoi(e) == 1) return;
     for (u64 a = kSearchLo; a + 8 < kSearchHi; a += 4) {
         auto *q = (uint32_t *)(slide + a);
-        if (q[0] == kOverriddenCount[0] && q[1] == kOverriddenCount[1]) {
+        if ((q[0] == kOverriddenCount27[0] && q[1] == kOverriddenCount27[1]) ||
+            (q[0] == kOverriddenCount26[0] && q[1] == kOverriddenCount26[1])) {
             q[0] = 0x52800013u;  // mov w19, #0
             return;
         }

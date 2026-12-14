@@ -23,7 +23,7 @@ Devices
                        work folders (<scratch>/a64prefix-<name>.workdir) whose prefix is gone, root-owned ones through
                        Darling's launcher (no password), and stops phones that run with no device
   runtime list [ios|tvos|watchos|all] | url B | fetch B
-                       27.x simulator runtimes from Apple (no Mac / Apple ID): fetch downloads build B into runtimes/
+                       26.x / 27.x simulator runtimes from Apple (no Mac / Apple ID): fetch downloads build B into runtimes/
   runtime delete B [--all] [--stop] [--yes] [--dry-run] [--json]
                        delete an installed version: its runtime files only, or --all also its pre-translated code
                        (jc-<build>, its files in shared caches, download log; shared data stays). Sizes and the devices

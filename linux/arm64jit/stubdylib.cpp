@@ -144,6 +144,8 @@ std::vector<StubLib> g_libs;
 // refuses a dylib built for another platform ("incompatible platform (have 'iOS-simulator', need 'tvOS-simulator')"),
 // so the stubs carry the cache's own. Set by cache_exports, which every stub's export list comes from.
 uint32_t g_cache_platform = 7;
+uint32_t g_cache_minos = 0x1b0000;
+bool g_cache_minos_checked = false;
 u64 g_stub_code_hash = 0xcbf29ce484222325ull;  // FNV-1a over each stub's install name and __TEXT
 
 // A real file with the stub's bytes, for F_GETPATH. dyld_sim records an image's path from F_GETPATH on the fd it
@@ -206,6 +208,28 @@ std::vector<std::string> cache_exports(const std::string &cache_path, const std:
         if (plat == 7 || plat == 8 || plat == 9 || plat == 12) g_cache_platform = plat;  // Platforms 2: 12 visionOS
     }
     uint32_t io, ic; memcpy(&io, h + 0x1C0, 4); memcpy(&ic, h + 0x1C4, 4);
+    if (!g_cache_minos_checked) {
+        g_cache_minos_checked = true;
+        // Older runtimes (e.g. iOS 26.x) reject or warn on stubs stamped 27.0 (0x1b0000); keep 0x1b0000 on 27.x so
+        // stub_code_hash() and existing AOT images stay unchanged.
+        for (uint32_t i = 0; i < ic && i < 32; i++) {
+            u64 addr; memcpy(&addr, h + io + 32 * i, 8);
+            auto *mh = (const mach_header_64 *)rd(addr);
+            const uint8_t *lc = (const uint8_t *)(mh + 1);
+            bool found = false;
+            for (uint32_t k = 0; k < mh->ncmds; k++, lc += ((const load_command *)lc)->cmdsize) {
+                if (((const load_command *)lc)->cmd == LC_BUILD_VERSION) {
+                    auto *bv = (const build_version_command *)lc;
+                    if (bv->platform == g_cache_platform && bv->minos) {
+                        if (bv->minos < 0x1b0000u) g_cache_minos = bv->minos;
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            if (found) break;
+        }
+    }
     std::vector<std::string> out;
     for (uint32_t i = 0; i < ic; i++) {
         u64 addr; uint32_t po; memcpy(&addr, h + io + 32 * i, 8); memcpy(&po, h + io + 32 * i + 24, 4);
@@ -219,7 +243,10 @@ std::vector<std::string> cache_exports(const std::string &cache_path, const std:
             if (sg->cmd == LC_SEGMENT_64 && !strcmp(sg->segname, "__TEXT") && text_lo) { *text_lo = sg->vmaddr; *text_hi = sg->vmaddr + sg->vmsize; }
             if (sg->cmd == LC_DYLD_EXPORTS_TRIE) { toff = ((const linkedit_data_command *)lc)->dataoff; tsize = ((const linkedit_data_command *)lc)->datasize; }
         }
-        if (!tsize) die("%s has no export trie in the cache", image.c_str());
+        if (!tsize) {
+            if (!optional) die("%s has no export trie in the cache", image.c_str());
+            break;
+        }
         const uint8_t *t = rd(le + toff);
         std::string prefix;
         walk_trie(t, t + tsize, t, prefix, out, addrs);
@@ -229,6 +256,35 @@ std::vector<std::string> cache_exports(const std::string &cache_path, const std:
     for (auto &f : files) munmap((void *)f.p, f.size);
     if (out.empty() && !optional) die("%s: not in the cache or no exports", image.c_str());
     return out;
+}
+
+std::optional<u32> cache_read_u32(const std::string &cache_path, u64 addr) {
+    static const char *suffixes[] = {"", ".01", ".02", ".03", ".04", ".05", ".06", ".07", ".08", ".09", ".10"};
+    static auto *dopen = (int (*)(const char *, int, ...))dsym("open");
+    for (const char *s : suffixes) {
+        int fd = dopen((cache_path + s).c_str(), O_RDONLY);
+        if (fd < 0) break;
+        uint8_t h[0x400];
+        if (pread(fd, h, sizeof h, 0) == (ssize_t)sizeof h) {
+            uint32_t mo, mc;
+            memcpy(&mo, h + 0x10, 4);
+            memcpy(&mc, h + 0x14, 4);
+            for (uint32_t i = 0; i < mc && mo + 32 * (i + 1) <= sizeof h; i++) {
+                u64 a, sz, fo;
+                memcpy(&a, h + mo + 32 * i, 8);
+                memcpy(&sz, h + mo + 32 * i + 8, 8);
+                memcpy(&fo, h + mo + 32 * i + 16, 8);
+                if (addr >= a && addr + 4 <= a + sz) {
+                    u32 w = 0;
+                    const bool ok = pread(fd, &w, 4, (off_t)(fo + (addr - a))) == 4;
+                    close(fd);
+                    return ok ? std::optional<u32>(w) : std::nullopt;
+                }
+            }
+        }
+        close(fd);
+    }
+    return std::nullopt;
 }
 
 StubLib build_stub_dylib(const std::string &install, const std::vector<std::string> &exports) {
@@ -332,7 +388,7 @@ StubLib build_stub_dylib(const std::string &install, const std::vector<std::stri
     for (size_t k = 0; k < install.size(); k++) uu.uuid[k % 16] ^= (uint8_t)(install[k] * 31 + k);
     uu.uuid[6] = (uu.uuid[6] & 0x0f) | 0x40;
     add(&uu, sizeof uu);
-    build_version_command bv{LC_BUILD_VERSION, sizeof bv, g_cache_platform /* PLATFORM_*SIMULATOR */, 0x1b0000, 0x1b0000, 0};
+    build_version_command bv{LC_BUILD_VERSION, sizeof bv, g_cache_platform /* PLATFORM_*SIMULATOR */, g_cache_minos, g_cache_minos, 0};
     add(&bv, sizeof bv);
     if (sizeof *mh + mh->sizeofcmds > kCodeStart) die("stub dylib header overflow");
     memcpy(f.data() + kCodeStart, code.data(), code.size() * 4);
