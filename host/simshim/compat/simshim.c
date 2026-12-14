@@ -1662,6 +1662,8 @@ static BOOL shim_hap_p_no(id self, SEL sel) { (void) self; (void) sel; return NO
 static void shim_hap_p_set_b(id self, SEL sel, BOOL b) { (void) self; (void) sel; (void) b; }
 static double shim_hap_p_zero(id self, SEL sel) { (void) self; (void) sel; return 0; }
 static void shim_hap_p_set_d(id self, SEL sel, double d) { (void) self; (void) sel; (void) d; }
+static float shim_hap_p_one_f(id self, SEL sel) { (void) self; (void) sel; return 1; } // playbackRate: float, 1 normal
+static void shim_hap_p_set_f(id self, SEL sel, float f) { (void) self; (void) sel; (void) f; }
 static id shim_hap_p_nil(id self, SEL sel) { (void) self; (void) sel; return nil; }
 static void shim_hap_p_set_o(id self, SEL sel, id o) { (void) self; (void) sel; (void) o; }
 static Class shim_hap_player_class(void)
@@ -1685,8 +1687,8 @@ static Class shim_hap_player_class(void)
 	class_addMethod(c, sel_registerName("setLoopEnabled:"), (IMP) shim_hap_p_set_b, "v@:B");
 	class_addMethod(c, sel_registerName("loopEnd"), (IMP) shim_hap_p_zero, "d@:");
 	class_addMethod(c, sel_registerName("setLoopEnd:"), (IMP) shim_hap_p_set_d, "v@:d");
-	class_addMethod(c, sel_registerName("playbackRate"), (IMP) shim_hap_p_zero, "f@:");
-	class_addMethod(c, sel_registerName("setPlaybackRate:"), (IMP) shim_hap_p_set_d, "v@:f");
+	class_addMethod(c, sel_registerName("playbackRate"), (IMP) shim_hap_p_one_f, "f@:");
+	class_addMethod(c, sel_registerName("setPlaybackRate:"), (IMP) shim_hap_p_set_f, "v@:f");
 	class_addMethod(c, sel_registerName("completionHandler"), (IMP) shim_hap_p_nil, "@@:");
 	class_addMethod(c, sel_registerName("setCompletionHandler:"), (IMP) shim_hap_p_set_o, "v@:@");
 	Protocol* p1 = objc_getProtocol("CHHapticPatternPlayer");
