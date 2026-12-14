@@ -1,7 +1,8 @@
 //! The training hot set: block descriptors recorded by training boots (`<uuid>-<build>.<exe>.bin` files, any build),
-//! with the number of profiles each block appears in (hotter = more processes ran it). Cached in `<aot>/hot.bin`,
-//! rebuilt when the set of training files changes. Speed 31: also `<uuid>-<build>.<exe>.live` (descriptors only: what a
-//! process on the image translated itself, libarm64jit X86SIM_A64_AOT_LIVE=1).
+//! ranked by the number of programs that ran each block (see `rank`). The ranks are cached in `<aot>/hot.bin`, rebuilt
+//! when the training files or resident.txt's programs change. Speed 31: also `<uuid>-<build>.<exe>.live` (descriptors
+//! only here: what a program on the image ran in its last sessions, image blocks and its own translations alike;
+//! libarm64jit, on unless X86SIM_A64_AOT_LIVE=0).
 use anyhow::Result;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -13,7 +14,7 @@ pub struct Hot {
     pub files: usize,
     /// blocks.len() at load (plan() frees `blocks` / `live` once the chunks hold their parts)
     pub total: usize,
-    /// Speed 31: descriptors from `.live` files (sorted): blocks processes on the image had to translate themselves.
+    /// Speed 31: descriptors from `.live` files (sorted): blocks programs on the image ran lately (see `rank`).
     pub live: Vec<u64>,
     /// Speed 33: distinct sampled PCs (.cnt files) that weighed into the counts
     pub sampled: usize,
@@ -21,7 +22,8 @@ pub struct Hot {
 
 /// RAM 2 (JIT): a block's rank packs, from high to low bits: the number of distinct executables that ran it (bits
 /// 24-31: a .bin and a .live of the same program count once, so repeated boots no longer inflate it), a flag for
-/// blocks some process on the image translated itself (bit 23, .live) and sampled execution hits (bits 0-22,
+/// blocks in some program's .live (bit 23: it ran them on the image lately; RAM 2 made a .live hold the image blocks a
+/// program ran as well as its own translations) and sampled execution hits (bits 0-22,
 /// X86SIM_A64_COUNT). Sharing decides first: a block in the image is one clean page-cache copy for every process
 /// that runs it, a block left out is translated (time) and kept (private code + JIT metadata) by each of them.
 /// Before, the flag was worth more than any sharing (LIVE_RANK = 1 << 20 added per block) and a full build that did
@@ -153,7 +155,7 @@ struct Count {
 }
 
 /// Descriptor -> number of executables that ran it, over .bin / .live files (each executable counted once; a resident
-/// one RESIDENT_WEIGHT times).
+/// one RESIDENT_WEIGHT times), and whether one of them has it in a .live.
 fn merge_counts(files: &[PathBuf], resident: &std::collections::HashSet<String>) -> HashMap<u64, Count> {
     // one program's profiles at a time (its files read, its blocks deduplicated and counted, then dropped): holding
     // every program's descriptors at once before counting took ~1 GB more at the boot-time `status` check
