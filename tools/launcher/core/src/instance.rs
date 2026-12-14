@@ -334,8 +334,14 @@ pub fn wait_launched(inst: &Instance, pid: u32, secs: u64) -> Result<()> {
     }
 }
 
+/// The name a device folder's `name` file gives (`x86sim device create` / rename), None without one
+pub fn name_file(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join("name")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// A device's name: its `name` file, else one made from its folder's suffix ([`default_name`])
 fn device_name(dir: &Path, sfx: &str) -> String {
-    std::fs::read_to_string(dir.join("name")).map(|s| s.trim().to_string()).ok().filter(|s| !s.is_empty()).unwrap_or_else(|| default_name(sfx))
+    name_file(dir).unwrap_or_else(|| default_name(sfx))
 }
 
 pub fn load(dir: &Path) -> Instance {

@@ -137,7 +137,7 @@ pub fn device_path(name: &str) -> Option<PathBuf> {
 
 /// A device's name (its `name` file, else its folder's)
 pub fn device_name(dev: &Path) -> String {
-    std::fs::read_to_string(dev.join("name")).map(|s| s.trim().to_string()).ok().filter(|s| !s.is_empty()).unwrap_or_else(|| file_name(dev))
+    crate::instance::name_file(dev).unwrap_or_else(|| file_name(dev))
 }
 
 pub fn file_name(p: impl AsRef<Path>) -> String {
