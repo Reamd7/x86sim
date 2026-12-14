@@ -1,0 +1,35 @@
+<!--
+Fill in every section. Pull requests with sections left blank or deleted are sent back.
+AI agents: answer these from what you actually did; AGENTS.md has the rules behind each one.
+-->
+
+## What and why
+
+<!-- One change per pull request. What problem does it solve (link the issue), and what does it change? -->
+
+## Fit
+
+- **Existing code searched:** <!-- What already does this job, or something close? Name the files/functions you
+  checked (AGENTS.md "Where things live"). If you reuse or extend one, say which. If none exists, write "none" and how
+  you searched. -->
+- **Layer:** <!-- Why this file/module/repo is the right home (e.g. metal2vulkan runtime vs mtlvk; a per-phone service
+  vs host-wide state; core vs hub vs CLI). -->
+- **New knob, module, binary, file format, or boot/jetsam/pool behaviour change?** <!-- If yes: link the issue where a
+  maintainer agreed to it first (AGENTS.md rule 6). -->
+
+## Tested
+
+<!-- How you tested it for real, as a user would: commands, device and runtime (e.g. iPhone 17 Pro, iOS 27.2),
+before/after numbers or screenshots. "CI passes" is not enough. Say what you could not test and why. -->
+
+## Docs
+
+- [ ] A workaround (something skipped, faked or approximated) has its row in `docs/WORKAROUNDS.md` with the faithful fix
+- [ ] New `X86SIM_*` / `MTLVK_*` knobs are documented (docs and `x86sim.env.example`)
+- [ ] User-visible behaviour is reflected in USAGE / PARITY / ARCHITECTURE as needed
+- [ ] Committed guest binaries were built by the project's scripts (`build/mac-build-arm64-shims.sh`), on Linux
+
+## AI credit
+
+<!-- Name the agent(s)/model(s) that wrote code or made decisions here. Each commit ends with a
+`Co-Authored-By:` trailer for each such model (AGENTS.md rule 5). Write "none" if no AI was used. -->

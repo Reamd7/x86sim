@@ -72,3 +72,139 @@ Do not "fix" these by building or committing them; each is deliberate.
 - **Hold contributors' pull requests to the same rule.** One whose commits or description lack the credit gets the
   `waiting: author` label and is not merged until the commits are amended (`git commit --amend` / `git rebase -i`,
   adding the trailer), force-pushed, and the description updated. Reviewing it can go ahead meanwhile.
+
+## 6. Agree on anything new before writing it
+
+- **Open an issue and get a maintainer's OK before writing code that adds** a new `X86SIM_*` / `MTLVK_*` knob, a new
+  module or service, a committed binary, a new on-disk file format, or a change to boot, jetsam or pool behaviour.
+  Link that issue in the pull request.
+  Why: these are where contributions most often went wrong: a knob for what an existing command already does, a
+  second mechanism next to an existing one, a per-phone service taking host-wide locks. They are expensive to undo
+  once merged.
+- **Keep one change per pull request.**
+
+## 7. Reuse before you build
+
+- **Before adding a helper, type, knob or mechanism, search for the one that already does the job** (section 8 is the
+  map), and reuse or extend it. Name what you searched for in the pull request ("Fit" in the template).
+  Why: most rejected code re-implemented something the codebase already had (five process-identity helpers, two
+  cgroup readers, two device lookups) or put it in the wrong layer.
+- **Put code in the layer that owns the job,** not where the symptom shows. Examples: Metal translation and ordering
+  belong in `external/metal2vulkan`'s runtime, not `linux/mtlvk`; per-phone services never take host-wide locks or
+  write host-wide state.
+- **Fill in the pull request template** (`.github/pull_request_template.md`) completely: what and why, fit, tested,
+  docs, AI credit.
+
+## 8. Where things live (read before adding code)
+
+Most new code duplicates something already here, or lands in the wrong layer. Before writing a helper, grep for its
+job and check the tables below. If a helper is close but not quite right, extend it. Don't add a second one beside it.
+Paths are relative to `tools/launcher/core/src` (written "core/") unless they start at the repo root.
+
+### Layers and repos
+
+| Layer | Where | What belongs there |
+|---|---|---|
+| Core crate `x86sim-core` | `tools/launcher/core/src` | All of x86Sim's host-side logic: boot, devices, limits, pool, AOT, simctl, ax, hub server, dev toolchain |
+| The one binary `x86sim` | core/`bin/x86sim.rs` + `bin/{ctl,ax,mcp,x86sim}_parts/` | Argument parsing and dispatch only; the logic is in core modules. `cli/x86sim` is a symlink to it |
+| MCP server | core/`bin/mcp_parts/mod.rs` (`tools()`, `call()`); `dev::mcp_tools()`, `share::mcp_tools()`; HTTP transport `share/mcphttp/` | A tool is a thin wrapper over a core function that a CLI command also uses |
+| Hub, server side | core/`share/` (`server.rs`, `video.rs`, `ws.rs`), core/`share/hub/` (settings, AOT page, account) | Hub routes; they call core modules |
+| Hub, web page | `tools/launcher/web` (Dioxus → wasm; API types in `web/hubapi`), built by `build/web.sh` into core/`share/dist` | UI only. Follow `.claude/skills/hub-ui` |
+| Guest-side code | `host/<name>/` (simshim, simfb, indigohid, simhid, openurl, metalhostd+vkmtl, iosurfaced, simax, simnet, simaudio, simbridge, simhost, ...) | Mach-O that runs in the simulator or in Darling. Binaries are committed under `host/<name>/arm64*/` and are only ever made by `build/mac-build-arm64-shims.sh` (simhost: `mac-build-simhost.sh`, diag: `mac-build-diag.sh`). These scripts **run on Linux** despite their names (`build/mac-env.sh` → `linux-env.sh`). Never commit a hand-built binary |
+| Native Linux pieces | `linux/arm64jit` (libarm64jit, a64hugecopy; `install.sh`), `linux/mtlvk` (Metal command server, `make mtlvk`) | JIT and GPU host processes |
+| Submodules | `external/darling`, `external/dynarmic`, `external/metal2vulkan` (branch `x86sim` of each fork) | A fix to their code goes into the fork (docs/REPOS.md has the push order). Example: a Metal translation or command-ordering fix belongs in metal2vulkan's runtime, not as a workaround in `linux/mtlvk` |
+| Configuration | `cli/lib/config.sh` (the one implementation) → core/`config.rs` (`config::get`, `load`, `apply`) | Every `X86SIM_*` setting. Rust never re-implements the defaults |
+| Build scripts | `build/` (`linux-env.sh`, `linux-swiftc.sh`, `linux-metal.sh`, `linux-bin/`, `sdk/`, `release/`), `Makefile` | Everything builds on Linux (rule 1) |
+| Tests | Rust unit tests in core (`cargo test -p x86sim-core` in tools/launcher); `tests/cli` (offline CLI checks), `tests/ax`, `tests/dev`, `tests/mcp`, `tests/pool` (e2e through MCP/CLI), `tests/apps` (app regression), `tests/hub-web` (`run.mjs`, `a11y.mjs`), `tests/metal`, `tests/arm64` | Add a check next to the code it covers |
+
+### Per-phone vs host-wide state
+
+- **Per phone** (one `instance::Instance`, loaded with `instance::load(dir)`):
+  - `var/device-a64*/` (`.dir`), which holds `sim.env` (written by `mksimdevice.rs`), `name`, `model`, `runtime`,
+    `features.json`, `translator.conf` and `data/`.
+  - `.state_dir`: `var/run-a64*`. The boot's scope unit is recorded here (`oom::record_scope` / `oom::unit`), and so
+    are the mtlvk socket, pid and log files.
+  - `.prefix`: `instance::own_prefix`, the phone's Darling prefix.
+  - `.ring` and `.sock`: under `rundir::run_dir()`.
+  - Its systemd scope `x86sim-N.scope`: `oom::cgroup_dir(unit)`.
+- **Host-wide**:
+  - The limits dir `limits::state_dir()` (`<run dir>/x86sim-limits`): the `lock`, the claims and `queue.json`
+    (`queue::with`).
+  - Pools in `pool::dir()` (`var/pool/*.json`).
+  - The AOT/JIT cache of each runtime: `sim::jc_for(runtime)`.
+  - The dev home `dev::dev_home()`.
+  - `aot::scratch()` (`$X86SIM_SCRATCH`).
+  - `x86sim.env` and `limits.env`.
+- **Rule:** per-phone code never takes host-wide locks and never rewrites host-wide files. Per-phone code means jetsam,
+  the boot's services, and anything under `services/`.
+  - The `limits::Lock` and `queue.json` belong to `limits.rs`, `queue.rs` and their callers (boot gates, `queue::with`).
+  - A phone reads only its own dir, state dir and scope.
+
+### Shared helpers by job
+
+| Job | Use | Not this |
+|---|---|---|
+| Process identity, /proc reads | `boot/proc.rs`: `Proc(pid)` with `.comm()`, `.argv()`, `.env()`, `.var()`, `.alive()`, `.zombie()`, `.ppid()`, `.cgroup()`, `.status()`; also `proc::is`, `proc::pidfile`. pid + start-time identity belongs here as one type (copies elsewhere today — `pool::proc_start`, `limits::proc_start`, simctl's `AppProcess`, appstate's `Process`, the boot's `"pid:start"` — are being folded into it) | A new `/proc/<pid>/stat` parser or a new pid+start struct |
+| Spawn / kill by PID | `boot::proc::spawn_detached`, `proc::kill(pid, sig)`; `cancel::output(cmd)` (a cancellable `output()`); `devlife::run_within` / `output_within` (with a time limit) | `pkill`, pattern kills, another `run(cmd)` helper |
+| A phone's cgroup / scope | `oom::unit(state_dir)` → `oom::cgroup_dir(unit)`; the pids of a scope (recursive): `services/jetsam.rs` `cgroup_pids` (make it `pub(crate)` rather than copy it); scope creation: `boot::container::scope`; freeze: `pause.rs` | A new `scope_pids` |
+| Device lookup | `instance::find(key)` (folder, name in any case, or path), `instance::by_id(id)` (folder only), `instance::list()`; `sim::device_dirs(var)` / `sim::devices()`; `sim::is_device`; `instance::pick` (also suffix or UDID); `simdevice::find(arg, scan)` (simctl's `<device>`, incl. `booted`); `mksimdevice::udid(dev)` | Another `var/device-*` scan or name → dir map |
+| A device's settings | `instance::load_settings` / `save_settings` (BootSettings); `features.rs` (`features.json`; presets `apply_preset`); `jitconf.rs` (`translator.conf`); `simctl::Dev::sim_env(key)` | Reading `sim.env` by hand |
+| Config and knobs | `config::get("X86SIM_…")`; inside the boot, its config's `var(k)` (the boot's knobs, `A64_*` and `X86SIM_*`, are listed in boot/mod.rs's module doc) | Parsing `x86sim.env` in Rust; a new env switch for something a command already does (e.g. `x86sim aot features preset lean`, `pool up --preset`) |
+| Boot steps | `boot/mod.rs` (start/stop), `boot/prep.rs` (what is written before the container starts), `boot/jobs.rs` (launchd jobs per platform/profile), `boot/container.rs`, `boot/mtlvk.rs`, `bootwatch.rs` (stall guard); `instance::start_as` / `sim::start` from callers | Starting Darling directly |
+| Jetsam | `services/jetsam.rs` (one per phone; `X86SIM_JETSAM=0` turns it off) | Host-wide logic in jetsam |
+| Limits, queue | `limits.rs` (`limits()`, gates, `Lock`), `queue.rs` (`Who`, `with`, hold/release), docs/LIMITS.md | A second lock or claims file |
+| Pool | `pool.rs` (`dir()`, `with_state`, `wait_home`, leases; private `wait_stopped` / `wait_gone` / `wait_for_reset`: extend these) | Polling pool JSON from elsewhere |
+| AOT / prefetch | `aot.rs` (image, `Paths`, `Config`, `repo_root()`, `scratch()`, `bin()`), `appcache.rs` (app tier: `enqueue`, `pending`, `spawn_drainer`), `services/prefetch.rs`, `key.rs`, `discover.rs`, `placement.rs`; the hub's automatic runs wait on `share/hub/aot.rs` `busy_reason` (pool busy + appcache queue) | A second "wait until idle" check |
+| simctl / app state | `simctl.rs` (`Dev`, `request`, `spawn`, `plist_dict`), `apps.rs` (install/launch, `bundle_id`), `appstate.rs` (`x86sim app-state`), `devctl.rs` (ui, status bar, erase, clone), `simdevice.rs` (device-level), `openurl.rs` | Talking to host/openurl yourself |
+| Dev toolchain paths | `dev::sdk_bundle()` (registered bundle), `dev::darwin_bundle()` (the one a build uses), `dev::dev_home()`, `dev::data_dir(name)`, `dev::work_dir()`, `dev::env()`, `dev::which`; `dev/shims.rs` (`toolchain()`, `real_swift[c]`, `shim_dir`, Mac-tool shims); `dev/tools.rs` (`TOOLS`, `write_wrapper[s]`, `shim_path`, `exe()`); `dev/xcrun.rs` | Hard-coded `swift-sdks/darwin.artifactbundle` or toolchain paths |
+| Globs | `dev/glob.rs`: `fnmatch(pat) -> Regex`, `path_matches(glob, parts)` (`**`) | A new matcher |
+| JSON / plist | `json::print`, `json::value` (outputs with a `schema` field); `simctl::plist_dict`; `rwi::bplist_*`; `mksimdevice::{write_xml, write_binary, read_dict}` | Ad-hoc `to_string_pretty` for a documented output |
+| Logging | `log::init(component)`, `log::component`, `log::to_file`, then `tracing` macros; `logs.rs` for a phone's live log tail | `eprintln!` debug output, a log macro of your own |
+| Paths, temp files | `aot::repo_root()`, `aot::scratch()` (never /tmp), `rundir::run_dir()` (sockets, rings), `limits::state_dir()` | `env::temp_dir()`, `/tmp` |
+| Metal knobs | `X86SIM_METAL`, `X86SIM_METAL_RETARGET`, `_FBFETCH`, `_ERRLOG`, `MTLVK_DEVICE` are keys in config.sh. Guest env is set in `mksimdevice.rs` (metalhostd job), the mtlvk helper in `boot/mtlvk.rs`, the binary path in `gpu::mtlvk_bin()`, the GPU choice in `gpu.rs`. docs/METAL.md "Gating", "GPU selection" | A new path for GPU env |
+
+### Where the docs for a change go
+
+| Change | Doc |
+|---|---|
+| A workaround or stand-in | docs/WORKAROUNDS.md row (What / Where / Coverage, with the faithful fix) |
+| Behaviour vs Apple's Simulator | docs/PARITY.md |
+| Metal / GPU | docs/METAL.md |
+| Limits, queue, holders | docs/LIMITS.md |
+| A user-facing command or option | docs/USAGE.md (agents: docs/AGENT-TOOLS.md; builds: BUILDING-APPS.md; tests: TESTING.md) |
+| A `--json`, MCP or hub JSON output | docs/JSON.md + `docs/schema/<name>.json`. `X86SIM_BLESS=1 cargo test -p x86sim-core json::` rewrites them; the test fails otherwise |
+| A new component or data flow | the matching docs/ARCHITECTURE.md section; protocols in docs/protocols/ |
+| A config knob | key in `cli/lib/config.sh` (`_x86sim_keys` + default), a documented entry in `x86sim.env.example`, and the feature's doc. Nothing checks that these stay in sync |
+| A build or submodule change | docs/LINUX-BUILD.md, docs/REPOS.md, docs/DEVELOPMENT.md |
+
+### Before adding X, check Y
+
+- **Process identity (pid + start) or a /proc read:** check `boot/proc.rs`.
+- **"Which pids are in this phone's scope":** check `oom::cgroup_dir` and jetsam's `cgroup_pids`.
+- **"Find the device for this name/id/folder":** check `instance::find` / `by_id` / `pick`, `sim::device_dirs` and
+  `simdevice::find`. Each one answers its question already.
+- **A glob or wildcard:** check `dev/glob.rs`.
+- **An SDK or toolchain path:** check `dev::darwin_bundle()` / `sdk_bundle()` and `dev/shims.rs::toolchain()`.
+- **An env switch:** check whether a command or setting already does it (features presets, `limits`, `translator`,
+  BootSettings, config.sh). If it is really new, make it a config.sh key and document it.
+- **"Wait until the host is idle / the pool is free":** check `share/hub/aot.rs::busy_reason` and the waits
+  in `pool.rs`.
+- **Per-phone code that wants global state:** don't. Read the phone's own state. If something must coordinate across
+  phones, it goes through `queue::with` / `limits`, called from the boot or the CLI, not from a phone service.
+- **A fix in Darling, dynarmic or metal2vulkan behaviour:** make it in `external/<repo>` on its `x86sim` branch, not
+  as a wrapper here. If you need a temporary workaround here, add a WORKAROUNDS.md row.
+- **A guest binary:** build it with `build/mac-build-arm64-shims.sh <name>` on Linux and commit that output.
+- **Running a command:** check `cancel::output` and `devlife::run_within` before writing another `run(cmd)`.
+- **A temp or work dir:** check `aot::scratch()`. For sockets, check `rundir::run_dir()`.
+
+## 9. Reviewing pull requests
+
+When you review a pull request (yours or anyone's), in this order:
+
+1. **Fit first:** for each new function, type, knob, module or binary, find what already does that job and its
+   canonical home (section 8). Duplicates and wrong layers are findings; when salvaging, move or dedupe them.
+2. **Security:** process kills by pattern or the wrong PID namespace, privilege, `unsafe`, parsing of untrusted input,
+   paths, downloads without pins, binaries not built by the project's scripts.
+3. **Test for real** with x86Sim's own tools, before and after (a phone, a build, `x86sim test`), not only CI.
+4. **Docs:** workarounds in `docs/WORKAROUNDS.md`, knobs documented, the user-facing docs updated.
+5. **Large or broad changes** (rule 6's list, anything every phone or build runs) go to the maintainer before merging.
