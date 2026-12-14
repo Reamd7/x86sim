@@ -148,6 +148,147 @@ static int shim_csops(pid_t pid, unsigned int ops, void* useraddr, size_t usersi
 }
 DYLD_INTERPOSE(shim_csops, csops)
 
+// x86Sim: the entitlements installd records for an installed app. The simulator's installd (InstalledContentLibrary's
+// MICodeSigningVerifier) reads a bundle's entitlements with _sim_load_entitlements_blob, which takes them only from the
+// executable's __TEXT,__entitlements section, where Xcode links a simulator build's entitlements. A device build
+// (devapp.rs) and x86Sim's own simulator builds (dev/simsign.rs) carry them in the code signature instead, which the
+// process itself sees at run time (Darling's csops falls back to the signature), so installd registered such an app and
+// its extensions with containermanagerd without entitlements (no com.apple.MobileContainerManager.Entitlements in its
+// code signing info): a lookup of the app groups of that client (cfprefsd's, above) found none. When the section is
+// missing (the real function returns -2 and leaves errno alone), the signature's entitlements blob (slot 5, magic
+// 0xfade7171: the same header + XML the section path returns) is answered the same way: 0 and the blob when it fits,
+// else -1 / ERANGE with its 8-byte header, as the real function answers a short buffer.
+extern int _sim_load_entitlements_blob(const char* path, void* buf, size_t size) __attribute__((weak_import));
+static int shim_signature_entitlements(const char* path, uint8_t* buf, size_t size)
+{
+	int fd = open(path, O_RDONLY), r = -2;
+	uint32_t h[8], magic;
+	uint64_t base = 0;
+	uint8_t* cmds = NULL;
+	if (fd < 0)
+		return -2;
+	if (pread(fd, &magic, 4, 0) != 4)
+		goto out;
+	if (magic == 0xbebafeca) {   // fat (big-endian): the first architecture, as the real function
+		if (pread(fd, h, 28, 0) != 28)
+			goto out;
+		base = OSSwapBigToHostInt32(h[4]);
+	}
+	if (pread(fd, h, 32, base) != 32 || h[0] != 0xfeedfacf || h[5] > (1 << 20))
+		goto out;
+	uint32_t ncmds = h[4], sizeofcmds = h[5], csoff = 0, cssize = 0;
+	cmds = malloc(sizeofcmds);
+	if (!cmds || pread(fd, cmds, sizeofcmds, base + 32) != (ssize_t) sizeofcmds)
+		goto out;
+	for (uint32_t i = 0, at = 0; i < ncmds && at + 16 <= sizeofcmds; i++) {
+		uint32_t* lc = (uint32_t*) (cmds + at);
+		if (lc[0] == 0x1d /* LC_CODE_SIGNATURE */) {
+			csoff = lc[2];
+			cssize = lc[3];
+			break;
+		}
+		if (lc[1] < 8)
+			break;
+		at += lc[1];
+	}
+	uint32_t sb[3];
+	if (!cssize || pread(fd, sb, 12, base + csoff) != 12 || OSSwapBigToHostInt32(sb[0]) != 0xfade0cc0)
+		goto out;
+	uint32_t count = OSSwapBigToHostInt32(sb[2]);
+	for (uint32_t i = 0; i < count && i < 64; i++) {
+		uint32_t ix[2], blob[2];
+		if (pread(fd, ix, 8, base + csoff + 12 + 8 * i) != 8)
+			goto out;
+		if (OSSwapBigToHostInt32(ix[0]) != 5 /* CSSLOT_ENTITLEMENTS */)
+			continue;
+		uint32_t off = OSSwapBigToHostInt32(ix[1]);
+		if (off >= cssize || pread(fd, blob, 8, base + csoff + off) != 8 || OSSwapBigToHostInt32(blob[0]) != 0xfade7171)
+			goto out;
+		uint32_t len = OSSwapBigToHostInt32(blob[1]);
+		if (len <= 8 || len > cssize - off)
+			goto out;
+		if (size < len) {
+			if (size >= 8)
+				memcpy(buf, blob, 8);
+			errno = ERANGE;
+			r = -1;
+		} else
+			r = pread(fd, buf, len, base + csoff + off) == (ssize_t) len ? 0 : -2;
+		break;
+	}
+out:
+	free(cmds);
+	close(fd);
+	return r;
+}
+static int shim_sim_load_entitlements_blob(const char* path, void* buf, size_t size)
+{
+	int r = SHIM_REAL(_sim_load_entitlements_blob)(path, buf, size), e = errno;
+	if (r != -2 || !path || !buf)
+		return r;
+	int s = shim_signature_entitlements(path, buf, size);
+	if (s == -2)
+		errno = e;
+	return s == -2 ? r : s;
+}
+DYLD_INTERPOSE(shim_sim_load_entitlements_blob, _sim_load_entitlements_blob)
+
+// x86Sim: app group preferences (UserDefaults(suiteName: "group.…"), what an app shares with its widget extension).
+// cfprefsd puts a "group." domain in the group's container only for a client that is entitled to the group and is not
+// root: CoreFoundation's suite-container lookup (_CFPrefsGetSuiteContainer) asks xpc_connection_get_euid and, for 0,
+// logs "Process X running as root is attempting to look up an app group container. That's not supported" and falls
+// back to the client's own home. In Apple's simulator every process runs as the Mac user, so that check passes; under
+// Darling every process is uid 0, so the app wrote the suite into its own data container and its widget extension
+// (another home) never saw it: each read its own copy. In cfprefsd, that one call site (the call to xpc_connection_get_euid
+// whose result goes straight to _CFCreateContainerURLForSecurityApplicationIdentifierGroupIdentifierAndUser, found by
+// that bl within the next instructions, so any runtime's build) answers 501, the simulator's mobile user, as Apple's
+// does; every other euid check of cfprefsd (file permissions, the user a domain belongs to) still sees 0. The lookup
+// passes that uid on to its container query (container_query_set_uid), and libsystem_containermanager sends a query
+// for another uid to that user's session (xpc_connection_set_target_user_session_uid). There is none here: the
+// connection was invalidated at once ("Error getting app group containers for X: XPC_INVALID_REPLY"). In Apple's
+// simulator the client's uid is cfprefsd's own, so in cfprefsd the query asks for cfprefsd's own uid (0) here too.
+// X86SIM_PREFS_GROUPS=0: off.
+static uintptr_t shim_prefs_group_lookup;   // _CFCreateContainerURLForSecurityApplicationIdentifierGroupIdentifierAndUser
+static uintptr_t shim_prefs_group_site;     // the return address of the euid call before it, once seen
+static bool shim_prefs_is_group_site(uintptr_t ret)
+{
+	if (ret == shim_prefs_group_site)
+		return true;
+	const uint32_t* code = (const uint32_t*) ret;
+	for (int i = 0; i < 8; i++) {
+		if ((code[i] & 0xfc000000) != 0x94000000)   // bl imm26
+			continue;
+		int64_t off = (int64_t) ((int32_t) (code[i] << 6) >> 6) * 4;
+		if ((uintptr_t) &code[i] + off != shim_prefs_group_lookup)
+			return false;   // the first bl after the call is the lookup, or this is another site
+		shim_prefs_group_site = ret;
+		write(2, "simshim: cfprefsd app group lookup site\n", 40);
+		return true;
+	}
+	return false;
+}
+static uid_t shim_xpc_connection_get_euid(xpc_connection_t c)
+{
+	uid_t u = SHIM_REAL(xpc_connection_get_euid)(c);
+	if (u == 0 && shim_prefs_group_lookup && shim_prefs_is_group_site((uintptr_t) __builtin_return_address(0)))
+		return 501;
+	return u;
+}
+DYLD_INTERPOSE(shim_xpc_connection_get_euid, xpc_connection_get_euid)
+extern void container_query_set_uid(void* query, uid_t uid) __attribute__((weak_import));
+static void shim_container_query_set_uid(void* query, uid_t uid)
+{
+	SHIM_REAL(container_query_set_uid)(query, uid == 501 && shim_prefs_group_lookup ? getuid() : uid);
+}
+DYLD_INTERPOSE(shim_container_query_set_uid, container_query_set_uid)
+__attribute__((constructor)) static void shim_prefs_init(void)
+{
+	const char* e = getenv("X86SIM_PREFS_GROUPS");
+	if (strcmp(getprogname(), "cfprefsd") || (e && *e == '0'))
+		return;
+	shim_prefs_group_lookup = (uintptr_t) dlsym(RTLD_DEFAULT, "_CFCreateContainerURLForSecurityApplicationIdentifierGroupIdentifierAndUser");
+}
+
 // Diagnostics: print every Objective-C exception's name and reason to stderr (os_log may be
 // off), then throw it as usual
 extern void objc_exception_throw(id exception) __attribute__((noreturn));
