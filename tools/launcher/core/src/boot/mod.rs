@@ -22,7 +22,7 @@
 //! (min|slim|std|full), X86SIM_METAL (0|1|backboardd|all, default all), MTLVK_DEVICE_ID / MTLVK_DEVICE, A64_MTLVK_SOCKET
 //! (share a running helper), A64_MTLVK_WAIT (a paired partner's state dir: wait for its helper), A64_ENV (extra K=V for
 //! launchd_sim), A64_RUNTIME, A64_DROP, A64_PARK, A64_SLIM, A64_KEEP_WIDGETS, A64_CLONE_FROM, A64_GATE_ONLY,
-//! X86SIM_LIMITS(_WAIT), A64_LAUNCH_WAIT, A64_PREFETCH, A64_BOOTWATCH, A64_MTLVK_WATCH, A64_PREFIX_HEAL, A64_HOST_DAEMONS, X86SIM_MDNS,
+//! X86SIM_LIMITS(_WAIT), A64_LAUNCH_WAIT, A64_PREFETCH (0: off; A64_PREFETCH_EARLY_CAPPED, A64_PREFETCH_EARLY_SECS), A64_BOOTWATCH, A64_MTLVK_WATCH, A64_PREFIX_HEAL, A64_HOST_DAEMONS, X86SIM_MDNS,
 //! X86SIM_JETSAM, X86SIM_AUDIO, X86SIM_OS_LOG, X86SIM_FM_RELAY, X86SIM_HID (auto|apple|own|0), X86SIM_BRIDGE (auto|apple|own|standin|0), X86SIM_AOT_AUTOUPDATE. Everything else comes
 //! from cli/lib/config.sh (environment > x86sim.env > limits.env > defaults) and goes to the container's environment.
 pub mod container;
@@ -511,8 +511,9 @@ impl Boot {
             let _ = std::fs::copy(root.join(format!("cli/libexec/arm64/placement-{b}.txt")), jc.join("placement.txt"));
         }
         // Speed 14: the early set (pages in first-touch order up to ~home) is read in that order here, outside the
-        // IO-capped scope: ~1-2 s of sequential reads instead of ~10-20 s at 40 MB/s. The rest (prefetch.hot) stays a
-        // capped readahead inside the scope. A64_PREFETCH_EARLY_CAPPED=1: the early set capped too.
+        // IO-capped scope: ~1-2 s of sequential reads instead of ~10-20 s at 40 MB/s; ranges already in the page cache
+        // (another phone of the runtime running) are left out. The rest (prefetch.hot) stays a capped readahead inside
+        // the scope. A64_PREFETCH_EARLY_CAPPED=1: the early set capped too.
         let prefetch = self.cfg.var("A64_PREFETCH") != "0";
         let mut hot = vec![st.join("prefetch.early"), st.join("prefetch.hot")];
         if prefetch && self.cfg.var("A64_PREFETCH_EARLY_CAPPED") != "1" && hot[0].exists() {
