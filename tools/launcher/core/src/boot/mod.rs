@@ -333,7 +333,9 @@ fn stop_services(st: &Path) {
 
 /// Stops a phone: its container, its host services, and (unless `keep_mtlvk`, the launcher's restart) every GPU
 /// helper its state dir started that no other phone uses. Its frame rings go (RAM 15: /run/user is RAM; a stopped
-/// phone's stayed resident until its next boot), and a long-path simhid socket's target.
+/// phone's stayed resident until its next boot), and so does its framebuffer.bgra dump (a start within 10 s of the
+/// stop read the last boot's home screen from it before the new ring had a frame, and `wait home` passed during the
+/// boot logo), and a long-path simhid socket's target.
 pub fn stop(dev: &Path, st: &Path, prefix: &Path, keep_mtlvk: bool) -> Result<()> {
     let root = crate::aot::repo_root();
     let cfg = Cfg::load(&[])?;
@@ -351,6 +353,7 @@ pub fn stop(dev: &Path, st: &Path, prefix: &Path, keep_mtlvk: bool) -> Result<()
         let base = r.strip_suffix(".ring").unwrap_or(r);
         (0..10).for_each(|i| drop(std::fs::remove_file(format!("{base}-{i}.ring"))));
     }
+    let _ = std::fs::remove_file(dev.join("data/framebuffer.bgra"));
     let hid = dev.join("data/simhid.sock");
     if let Ok(t) = std::fs::read_link(&hid) {
         let _ = std::fs::remove_file(t);
