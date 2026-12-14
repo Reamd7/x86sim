@@ -210,7 +210,8 @@ every change to what a key holds.
 Darling's own macOS launchd jobs that the simulator never needs at load start on demand (usernoted, the macOS
 locationd, launchservicesd, securityd, aslmanager, diskarbitrationd) or not at all (eventmonitor, settingsd);
 `A64_HOST_DAEMONS=all` keeps every job as installed. A device whose runtime does not take its model (the runtime
-profile's `unsupportedDeviceTypes` / `restrictedToDeviceTypes`, e.g. the iPhone Duo on iOS 27.2) is "unavailable", as
+profile's `unsupportedDeviceTypes` / `restrictedToDeviceTypes`, e.g. the iPhone Duo on iOS 27.2, or a runtime older than
+the device type's `minRuntimeVersion`, kept as `min` in devicetypes-a64.json: the Duo on iOS 26.5) is "unavailable", as
 in CoreSimulator: the boot and `x86sim device check` refuse it, as do create and clone; stopping is always allowed.
 
 `mksimdevice` writes the device the way CoreSimulator does on a Mac: `<device>/data` (the device's home),
