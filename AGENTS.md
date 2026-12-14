@@ -184,7 +184,7 @@ Paths are relative to `tools/launcher/core/src` (written "core/") unless they st
 - **"Which pids are in this phone's scope":** check `oom::cgroup_dir` and jetsam's `cgroup_pids`.
 - **"Find the device for this name/id/folder":** check `instance::find` / `by_id` / `pick`, `sim::device_dirs` and
   `simdevice::find`. Each one answers its question already.
-- **A glob or wildcard:** check `dev/glob.rs`.
+- **A glob or wildcard:** check `dev/glob.rs` (`fnmatch`, `matches(name, pat)`, `path_matches`).
 - **An SDK or toolchain path:** check `dev::darwin_bundle()` / `sdk_bundle()` and `dev/shims.rs::toolchain()`.
 - **An env switch:** check whether a command or setting already does it (features presets, `limits`, `translator`,
   BootSettings, config.sh). If it is really new, make it a config.sh key and document it.
