@@ -249,7 +249,7 @@ pub fn plan(r: &Runtime) -> Plan {
     let aot_running = std::fs::read(Paths::new(&jc).progress())
         .ok()
         .and_then(|b| serde_json::from_slice::<crate::aot::Progress>(&b).ok())
-        .filter(|p| matches!(p.state.as_str(), "planning" | "building" | "assembling") && p.pid != 0 && Path::new(&format!("/proc/{}", p.pid)).exists())
+        .filter(|p| matches!(p.state.as_str(), "planning" | "building" | "assembling") && crate::aot::build_alive(p.pid))
         .map(|p| p.pid);
     let mut p = Plan {
         dir: r.dir.clone(),

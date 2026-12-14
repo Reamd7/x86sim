@@ -654,6 +654,9 @@ fn new_encoder(w: u32, h: u32, quality: u8, fps: u32) -> Option<openh264::encode
         .skip_frames(false)
         .intra_frame_period(IntraFramePeriod::from_num_frames(0))
         .complexity(Complexity::Low)
+        // What the planes are (I420Scaler: BT.601 limited range, of sRGB). A stream that says nothing leaves it to the
+        // decoder's guess: Chrome shows such a stream as BT.709, and pure green (0, 255, 0) comes out (0, 215, 0)
+        .vui(VuiConfig::bt709().matrix_coefficients(MatrixCoefficients::Smpte170M))
         .num_threads(threads);
     // OpenH264 only parallelizes across slices; enable multi-slice when multiple threads are available
     // and the frame is large enough to benefit (keeps tiny streams single-slice).

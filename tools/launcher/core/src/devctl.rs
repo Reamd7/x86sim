@@ -717,21 +717,46 @@ impl Ctx<'_, '_> {
                 self.io.out.write_all(l.as_bytes())?;
             }
         } else {
-            self.out(&format!("\n== no os_log file for {exe}: x86sim logs {bid} --relaunch (or x86sim launch --oslog) records it"));
+            // not launched with its os_log to a file: what logd stored of it (every process logs into logd, as on Apple's
+            // simulator), as the runtime's `log show` prints it, when the phone runs
+            let stored = crate::simctl::LogQuery { process: Some(exe.clone()), style: Some("compact".into()), last: Some("1h".into()), ..Default::default() };
+            let mut got = vec![];
+            let asked = crate::devlife::running(&crate::devlife::realpath(&dev))
+                && crate::simctl::device_log(&crate::simctl::Dev::new(&dev), &stored.args(true), &mut |b| got.extend_from_slice(b), &mut |_| {}, self.io.stop).is_ok_and(|s| s == Some(0));
+            let t = String::from_utf8_lossy(&got);
+            let lines: Vec<&str> = t.split_inclusive('\n').filter(|l| !l.starts_with("Timestamp ") && !l.starts_with("Filtering the log data")).collect();
+            let relaunch_hint = format!("x86sim logs {bid} --relaunch (or x86sim launch --oslog) records it to a file");
+            if !asked {
+                self.out(&format!("\n== no os_log file for {exe}: {relaunch_hint}"));
+            } else if lines.is_empty() {
+                self.out(&format!("\n== no os_log of {exe} stored in the last hour, and no os_log file: {relaunch_hint}"));
+            } else {
+                self.out(&format!("\n== os_log of {exe} stored in the last hour (the device's log show; last {n} lines)"));
+                for l in &lines[lines.len().saturating_sub(n.max(0) as usize)..] {
+                    self.io.out.write_all(l.as_bytes())?;
+                }
+            }
         }
         if follow {
             self.io.out.flush()?;
             let (out, stop) = (&mut *self.io.out, self.io.stop);
+            // the file's (relaunched, or launched with --oslog), else the device's own log stream of it, which a reader
+            // that went away (`| head`) ends as Ctrl-C does
+            let live = (!relaunch && logs.is_empty()).then(|| crate::simctl::LogQuery { process: Some(exe.clone()), ..Default::default() });
+            let gone = std::cell::Cell::new(false);
             crate::simctl::log_stream(
                 &crate::simctl::Dev::new(&dev),
                 Some(&exe),
                 None,
+                live.as_ref(),
                 &mut |l| {
-                    let _ = writeln!(out, "{l}");
-                    let _ = out.flush();
+                    if writeln!(out, "{l}").and_then(|_| out.flush()).is_err() {
+                        gone.set(true);
+                    }
                 },
-                stop,
-            );
+                &mut |_| {},
+                &|| stop() || gone.get(),
+            )?;
         }
         Ok(())
     }
@@ -874,6 +899,13 @@ fn last_crash(dev: &Path, exe: &str) -> Option<(PathBuf, String)> {
         let txt = String::from_utf8_lossy(&std::fs::read(&p).ok()?).into_owned();
         crash_at(&txt).map(|_| (p, txt))
     })
+}
+
+/// Why the newest run of app `bid` that ended badly did, when its logs say: its abort's reason, else its crash's first
+/// line
+pub fn last_exit(dev: &Path, bid: &str) -> Option<String> {
+    let (_, exe) = app_bundle(dev, bid)?;
+    last_abort(dev, &exe).map(|(_, why)| why).or_else(|| last_crash(dev, &exe).and_then(|(_, t)| Some(t[crash_at(&t)?..].lines().next()?.trim().to_string())))
 }
 
 /// An abort_with_payload / abort_with_reason line as the translator and libsimshim log it: (namespace, code, why)

@@ -163,7 +163,7 @@ pub fn root_resources(target: &Path) -> Result<()> {
     let Some(b) = resource_bundle(target) else { return Ok(()) };
     let mut c = Command::new("cp");
     c.arg("-an").arg(b.join(".")).arg(format!("{}/", target.display()));
-    super::super::setup::pods::sh(&mut c)?;
+    crate::dev::sh(&mut c)?;
     let own_p = b.join("Info.plist");
     if !own_p.is_file() {
         return Ok(());
@@ -278,7 +278,7 @@ fn actool(mut c: Command, bundle: &Path, say: Say) -> Result<()> {
 /// joins the one actool call, as Xcode passes them all. Extensions get theirs from EXTENSION_APP_ICONS (Name=Icon
 /// lines). ACTOOL picks another actool, PLATFORM another --platform.
 pub fn compile_icon(d: &Path, app: &Path, env: &HashMap<String, String>, say: Say) -> Result<()> {
-    let tool = std::env::var_os("ACTOOL").map(PathBuf::from).unwrap_or_else(|| sdk_bundle().join("Developer/Platforms/iPhoneOS.platform/Developer/usr/bin/actool"));
+    let tool = std::env::var_os("ACTOOL").map(PathBuf::from).unwrap_or_else(|| crate::dev::platform_dir(&sdk_bundle(), "iPhoneOS").join("Developer/usr/bin/actool"));
     let icon = env_setting(env, "APP_ICON").unwrap_or("AppIcon".into());
     let info = dict(&app.join("Info.plist"))?;
     let (plat, device) = icon_platform(&info);

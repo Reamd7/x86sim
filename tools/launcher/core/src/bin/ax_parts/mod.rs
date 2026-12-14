@@ -13,6 +13,9 @@ mod translator;
 
 fn pick(phone: Option<&str>) -> Result<instance::Instance> {
     if let Some(k) = phone {
+        if let Some(e) = instance::ambiguous_error(k) {
+            bail!(e);
+        }
         return instance::find(k).ok_or_else(|| anyhow!("no device {k:?} (devices: {})", instance::list().iter().map(|i| i.name.clone()).collect::<Vec<_>>().join(", ")));
     }
     if let Ok(d) = std::env::var("X86SIM_DEVICE") {
@@ -315,7 +318,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
             let v = match args.first().map(|s| s.as_str()) {
                 Some("start") => x86sim_core::record::start(&inst, std::path::Path::new(args.get(1).map(|s| s.as_str()).unwrap_or("")), max.and_then(|m| m.parse().ok()).unwrap_or(300.0), "h264")?,
                 Some("stop") => x86sim_core::record::stop(&inst)?,
-                Some("status") | None => x86sim_core::record::status(&inst)?,
+                Some("status") | None => x86sim_core::record::status(&inst, x86sim_core::record::Kind::Video)?,
                 Some(o) => bail!("record start OUT.mp4 [--max S] | stop | status, not {o}"),
             };
             x86sim_core::json::print(&v)?;

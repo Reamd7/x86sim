@@ -120,7 +120,7 @@ pub fn js(app: &Path, out: &Path) -> Result<i32> {
     std::fs::create_dir_all(out)?;
     let out = std::fs::canonicalize(out)?;
     let abs = std::fs::canonicalize(app)?;
-    let package = |file: &str| crate::dev::build::pods::node_module(&abs, file).unwrap_or_else(|| abs.join("node_modules").join(file));
+    let package = |file: &str| crate::dev::build::js::node_module(&abs, file).unwrap_or_else(|| abs.join("node_modules").join(file));
     let s = |p: PathBuf| p.to_string_lossy().into_owned();
     println!("== metro bundle");
     let (bundle, assets) = (s(out.join("main.jsbundle")), s(out.join("assets")));

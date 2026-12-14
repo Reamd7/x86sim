@@ -18,10 +18,13 @@ xros) SIMSDK=xrsimulator; T="-target arm64-apple-xros1.0-simulator"; SUF=-xros ;
 *) echo "X86SIM_PLATFORM: ios, tvos, watchos or xros" >&2; exit 1 ;;
 esac
 W=$(mktemp -d "$X86SIM_SCRATCH/macbuild.XXXXXX"); trap 'rm -rf "$W"' EXIT
+# one run at a time: the build dirs below are fixed (#495)
+exec 9>"$X86SIM_SCRATCH/macbuild.lock"; flock 9
 CC="xcrun -sdk $SIMSDK clang $T"
 # build <dir> <dest> <commands>: stdin (a tar of the sources) is unpacked into /tmp/<dir> by mac() (build/linux-env.sh:
 # here, in a fresh sh), <commands> make the file named like <dest> there, and it comes
-# back as <dest>. A fixed <dir> per target: -g records it, so an unchanged source rebuilds the same binary.
+# back as <dest>. A fixed <dir> per target, the same on every machine: -g records it, so an unchanged source rebuilds
+# the same binary (a dir under $X86SIM_SCRATCH would differ per user). It is removed once the file is back.
 # build_exe: the same for an executable.
 build() {
 	local name; name=$(basename "$2")
@@ -29,7 +32,7 @@ build() {
 	# empty file over the committed binary (devices booting then came up without that shim)
 	# (TMPDIR the build dir too: clang's temporary objects are named in the debug map, so a binary built from a
 	# home-dir TMPDIR carried that path)
-	mac "rm -rf /tmp/$1 && mkdir -p /tmp/$1 && cd /tmp/$1 && TMPDIR=/tmp/$1 && export TMPDIR && tar xf - && { $3; } >&2 && cat $name" > "$W/$name" &&
+	mac "rm -rf /tmp/$1 && mkdir -p /tmp/$1 && cd /tmp/$1 && TMPDIR=/tmp/$1 && export TMPDIR && tar xf - && { $3; } >&2 && cat $name; r=\$?; rm -rf /tmp/$1; exit \$r" > "$W/$name" &&
 		[ -s "$W/$name" ] || { echo "build of $name failed; $2 left as it was" >&2; exit 1; }
 	mkdir -p "$(dirname "$2")" && mv "$W/$name" "$2"
 }

@@ -19,7 +19,9 @@ Its pages:
   (running, in no pool) and Offline (off, in no pool). A row has the device's state, model and OS, memory, CPU and GPU
   while it runs, Open, Start or Stop, and a ⋯ menu to restart, pause or resume, park or keep, open it in a window of
   its own, rename, clone, erase or remove it. Drop an .app, .ipa or .xcarchive on a running device's row to install
-  it. A device's page has its screen and buttons, its feature toggles, memory, CPU and processes, and its logs
+  it. **Running** keeps to the devices that are on; **Table** shows every device as one table instead of the groups
+  (state, model, memory, CPU, OS and uptime as the width allows; a pool's member keeps to Open there, its pool's
+  controls are in the list). Both are remembered in this browser. A device's page has its screen and buttons, its feature toggles, memory, CPU and processes, and its logs
   (copied or saved).
   Its Simulate section sets appearance, text size, Increase Contrast, fidelity and the hardware keyboard, and erases
   or clones the device. Location sets the simulated location (as `x86sim location`): a place (latitude, longitude, or a
@@ -75,7 +77,7 @@ x86sim device create --model "iPhone 17 Pro" work
 x86sim runtime list all                       # runtimes in Apple's catalogue
 x86sim runtime delete 24K150 --dry-run        # what deleting a version frees (--all: its caches too)
 x86sim device delete work --stop              # the device's folder, state, prefix and frame ring
-x86sim device prune --dry-run                 # LaunchAngels folders left by devices deleted by hand
+x86sim device prune --dry-run                 # LaunchAngels and work folders left by devices deleted by hand
 x86sim gpu work list                          # the host's GPUs and the one this device renders on
 x86sim gpu work set amd                       # auto | cpu | a GPU by name, id or list index; at the next start
 
@@ -90,7 +92,9 @@ x86sim openurl https://example.com
 x86sim push com.example.myapp payload.json    # simulated remote notification
 x86sim location set 48.8584,2.2945            # also: routes and scenarios
 x86sim addmedia photo.jpg clip.mov
-x86sim log stream --app com.example.myapp
+x86sim log stream --process mobiletimerd --match AlarmKit   # any process's os_log, live (the phone's own log stream)
+x86sim log show --process SpringBoard --last 5m             # what logd stored; --app BUNDLEID, --level debug, --style
+x86sim log stream --app com.example.myapp                   # the app relaunched with its os_log formatted into a file
 x86sim logs com.example.myapp                 # its os_log and last crash report, symbolicated
 x86sim logs com.example.myapp --translator 200 --grep suspend:   # and its translator log's matching lines
 x86sim app-state com.example.myapp            # running? foreground / background / suspended, memory, last exit
@@ -111,6 +115,8 @@ x86sim --phone work snapshot                  # the screen as text (AGENT-TOOLS.
 x86sim screenshot shot.png
 x86sim io recordVideo --secs 10 out.mp4       # NVENC if it works, else x264; X86SIM_RECORD_ENCODER=<encoder>
 x86sim record start out.mp4                   # in the background; record stop finishes the file
+x86sim audio record --secs 5 out.wav          # what the phone plays, as a WAV: peak, RMS, where there was sound
+x86sim audio record start out.wav             # in the background; audio record stop finishes the WAV
 x86sim account status                         # the Apple Account sign-in (Xcode downloads, signing)
 ```
 
@@ -137,7 +143,24 @@ same GPU share one GPU helper process (mtlvk). On an AMD GPU, give your user rea
 Every device has audio devices. `X86SIM_AUDIO=1` in `x86sim.env` (or the hub's environment) plays a device's
 output on PipeWire and records the host's microphone; without it nothing is played on the host and inputs read
 silence. The browser view plays a device's sound either way (below). How it works:
-[ARCHITECTURE.md](ARCHITECTURE.md#audio-simaudio).
+[ARCHITECTURE.md](ARCHITECTURE.md#audio-simaudio). With `X86SIM_AUDIO=1`, read at boot:
+
+- `X86SIM_AUDIO_VOLUME`: gain on the host, `0`..`1` (default `0.5`).
+- `X86SIM_AUDIO_MIC=0`: inputs read silence while output still plays (default: the host's default source).
+- `X86SIM_AUDIO_PLAYER=pw-cat|pacat`: the player program (default: `pw-cat` when it has `--raw`, else `pacat`).
+
+`X86SIM_AUDIO_LOG=1` (with or without `X86SIM_AUDIO`, at boot): the device's audio driver (libsimaudio) logs calls on its
+objects and unknown properties to each process's stderr.
+
+`x86sim audio [PHONE] record [--secs N] [--json] OUT.wav` records what a running device plays for N seconds (default
+10, at most 3600; with or without `X86SIM_AUDIO`; Ctrl-C ends it early): every output stream of its apps and the system,
+mixed into a 16-bit 48 kHz stereo WAV. It then prints the streams it heard, the peak and RMS level (dBFS) and the
+stretches that had sound (`sound at: 0.4-1.2s` or `nothing (silent)`), so a test can check an app's sounds without
+anyone listening. `--json` answers the [audio-record](JSON.md#audio-record) object, the same as MCP `sim_record_audio`.
+To record while you make the sound, as `x86sim record` does for the screen: `x86sim audio record start OUT.wav [--max
+S]` returns at once (it stops by itself after S seconds, default 300), then play the sound, then `x86sim audio record
+stop` finishes the WAV and answers the same object (`audio record status`: is it recording, for how long). Apple's
+simulator has no audio recording.
 
 ### Apple TV screen size
 
@@ -196,6 +219,9 @@ x86sim pool prune                             # drop members that are no device 
 x86sim pool down --delete
 ```
 
+`X86SIM_POOL` names the pool when `--pool` is not given (default `pool`), for the `x86sim pool` commands and the MCP
+pool tools.
+
 - **Leases** end at their TTL (`--ttl`, default 30 min; `pool renew`) or when the holder process exits (`--pid`,
   `--hold-parent`; the MCP server holds with its own process, so a session that ends frees its devices). Any pool
   command reaps them. Taking is atomic across processes (a lock around the pool's state in `var/pool/`).
@@ -224,8 +250,9 @@ x86sim pool down --delete
   thread, silent for 3 checks in a row over 10 s or more) shows `hung` in `pool status` and `"hung": true` in MCP
   `phones_list`; it is not handed out, and a free one is restarted (an `apps` reset of a hung device restarts it).
 - **Input**: a device counts as booted only once its input answers too (host/indigohid's socket with backboardd's
-  SimulatorHID registered, Apple's or x86Sim's own; `x86sim wait home` waits for it as well). The boot watch restarts a device whose input
-  has not come up 60 s after its home screen (`A64_INPUT_WAIT`), once per 10 minutes.
+  SimulatorHID registered, Apple's or x86Sim's own; `x86sim wait home` waits for it as well) and its app list
+  (host/openurl's listapps) answers once: `x86sim wait home|app` and the pool's waits return only then. The boot
+  watch restarts a device whose input has not come up 60 s after its home screen (`A64_INPUT_WAIT`), once per 10 minutes.
 - **Fast creation**: members are clones of `<pool>-template`, a device of the pool's model booted once and stopped,
   copied with `cp --reflink=auto` (instant and sharing disk on btrfs / XFS) and given their own paths and UDID. A
   copy is made beside the device folders (`var/.device-a64-<member>.clone-*`) and moved into place whole, so one cut
@@ -254,7 +281,7 @@ x86sim pool down --delete
   | Feature | full | lean | minimal | Off means |
   |---|---|---|---|---|
   | Wallpaper (PosterBoard, MercuryPoster) | off | off | off | a still snapshot of the wallpaper |
-  | Widgets (chronod) | off | off | off | no home screen widgets |
+  | Widgets (chronod) | off | off | off | no widgets (home screen, Lock Screen, the gallery lists none of an app's) and no Live Activities (`Activity.request` succeeds, nothing draws it); `x86sim install` says so for an app with a WidgetKit extension |
   | Search (the Spotlight UI; its index, searchd and corespotlightservice, stays while Files is on: off only in minimal) | on | off | off | search shows nothing |
   | Siri (Campo, Siri's daemons; not assistantd) | on | off | off | Siri doesn't open |
   | Home (homed) | on | off | off | HMHomeManager never reports its homes |

@@ -11,7 +11,7 @@ struct Args {
     /// a count line each sweep
     #[arg(short)]
     v: bool,
-    /// what would be reclaimed and when (samples CPU for 12 s)
+    /// what would be reclaimed and when, and the parked processes (samples CPU for 12 s)
     #[arg(long)]
     status: bool,
     /// replay a recorded scenario (services::jetsam::Simulated; the tests)

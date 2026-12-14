@@ -65,23 +65,18 @@ impl Runtime {
     }
 }
 
-/// The platform's runtimes in runtimes/, oldest first (within a version a build limited to some models last)
+/// The platform's runtimes in runtimes/, oldest first (within a version a build limited to some models last): those
+/// of crate::host::runtimes named exactly <platform>-<version>-<build>-arm64 (a version of digits and dots, a build
+/// of letters and digits) with a RuntimeRoot dir
 pub fn runtimes(platform: &str) -> Vec<Runtime> {
-    let mut v: Vec<Runtime> = std::fs::read_dir(repo_root().join("runtimes"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let dir = e.file_name().to_string_lossy().into_owned();
-            let rest = dir.strip_prefix(platform)?.strip_prefix('-')?.strip_suffix("-arm64")?;
-            let (version, build) = rest.split_once('-')?;
-            let ok = !version.is_empty() && version.bytes().all(|c| c.is_ascii_digit() || c == b'.') && !build.is_empty() && build.bytes().all(|c| c.is_ascii_alphanumeric());
-            let (version, build) = (version.to_string(), build.to_string());
-            (ok && e.path().join("RuntimeRoot").is_dir()).then_some(Runtime { version, build, dir })
-        })
-        .collect();
-    v.sort_by_cached_key(|r| (vkey(&r.version), !runtime_restricted_to(&r.root()).is_empty(), r.build.clone()));
-    v
+    let named = |r: &crate::host::Runtime| {
+        r.dir == format!("{}-{}-{}-arm64", r.platform, r.version, r.build)
+            && !r.version.is_empty()
+            && r.version.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+            && !r.build.is_empty()
+            && r.build.bytes().all(|c| c.is_ascii_alphanumeric())
+    };
+    crate::host::runtimes().into_iter().filter(|r| r.platform == platform && named(r) && r.root.is_dir()).map(|r| Runtime { version: r.version, build: r.build, dir: r.dir }).collect()
 }
 
 /// A version's numbers, for ordering
