@@ -124,7 +124,9 @@ x86sim motion set landscapeleft               # what apps' CMMotionManager reads
 x86sim account status                         # the Apple Account sign-in (Xcode downloads, signing)
 ```
 
-`x86sim help` lists every command; `--phone NAME` (a name, folder or path) before a command picks the device, and
+`x86sim help` lists every command. `--help` or `-h` anywhere in a command's arguments (before a `--`) prints that
+command's usage and runs nothing (`x86sim account logout --help`); after the program or app of `spawn`, `launch`,
+`xcresulttool`, `debug` and `dev`'s commands it is that program's. `--phone NAME` (a name, folder or path) before a command picks the device, and
 most simctl-style commands also take it as their first argument. `x86sim aot`
 (`./x86sim-*.AppImage aot`) starts and stops devices (`x86sim aot --device work sim start|stop|restart`, `sim status`
 lists them), edits feature sets and builds the pre-translated image from a terminal.
