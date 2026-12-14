@@ -866,14 +866,28 @@ fn scan_pids(pids: impl Iterator<Item = u32>) -> HashMap<u32, ProcRow> {
 }
 
 /// A scope is just a hint. A readiness check can use it only when it
-/// contains this device's launchd and its backboardd. A stale scope, a
-/// partial join or an absent process must never make a healthy phone look
-/// stopped or hung. Memory and GPU reporting still use the host snapshot.
+/// contains this device's launchd, its backboardd and the darlingserver it
+/// runs under (whose command line gives the boot's prefix, which stop uses).
+/// A stale scope, a partial join (container::join_scope) or an absent process
+/// must never make a healthy phone look stopped or hung, nor name another
+/// prefix. Memory and GPU reporting still use the host snapshot.
 fn scope_matches(rows: &HashMap<u32, ProcRow>, dirs: &[String]) -> bool {
     let Some((&pid, _)) = rows.iter().find(|(_, r)| {
         r.comm == "launchd_sim" && dirs.iter().any(|d| r.cmd.contains(&format!("/Volumes/SystemRoot{d}/data/var/run/launchd_bootstrap.plist")))
     }) else { return false };
-    rows.values().any(|r| r.comm == "backboardd" && r.ppid == pid)
+    // the chain Monitor::poll walks up from launchd_sim, whole in the scope
+    let mut p = rows[&pid].ppid;
+    let mut dserver = false;
+    // (bounded: a table read while pids are reused may hold a loop)
+    for _ in 0..64 {
+        let Some(r) = rows.get(&p) else { break };
+        if r.comm == "darlingserver" {
+            dserver = true;
+            break;
+        }
+        p = r.ppid;
+    }
+    dserver && rows.values().any(|r| r.comm == "backboardd" && r.ppid == pid)
 }
 
 fn readiness_snapshot(insts: &[Instance]) -> Option<Snapshot> {
@@ -1623,6 +1637,11 @@ mod orphan_tests {
         rows.insert(124, row("backboardd", 456, ""));
         assert!(!scope_matches(&rows, &dirs));
         rows.insert(124, row("backboardd", 123, ""));
+        // its darlingserver outside the scope (a partial join): the prefix would be a guess
+        assert!(!scope_matches(&rows, &dirs));
+        rows.insert(10, row("mldr", 9, ""));
+        assert!(!scope_matches(&rows, &dirs));
+        rows.insert(9, row("darlingserver", 1, ""));
         assert!(scope_matches(&rows, &dirs));
         assert!(!scope_matches(&rows, &["/real/var/device-a64-q".into()]));
         assert!(!scope_matches(&rows, &["/real/var/device-a64-other".into()]));
