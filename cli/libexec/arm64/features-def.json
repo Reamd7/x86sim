@@ -79,7 +79,11 @@
     {"id": "bluetooth", "title": "Bluetooth", "default": false,
      "desc": "Bluetooth LE with virtual peripherals for apps (x86sim bluetooth add, which turns this on). Off: no Bluetooth, as in Apple's simulator (CBManager .unsupported).",
      "tech": "host/bluetoothsim (com.x86sim.bluetoothsim, iOS) stands in for bluetoothd's com.apple.server.bluetooth.le.att.xpc: peripherals from JSON files, docs/protocols/BLUETOOTH.md. rapportd, sharingd and locationd connect at boot, so on it runs from the boot (34 MB RSS measured). Off: the service does not exist, as in Apple's simulator.",
-     "jobs": ["com.x86sim.bluetoothsim"], "cost_mb": 34, "when": "boot"}
+     "jobs": ["com.x86sim.bluetoothsim"], "cost_mb": 34, "when": "boot"},
+    {"id": "motion", "title": "Motion", "default": false,
+     "desc": "Accelerometer, gyro, magnetometer and device motion for apps (x86sim motion set or play, which turns this on). Off: none, as in Apple's simulator.",
+     "tech": "host/simmotion (libsimmotion.dylib), which libsimshim loads into third-party apps that have CoreMotion: CMMotionManager's sensors read <device>/data/x86sim-motion (docs/protocols/MOTION.md). No process of its own. Off: CMMotionManager reports no sensors, as in Apple's simulator.",
+     "when": "use"}
   ],
   "presets": {
     "full": {},

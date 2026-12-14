@@ -382,7 +382,7 @@ static void start(id mgr, int kind, NSOperationQueue* q, id h, CMAttitudeReferen
 	X86Sensor* s = sensor(mgr, kind);
 	os_unfair_lock_lock(&s->lock);
 	s->queue = q;
-	s->handler = h;
+	s->handler = [h copy]; // an Objective-C caller may pass a block still on its stack
 	if (!s->active || (kind == 3 && frame != s->frame))
 		s->yawSet = false;
 	s->active = true;

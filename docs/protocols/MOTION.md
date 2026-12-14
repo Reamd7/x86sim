@@ -19,12 +19,12 @@ stand-in replaces those public methods in the app's own process.
 
 ## Loading
 
-libsimshim is in every process. Its constructor `shim_motion_init` does nothing unless `X86SIM_MOTION_DYLIB` is set
-(mksimdevice sets it with `X86SIM_MOTION_DIR`, `<device>/data/x86sim-motion` as the guest sees it, unless
-`X86SIM_MOTION=0`) and the executable is a third-party app or extension (under `.../Containers/Bundle/Application/`).
-Then it dlopens the library when CoreMotion is loaded: at launch (UIKitCore links CoreMotion, so every UIKit app has it),
-or right after the `dlopen` that brought it (a Unity app's UnityFramework), or on the main queue when it came another
-way. System processes (SpringBoard's and UIKit's motion effects) keep Apple's simulator behaviour. iOS only.
+libsimshim is in every process. It does nothing unless `X86SIM_MOTION_DYLIB` is set (mksimdevice sets it with
+`X86SIM_MOTION_DIR`, `<device>/data/x86sim-motion` as the guest sees it, when the device feature `motion` is on: off by
+default, `x86sim motion set` / `play` turn it on from the next start) and the executable is a third-party app or
+extension (under `.../Containers/Bundle/Application/`). Then it dlopens the library when CoreMotion is loaded: at
+launch (UIKitCore links CoreMotion, so every UIKit app has it), or right after the `dlopen` that brought it (a Unity
+app's UnityFramework). System processes (SpringBoard's and UIKit's motion effects) keep Apple's simulator behaviour. iOS only.
 
 libsimmotion checks the types of the CoreMotion initializers it uses (`-[CMAccelerometerData
 initWithAcceleration:andTimestamp:]`, `CMGyroData`'s and `CMMagnetometerData`'s, `-[CMDeviceMotion

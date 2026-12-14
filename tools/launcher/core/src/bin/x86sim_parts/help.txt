@@ -201,7 +201,8 @@ Apps (as xcrun simctl install/uninstall/launch)
                        motion; push and pull), which Apple's simulator has none of: held still in an attitude
                        (degrees, CMAttitude's roll / pitch / yaw) or with a gravity (a tilt), or a recording played at
                        its timestamps (columns or fields t, attitude or quaternion or gravity, userAcceleration,
-                       rotationRate, magneticField, acceleration; docs/protocols/MOTION.md); stop: lying face up, still
+                       rotationRate, magneticField, acceleration; docs/protocols/MOTION.md); stop: lying face up, still.
+                       set / play turn on the device's motion feature (off by default), from its next start
   privacy grant|revoke|reset SERVICE [BUNDLEID]
                        app permissions without a prompt (as simctl privacy): location, location-always, calendar,
                        contacts, photos, microphone, motion, reminders, siri, camera, homekit, all

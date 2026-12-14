@@ -904,8 +904,8 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
         }
     }
     // simmotion (CoreMotion's sensors in third-party apps, read from data/x86sim-motion: x86sim motion), dlopened by
-    // libsimshim; X86SIM_MOTION=0: none, as in Apple's simulator. iOS only (no build for the other platforms)
-    if let Some(p) = host("host/simmotion/libsimmotion.dylib").filter(|_| !env.is("X86SIM_MOTION", "0")) {
+    // libsimshim, with the device feature "motion" (off by default: none, as in Apple's simulator). iOS only
+    if let Some(p) = host("host/simmotion/libsimmotion.dylib").filter(|_| crate::features::load(&dev).enabled("motion")) {
         child.put("X86SIM_MOTION_DYLIB", p);
         child.put("X86SIM_MOTION_DIR", dv(data.join("x86sim-motion")));
     }

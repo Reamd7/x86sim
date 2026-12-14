@@ -1053,7 +1053,7 @@ __attribute__((constructor)) static void shim_mtlerr_setup(void)
 // the address dlopen was called from, which behind this interposer was libsimshim (a dlopen("@loader_path/x") looked
 // in host/simshim/arm64/compat). Both through SHIM_REAL (#231).
 extern void* dlopen_from(const char* path, int mode, void* addressInCaller) __attribute__((weak_import));
-static void shim_motion_after_dlopen(void);
+static void shim_motion_load(void);
 static void* shim_metal_dlopen(const char* path, int mode)
 {
 	void* caller = __builtin_return_address(0);
@@ -1063,7 +1063,7 @@ static void* shim_metal_dlopen(const char* path, int mode)
 	if (h && shim_mtlerr_on && !__atomic_load_n(&shim_mtlerr_done, __ATOMIC_ACQUIRE))
 		shim_mtlerr_added(NULL, 0);
 	if (h)
-		shim_motion_after_dlopen();
+		shim_motion_load();
 	return h;
 }
 DYLD_INTERPOSE(shim_metal_dlopen, dlopen)
@@ -1674,71 +1674,43 @@ __attribute__((constructor)) static void shim_ax_init(void)
 // answers every CMMotionManager call with "not available" (simmotion.m says why); libsimmotion stands in for it. It
 // goes only into third-party apps and their extensions (executables under .../Containers/Bundle/Application/, as
 // simnet), the code developers test: system processes that use CoreMotion (SpringBoard's and UIKit's motion effects)
-// keep Apple's simulator behaviour and cost nothing. X86SIM_MOTION_DYLIB is set by mksimdevice (X86SIM_MOTION=0 leaves
-// it out). Most apps link CoreMotion and have it at launch; one that loads it later (a framework's dependency) gets it
-// on the main queue, as simax, or right after the dlopen that brought it (shim_metal_dlopen).
-static int shim_motion_loaded;
-static void shim_motion_load_once(void* unused)
-{
-	(void) unused;
-	if (__atomic_exchange_n(&shim_motion_loaded, 1, __ATOMIC_ACQ_REL))
-		return;
-	const char* lib = getenv("X86SIM_MOTION_DYLIB");
-	if (!dlopen(lib, RTLD_NOW | RTLD_LOCAL)) {
-		char b[512]; int k = snprintf(b, sizeof b, "simshim: simmotion: %s\n", dlerror() ?: "dlopen failed"); write(2, b, k);
-	}
-}
-
-static int shim_is_coremotion(const char* n)
-{
-	size_t l = n ? strlen(n) : 0;
-	return l >= 32 && !strcmp(n + l - 32, "/CoreMotion.framework/CoreMotion");
-}
+// keep Apple's simulator behaviour. X86SIM_MOTION_DYLIB is set by mksimdevice with the device feature "motion". Most
+// apps have CoreMotion at launch (UIKitCore links it); one that loads it later gets it right after the dlopen that
+// brought it (shim_metal_dlopen).
+static int shim_motion_wanted = -1, shim_motion_loaded;
 
 static int shim_has_coremotion(void)
 {
-	for (uint32_t i = 0; i < _dyld_image_count(); i++)
-		if (shim_is_coremotion(_dyld_get_image_name(i)))
+	for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+		const char* n = _dyld_get_image_name(i);
+		size_t l = n ? strlen(n) : 0;
+		if (l >= 32 && !strcmp(n + l - 32, "/CoreMotion.framework/CoreMotion"))
 			return 1;
+	}
 	return 0;
 }
 
-static int shim_motion_wanted(void)
+static void shim_motion_load(void)
 {
-	const char* lib = getenv("X86SIM_MOTION_DYLIB");
-	char exe[1024];
-	uint32_t exelen = sizeof exe;
-	return lib && *lib && _NSGetExecutablePath(exe, &exelen) == 0 && strstr(exe, "/Containers/Bundle/Application/");
-}
-
-static void shim_motion_added(const struct mach_header* mh, intptr_t slide)
-{
-	static int queued;
-	Dl_info di;
-	(void) slide;
-	if (!dladdr(mh, &di) || !shim_is_coremotion(di.dli_fname) || __atomic_exchange_n(&queued, 1, __ATOMIC_ACQ_REL))
+	if (shim_motion_wanted < 0) {
+		const char* lib = getenv("X86SIM_MOTION_DYLIB");
+		char exe[1024];
+		uint32_t exelen = sizeof exe;
+		shim_motion_wanted = lib && *lib && _NSGetExecutablePath(exe, &exelen) == 0 && strstr(exe, "/Containers/Bundle/Application/");
+	}
+	if (!shim_motion_wanted || __atomic_load_n(&shim_motion_loaded, __ATOMIC_ACQUIRE) || !shim_has_coremotion() ||
+	    __atomic_exchange_n(&shim_motion_loaded, 1, __ATOMIC_ACQ_REL))
 		return;
-	dispatch_async_f(dispatch_get_main_queue(), NULL, shim_motion_load_once);
-}
-
-// after a dlopen returns (no longer inside dyld's callback): CoreMotion came with it
-static void shim_motion_after_dlopen(void)
-{
-	static int wanted = -1;
-	if (wanted < 0)
-		wanted = shim_motion_wanted();
-	if (wanted && !__atomic_load_n(&shim_motion_loaded, __ATOMIC_ACQUIRE) && shim_has_coremotion())
-		shim_motion_load_once(NULL);
+	if (!dlopen(getenv("X86SIM_MOTION_DYLIB"), RTLD_NOW | RTLD_LOCAL)) {
+		char b[512];
+		int k = snprintf(b, sizeof b, "simshim: simmotion: %s\n", dlerror() ?: "dlopen failed");
+		write(2, b, k);
+	}
 }
 
 __attribute__((constructor)) static void shim_motion_init(void)
 {
-	if (!shim_motion_wanted())
-		return;
-	if (shim_has_coremotion())
-		shim_motion_load_once(NULL);
-	else
-		_dyld_register_func_for_add_image(shim_motion_added);
+	shim_motion_load();
 }
 
 // x86Sim (Web Inspector): webinspectord's debugger socket. The job (com.apple.webinspectord) declares a launchd socket
