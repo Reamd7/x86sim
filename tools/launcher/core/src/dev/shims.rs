@@ -50,23 +50,9 @@ pub fn shim_dir(dir: &'static str) -> Result<PathBuf> {
     Ok(tools::dirs(tools::Place::Shims(dir)).remove(0))
 }
 
-/// The Darwin SDK bundle as the shims find it: $DARWIN_SDK_BUNDLE, else SwiftPM's in $XDG_CONFIG_HOME (~/.config),
-/// else ~/.swiftpm
-pub fn bundle() -> PathBuf {
-    if let Some(b) = std::env::var_os("DARWIN_SDK_BUNDLE").filter(|v| !v.is_empty()) {
-        return b.into();
-    }
-    let b = super::xdg("XDG_CONFIG_HOME", ".config").join("swiftpm/swift-sdks/darwin.artifactbundle");
-    if b.is_dir() {
-        b
-    } else {
-        super::home().join(".swiftpm/swift-sdks/darwin.artifactbundle")
-    }
-}
-
 /// LLVM's lipo: the Darwin SDK toolset's (every simulator build has the SDK), else llvm-lipo on PATH
 pub fn llvm_lipo() -> Option<PathBuf> {
-    Some(bundle().join("toolset/bin/lipo")).filter(|p| p.is_file()).or_else(|| on_path("llvm-lipo"))
+    Some(super::darwin_bundle().join("toolset/bin/lipo")).filter(|p| p.is_file()).or_else(|| on_path("llvm-lipo"))
 }
 
 /// A program on PATH
@@ -163,13 +149,13 @@ pub fn cc_pods(name: &str, args: Vec<OsString>) -> Result<i32> {
     let a = strings(args.clone());
     let targeted = a.iter().any(|x| matches!(x.as_str(), "-target" | "--target" | "-arch" | "-isysroot") || x.starts_with("--target=") || x.starts_with("-target="));
     if a.iter().any(|x| x == "-dynamiclib") && !targeted {
-        let sdk = bundle().join("Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk");
+        let sdk = super::sdk_path(&super::darwin_bundle(), "MacOSX");
         let mac: Vec<OsString> = vec![
             "-target".into(),
             format!("{}{}", super::macos::TRIPLE, super::macos::MACOS_MIN).into(),
             "-isysroot".into(),
             sdk.into(),
-            format!("-fuse-ld={}", bundle().join("toolset/bin/ld64.lld").display()).into(),
+            format!("-fuse-ld={}", super::darwin_bundle().join("toolset/bin/ld64.lld").display()).into(),
             "-mlinker-version=1200".into(),
         ];
         return exec(toolchain().join("clang"), &[mac, args].concat());
@@ -190,7 +176,7 @@ pub fn ditto(args: Vec<OsString>) -> Result<i32> {
         return Ok(64);
     }
     let dst = PathBuf::from(a.pop().unwrap());
-    let cp = |args: &[&std::ffi::OsStr]| -> Result<i32> { Ok(Command::new("cp").args(args).status()?.code().unwrap_or(1)) };
+    let cp = |args: &[&std::ffi::OsStr]| super::exit_code(Command::new("cp").args(args));
     for src in a {
         let s = Path::new(&src);
         let rc = if s.is_dir() {
@@ -215,7 +201,7 @@ const PLUTIL_USAGE: &str = "plutil (x86Sim): -lint, -p, -convert xml1|binary1|js
 -replace / -insert keypath -type value (or -bool -integer -float -string -date -data -xml -json), -remove keypath, -create xml1|binary1. \
 Key paths use dots; array members are numbers.";
 
-use super::build::xtool::sorted;
+use crate::mksimdevice::sorted;
 use crate::dev::tools::strings;
 use plist::Value as P;
 
@@ -303,10 +289,7 @@ fn dump(v: &P, fmt: &str) -> Result<Vec<u8>> {
         "json" => serde_json::to_writer(&mut out, &Json(v))?,
         // (keys sorted at every level: plistlib writes them so)
         "binary1" => plist::to_writer_binary(&mut out, &sorted(v.clone()))?,
-        "xml1" => {
-            plist::to_writer_xml(&mut out, &sorted(v.clone()))?;
-            out.push(b'\n');
-        }
+        "xml1" => out = crate::mksimdevice::xml(v.clone())?,
         "raw" => match v {
             P::Boolean(b) => out.extend(if *b { "true" } else { "false" }.bytes()),
             P::Data(d) => out.extend(base64::engine::general_purpose::STANDARD.encode(d).bytes()),
@@ -542,13 +525,13 @@ pub fn clangxx(args: Vec<OsString>) -> Result<i32> {
 }
 
 fn clang_driver(name: &str, args: Vec<OsString>) -> Result<i32> {
-    let ld = format!("-fuse-ld={}", bundle().join("toolset/bin/ld64.lld").display());
+    let ld = format!("-fuse-ld={}", super::darwin_bundle().join("toolset/bin/ld64.lld").display());
     let target = super::xcrun::sysroot_target(&strings(args.clone())).map_or(vec![], |t| t.map(OsString::from).to_vec());
     exec(toolchain().join(name), &[vec![OsString::from(ld), "-mlinker-version=1200".into()], target, args].concat())
 }
 
 pub fn dsymutil(args: Vec<OsString>) -> Result<i32> {
-    exec(bundle().join("toolset/bin/dsymutil"), &args)
+    exec(super::darwin_bundle().join("toolset/bin/dsymutil"), &args)
 }
 
 /// ld on the shims' PATH: ld64.lld, but a Linux host link (clang linking a SwiftPM manifest from a script phase) goes
@@ -556,7 +539,7 @@ pub fn dsymutil(args: Vec<OsString>) -> Result<i32> {
 pub fn ld(args: Vec<OsString>) -> Result<i32> {
     let a = strings(args.clone());
     if !host_link(&a) {
-        return exec(bundle().join("toolset/bin/ld64.lld"), &args);
+        return exec(super::darwin_bundle().join("toolset/bin/ld64.lld"), &args);
     }
     super::xcodebuild::helpers::host_ld(&a)
 }
@@ -633,7 +616,7 @@ pub fn llvm_swiftbuild(args: Vec<OsString>) -> Result<i32> {
 /// Build's links do. An Expo app with two prebuilt Rust libraries (each defines rust_eh_personality) links in Xcode
 /// and stopped here on "duplicate symbol: rust_eh_personality"
 pub fn ld64_xcbuild(args: Vec<OsString>) -> Result<i32> {
-    let real = bundle().join("toolset/bin/ld64.lld");
+    let real = super::darwin_bundle().join("toolset/bin/ld64.lld");
     let a = strings(args);
     if a.iter().any(|x| x == "-dead_strip") {
         return link_dead_strip(&real, a);
@@ -835,10 +818,6 @@ pub fn otool(args: Vec<OsString>) -> Result<i32> {
     exec("llvm-otool", &args)
 }
 
-fn status(prog: &str, args: &[OsString]) -> Result<i32> {
-    Ok(Command::new(prog).args(args).status().with_context(|| prog.to_string())?.code().unwrap_or(1))
-}
-
 /// strip via llvm-strip, then the layout dyld insists on (align()); an image that can't be repaired is left
 /// unstripped: larger, but loadable
 pub fn strip(args: Vec<OsString>) -> Result<i32> {
@@ -861,7 +840,7 @@ pub(crate) fn strip_with(args: Vec<OsString>, objcopy: bool) -> Result<i32> {
     let input = input.context("no file")?;
     let output = output.unwrap_or(input);
     let keep = std::fs::read(input).with_context(|| input.to_string())?;
-    let rc = if objcopy && on_path("llvm-strip").is_none() { status("llvm-objcopy", &["-x".into(), input.into(), output.into()])? } else { status("llvm-strip", &args)? };
+    let rc = if objcopy && on_path("llvm-strip").is_none() { super::exit_code(Command::new("llvm-objcopy").args(["-x", input, output]))? } else { super::exit_code(Command::new("llvm-strip").args(&args))? };
     if rc != 0 {
         return Ok(rc);
     }
@@ -874,7 +853,7 @@ pub(crate) fn strip_with(args: Vec<OsString>, objcopy: bool) -> Result<i32> {
 
 /// install_name_tool via LLVM, then the layout dyld insists on (the image is the last argument, edited in place)
 pub fn install_name_tool(args: Vec<OsString>) -> Result<i32> {
-    let rc = status("llvm-install-name-tool", &args)?;
+    let rc = super::exit_code(Command::new("llvm-install-name-tool").args(&args))?;
     if rc != 0 {
         return Ok(rc);
     }

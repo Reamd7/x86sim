@@ -135,7 +135,14 @@ static struct screen* screen_by_id(unsigned id) {
 static void read_displays(void) {
 	nscreens = 1;
 	screens[0] = (struct screen){ .id = 1, .target = IND_TGT_TOUCH, .builtin = 1 };
-	snprintf(screens[0].uid, sizeof screens[0].uid, "x86Sim-main-display");
+	// SimulatorHID (both Apple's and host/simhid) strips displayUUID on the built-in digitizer only
+	// when displayUID is "PurpleMain". iOS 26.x backboardd rejects built-in digitizer events with a
+	// non-nil displayUUID ("ignoring digitizer event for display ... from unsupported service"), while
+	// iOS 27+ (with Duo's dual displays) accepts them. Keep "x86Sim-main-display" on 27+.
+	const char* rv = getenv("SIMULATOR_RUNTIME_VERSION");
+	int major = rv ? atoi(rv) : 0;
+	snprintf(screens[0].uid, sizeof screens[0].uid,
+		(major > 0 && major < 27) ? "PurpleMain" : "x86Sim-main-display");
 	const char* cp = getenv("SIMULATOR_CAPABILITIES");
 	CFDictionaryRef caps = NULL;
 	if (cp) {

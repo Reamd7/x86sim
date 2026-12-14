@@ -91,8 +91,9 @@ Cross-process IOSurfaces (`com.apple.IOSurface.Remote`, host/iosurfaced/iosurfac
 ## Gating
 
 `x86sim ctl mksimdevice` (core mksimdevice.rs) adds the `com.x86sim.metalhostd` job only when `X86SIM_METAL` is set and not `0`.
-`x86sim ctl boot` (core `boot/mtlvk.rs`) starts this boot's mtlvk on `mtlvk<key>.sock` in its state dir (log
-`mtlvk<key>.log`; the key names the GPU choice, see [GPU selection](#gpu-selection)), or shares a
+`x86sim ctl boot` (core `boot/mtlvk.rs`) starts this boot's mtlvk on `mtlvk<key>.sock` in its socket dir (log
+`mtlvk<key>.log` beside it; the socket dir is `x86sim-st-<hash of the state dir>` in the run dir, short whatever the
+root, #455; the key names the GPU choice, see [GPU selection](#gpu-selection)), or shares a
 running one (`A64_MTLVK_SOCKET`), and waits up to 5 s for the socket. If mtlvk does not come up, it boots with
 `X86SIM_METAL=0`:
 - `X86SIM_METAL=1`: `com.apple.metal.simulator.mtlprobe` only (the test client).
@@ -119,14 +120,45 @@ against a CPU decoder.
 What a pipeline costs the GPU: `MTLVK_DRAW_STATS=1` counts draws by pipeline name ("vertex/fragment"), and
 `MTLVK_SKIP_PSO=a,b` skips the draws of pipelines whose name holds one of them, to measure a frame without it.
 `SIGUSR1` makes mtlvk print its statistics and the runtime's metrics to its log.
+More mtlvk diagnostics (all in mtlvk's environment, i.e. the launcher's; off when unset):
+- With `MTLVK_DUMP_PASSES`: `MTLVK_DUMP_IDS=<hex id,...>` only passes rendering into one of these textures,
+  `MTLVK_DUMP_RESOLVES` only passes with a resolve texture (either one leaves compute encoders out),
+  `MTLVK_DUMP_AFTER=<s>` nothing until that many seconds after the first pass that would be dumped,
+  `MTLVK_DUMP_SAMPLED_BY=<fragment function>` also the textures the draws of that fragment function sample.
+- `MTLVK_FAILED_DIR=<dir>`: where refused pipelines go (default `var/metal/failed`, relative to mtlvk's working
+  directory).
+- `MTLVK_LOG_PASSES`: every pass, binding and draw on mtlvk's stderr.
+- `MTLVK_TIMING`: per command buffer its encode, commit-to-complete and GPU time, summarised every 300 command
+  buffers; `MTLVK_TIMING=2` adds a line per command buffer (its stages on the GPU clock, its mirror copies).
+- `MTLVK_SKIP_RESOLVE_DRAWS`: skips every draw of passes with a resolve texture; `MTLVK_SKIP_FRAG=a,b` skips, in those
+  passes, the draws whose fragment function is named (exactly) in the list.
+- `MTLVK_MIRROR_CHANGED=0`: a mirror is copied back whole after a command buffer, not only the chunks the GPU changed.
+- `MTLVK_OCCLUSION_HACK` (test, visionOS): pipelines whose fragment function is none, `fsOcclusion` or
+  `fragmentShaderClearAll` write no colour (RealityKit's fsOcclusion writes only a sample mask; Vulkan leaves the
+  attachment undefined, NVIDIA showed black).
+- `MTLVK_PROF_TRIGGER=<file>`: with `MTLVK_MEMSTATS=<s>` and jemalloc preloaded, the file's appearance makes mtlvk
+  remove it and write a jemalloc heap profile (`prof.dump`).
+- Memory: `MTLVK_MMAP_THRESHOLD=<KiB>` (default 256; `0`: glibc's dynamic threshold) and `MTLVK_ARENA_MAX` (default 4;
+  `0`: glibc's 8 per core) for mtlvk's malloc; `MTLVK_FILETRIM=<MB>` (default 8) drops clean file pages once mtlvk's
+  file-backed memory grew that much since the last trim.
+- `MTLVK_IDLE_EXIT=<s>`: mtlvk ends after this long with no client and no running phone naming its socket
+  (default 30; `0`: never).
+
 Optional: `X86SIM_VKMTL_LOG=1` (metalhostd trace), `X86SIM_VKMTL_DUMP=1` (metalhostd saves every metallib it
-receives to `var/metal/captured/`), `X86SIM_METAL_PROFILE=<n>` (hostFeatureProfile, default 10001 =
-Mac2 + Common3, no tile shaders), `MTLVK_LOG=1` (mtlvk trace).
+receives as `lib-<pid>-<n>.metallib` in its `$HOME/tmp`, the device's `data/tmp`), `X86SIM_METAL_PROFILE=<n>`
+(hostFeatureProfile, default 10001 =
+Mac2 + Common3, no tile shaders), `MTLVK_LOG=1` (mtlvk trace). The `MTLVK_*` variables reach mtlvk from the
+environment of the boot that starts it (`MTLVK_LOG=1 x86sim aot --device PHONE sim start`), not from x86sim.env; an mtlvk already
+running for other phones on that GPU keeps the environment it started with.
 In the guest (libsimshim): every render or compute pipeline `MTLSimDevice` refuses is logged with its functions and the
 compiler's message (the first 30 per process, on the app's stderr: `x86sim launch --console`, `x86sim logs`;
 `X86SIM_METAL_ERRLOG=0` off); `X86SIM_METAL_RETARGET=0|log` and `X86SIM_METAL_FBFETCH=0` switch the device-build
 workarounds (WORKAROUNDS.md). These three are read at boot (the environment or x86sim.env) and reach every process of
 the phone through sim.env, MTLCompilerService included.
+Metal's shader cache hides a change of `X86SIM_METAL_RETARGET`: a function MTLCompilerService compiled once (with the
+retarget) is read from the cache (`com.apple.metal` in the process's `Library/Caches`, under the device's `data/`), so
+with `=0` the same metallib still works and only shaders not compiled before are refused. To see what `=0` does,
+remove those `com.apple.metal` folders with the phone stopped, or erase the app or the phone.
 Slow or hung GPU work (issue #37: amdgpu `ring gfx_0.0.0 timeout`, thread `m2v-submit`): mtlvk.log names the Vulkan
 driver and version at start, logs every command buffer still not complete `MTLVK_HANG_SECS` s after its commit
 (default 1, `0` = off) with what it carries (passes and target sizes, draws, dispatches, blits, its pipelines'
@@ -157,16 +189,17 @@ and the one a running device renders on.
   card moved to another slot gets a new one). The loader's index is never stored: its order can change between boots.
 - **Passing it on**: the launcher keeps the setting per device (`BootSettings::gpu`, `core/src/gpu.rs`) and passes it
   to the boot as `MTLVK_DEVICE_ID`. By hand, `MTLVK_DEVICE_ID=<id>|cpu|auto` or `MTLVK_DEVICE=<n>` (the n-th device
-  in the loader's order) do the same.
+  in the loader's order) do the same. A choice that is not there (`cpu` on a host without lavapipe, a GPU taken out)
+  falls back to mtlvk's own pick; the boot's log names the device used and warns when `cpu` got a GPU.
 - **One mtlvk per GPU choice**: the boot derives a key from the choice (`boot::mtlvk::key`: none for auto, `-cpu`,
   `-i<n>` for an index, else `-` and the first 8 hex digits of the UUID) and runs that choice's mtlvk at
-  `<state dir>/mtlvk<key>.{sock,pid,log}`. Devices that want the same GPU share one mtlvk (it keeps an object table per
+  `<socket dir>/mtlvk<key>.{sock,pid,log}`. Devices that want the same GPU share one mtlvk (it keeps an object table per
   connection); a device switched to another GPU gets another mtlvk and never reuses or stops the one other devices
   still render through. mtlvk writes the device it chose next to its socket (`mtlvk<key>.gpu`), which is how a
   start finds a helper on the same GPU and how a running device's GPU is shown (`phones_list`'s `gpu_name`, the
   hub's device list and overview).
-- **Lifetime**: an mtlvk's users are counted by the resolved socket path in the environment of other devices'
-  darlingservers and booting `x86sim-boot` processes; it is stopped only when none is left. Stopping a device starts
+- **Lifetime**: an mtlvk's users are the other devices whose darlingservers or booting `x86sim-boot` processes name
+  its resolved socket path in their environment (each device once, by its prefix); it is stopped only when none is left. Stopping a device starts
   no mtlvk.
 - **lavapipe for `cpu`**: x86Sim comes with its own lavapipe, so `cpu` is a choice on every computer: one with no GPU,
   one with no Vulkan driver or loader installed, or one whose user wants a device off the GPU. `build/lavapipe.sh`
@@ -479,12 +512,24 @@ it since 2026-11-23 (`linux/mtlvk/Cargo.toml` takes the crate from `external/met
 
 - Device builds' shaders (simshim, docs/WORKAROUNDS.md): a device-built metallib is retargeted to the simulator
   triple, and MTLCompiler lets fragment functions read colour attachments. Duolingo's Rive views draw with both.
-  Not yet faithful: reads of a colour attachment in a fragment shader (framebuffer fetch) are input-attachment reads
-  without ordering. Metal guarantees that a fragment reads what the previous fragment at the same pixel wrote
-  (submission order, as Apple GPUs do in tile memory); Vulkan needs fragment shader interlock
-  (`VK_EXT_fragment_shader_interlock`, pixel-ordered) or `VK_EXT_rasterization_order_attachment_access` for that.
-  Renderers that accumulate coverage in the colour attachments of one draw (Rive's raster-ordering mode) show speckled
-  fills until the translator orders those reads.
+  Metal orders a fragment's read of a colour attachment (framebuffer fetch, `[[color(n)]]`) after every earlier
+  fragment at its pixel, the earlier triangles of the same draw included (as Apple GPUs do in tile memory).
+  metal2vulkan orders it after earlier draws on every device, and within a draw on these devices:
+  - local reads (`VK_KHR_dynamic_rendering_local_read`; run on an RTX 5090, a RADV iGPU and lavapipe, and listed by
+    ANV's profiles too): the read goes in place
+    through an input attachment, and a point, line or triangle list draw, direct or indexed, of at most 65,536
+    primitives is drawn one primitive at a time with a by-region barrier between them (the same on a device without
+    the attachment feedback loop, through render pass objects);
+  - coherent tile-image reads (`VK_EXT_shader_tile_image`, none of the lab's devices): ordered by the hardware.
+
+  What stays unordered within one draw (`Metrics::unordered_fetch_draws` counts it): strips, indirect draws,
+  indirect command buffers, mesh and patch draws, a pipeline that reads `[[primitive_id]]` (or the draw's base
+  vertex without indices, or its base instance with more than one instance), draws past 65,536 primitives, fetches of
+  colour 4 and up, and a multisampled pass on lavapipe (no local reads of multisampled attachments). Each split
+  triangle costs about 0.75 µs of GPU time on an RTX 5090 and 4 µs on a Radeon iGPU (RADV): 3,600 overlapping
+  triangles over 256x256 took 2.9 ms and 20 ms against 0.2 ms and 5.7 ms drawn whole. Rive's raster-ordering fills
+  (Duolingo) are list draws of a few thousand triangles, so they are expected to draw as on Apple's GPUs (not yet run
+  in x86Sim with this runtime).
 - Not implemented: tessellation, tile and mesh pipelines (featureProfile 10001 has no tile shaders),
   `setVertexBuffer:...attributeStride:` (stride ignored), render pipeline reflection (nil).
 - Partly: heaps hand out ordinary buffers and textures (their sizes are bookkeeping; `useHeap` is only logged);

@@ -1,6 +1,8 @@
 //! `x86sim ctl <tool> ARGS`: the device-driving commands that the boot, the tests and scripts run (x86sim's own
 //! commands run most of them in-process), one module each, and what they share
 pub mod applesim;
+pub mod audiorec;
+pub mod bluetooth;
 pub mod boot;
 pub mod debug;
 pub mod device;

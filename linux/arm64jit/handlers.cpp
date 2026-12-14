@@ -13,6 +13,7 @@
 // the arm64 ones (64-bit-inode stat), the setjmp family (guest code) and the guest-side init functions (no-ops: the
 // native libraries were initialized by the host program's own libSystem).
 #include "a64.h"
+#include "procmap_query.h"
 #include <cstdio>
 #include <atomic>
 #include <map>
@@ -328,15 +329,8 @@ static void record_ool(const uint8_t *msg) {
 // address space, after thousands of lines in a translated process, and that read (with the mm lock held) was most of
 // a Mach round trip with out-of-line data: configd_sim's profile was 80% vm_deallocate, SCDynamicStoreCopyValue ~380
 // us idle and 1.6 ms under host load (Apple: 175-350). Same rules as the text scan below, which stays the fallback
-// (an older kernel: ENOTTY). The struct is Linux's struct procmap_query (fs.h), declared here for older headers.
-struct a64_procmap_query {
-    uint64_t size, query_flags, query_addr, vma_start, vma_end, vma_flags, vma_page_size, vma_offset, inode;
-    uint32_t dev_major, dev_minor, vma_name_size, build_id_size;
-    uint64_t vma_name_addr, build_id_addr;
-};
+// (an older kernel: ENOTTY). procmap_query.h declares the ioctl for every build, whatever its kernel headers.
 static int clip_unmap_query(u64 a, u64 *endp) {
-    constexpr unsigned long kProcmapQuery = 0xc0686611ul;  // _IOWR('f', 17, struct procmap_query): 104 bytes
-    static_assert(sizeof(a64_procmap_query) == 104, "procmap_query layout");
     static std::atomic<int> fd{-1};
     static std::atomic<long> fd_pid{0};
     static std::atomic<bool> unsupported{false};
@@ -353,11 +347,10 @@ static int clip_unmap_query(u64 a, u64 *endp) {
     }
     u64 end = *endp, at = a;
     for (int guard = 0; guard < 64 && at < end; guard++) {
-        a64_procmap_query q = {};
-        q.size = sizeof q;
-        q.query_flags = 0x10;  // PROCMAP_QUERY_COVERING_OR_NEXT_VMA
+        ProcmapQuery q = {};
+        q.query_flags = kProcmapCoveringOrNextVma;
         q.query_addr = at;
-        if (ioctl(f, kProcmapQuery, &q) != 0) {
+        if (procmap_query(f, q) != 0) {
             if (errno == ENOENT) break;  // nothing at or above `at`
             if (errno == ENOTTY || errno == EINVAL) unsupported.store(true, std::memory_order_relaxed);
             return -1;

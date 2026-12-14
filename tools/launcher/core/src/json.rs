@@ -46,6 +46,7 @@ mod tests {
             "app-state" => appstate::AppStates,
             "ps" => procs::Procs,
             "record" => record::Recording,
+            "audio-record" => share::audio::Recorded,
             "gpu" => gpu::GpuInfo,
             "translator" => jitconf::TranslatorInfo,
             "capture" => capture::Capture,

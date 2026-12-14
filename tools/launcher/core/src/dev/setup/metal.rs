@@ -10,8 +10,8 @@
 //! This is the one implementation: `build/metal-toolchain.py fetch` and `build/linux-metal.sh` (xcrun's `metal` /
 //! `metallib` in the Linux build of x86Sim itself) run `x86sim dev setup metal` and `x86sim tool metal|metallib`.
 use super::super::status::Piece;
-use super::super::{data_dir, home, sdk_bundle, shims, stream, which};
-use super::{pods::tempdir, tc_command, Say};
+use super::super::{data_dir, home, sdk_bundle, shims, stream, tempdir, which};
+use super::{tc_command, Say};
 use crate::aot::{repo_root, scratch};
 use anyhow::{bail, Context, Result};
 use std::ffi::{OsStr, OsString};
@@ -131,7 +131,7 @@ fn find_tool(names: &[&str]) -> Option<PathBuf> {
 }
 
 fn macos_sdk() -> Option<PathBuf> {
-    let sdks_dir = sdk_bundle().join("Developer/Platforms/MacOSX.platform/Developer/SDKs");
+    let sdks_dir = crate::dev::sdks_dir(&sdk_bundle(), "MacOSX");
     let direct = sdks_dir.join("MacOSX.sdk");
     if direct.is_dir() {
         return Some(direct);
@@ -431,7 +431,7 @@ fn resolve_sdk_name(name: &str) -> Option<PathBuf> {
     } else {
         return None;
     };
-    let sdks_dir = shims::bundle().join(format!("Developer/Platforms/{plat}.platform/Developer/SDKs"));
+    let sdks_dir = crate::dev::sdks_dir(&crate::dev::darwin_bundle(), plat);
     let direct = sdks_dir.join(format!("{plat}.sdk"));
     if direct.is_dir() {
         return Some(direct);
@@ -858,8 +858,9 @@ mod tests {
 
     #[test]
     fn darlingserver_socket_is_datagram() {
-        // darlingserver binds a SOCK_DGRAM socket: a stream connect would call a live server dead (and remove its socket)
-        let d = std::env::temp_dir().join(format!("x86sim-metal-sock-{}", std::process::id()));
+        // darlingserver binds a SOCK_DGRAM socket: a stream connect would call a live server dead (and remove its socket).
+        // In the run dir, where sockets go: under a long TMPDIR (an agent's worktree) the path passed SUN_LEN (#492)
+        let d = crate::rundir::run_dir().join(format!("x86sim-metal-sock-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let sock = d.join(".darlingserver.sock");

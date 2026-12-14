@@ -143,10 +143,10 @@ impl Relay {
     /// SIGTERM / SIGINT / SIGHUP: the ssh master ends, the socket goes
     fn stop(&self) -> ! {
         let pid = self.master_pid.load(Ordering::SeqCst);
-        // SAFETY: kill(2) on our own child's pid
-        if pid > 0 && unsafe { libc::kill(pid, 0) } == 0 {
+        // our own child, the ssh master: still that ssh (not one that ended, nor a reused pid)
+        if pid > 0 && crate::boot::proc::is(pid as u32, "ssh") {
             quiet(self.ssh(&["-O", "exit"]));
-            unsafe { libc::kill(pid, libc::SIGTERM) };
+            crate::boot::proc::kill(pid as u32, libc::SIGTERM);
         }
         let _ = std::fs::remove_file(&self.sock);
         std::process::exit(0)

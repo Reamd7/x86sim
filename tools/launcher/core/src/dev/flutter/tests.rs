@@ -395,11 +395,11 @@ fn shell_package() {
     assert!(std::fs::read_to_string(out.join("Sources/Runner/AppDelegate.swift")).unwrap().starts_with("import PluginRegistrant\n"));
     assert!(!std::fs::read_to_string(out.join("Sources/Runner/Plain.swift")).unwrap().starts_with("import PluginRegistrant"));
     assert!(out.join("Sources/PluginRegistrant/include/GeneratedPluginRegistrant.h").is_file());
-    let scrubbed = std::fs::read_to_string(out.join("Packages/keep_plug/Package.swift")).unwrap();
+    let scrubbed = std::fs::read_to_string(out.join("Packages/keep_plug/darwin/keep_plug/Package.swift")).unwrap();
     assert!(!scrubbed.contains("FlutterFramework") && scrubbed.contains(r#".target(name: "keep_plug""#), "{scrubbed}");
     assert!(out.join("Packages/FlutterFramework/Package.swift").is_file());
     let m = std::fs::read_to_string(out.join("Package.swift")).unwrap();
-    assert!(m.contains(r#".iOS("16.0")"#) && m.contains(r#".package(path: "Packages/keep_plug")"#) && m.contains(r#".product(name: "keep_plugLib", package: "keep_plug")"#), "{m}");
+    assert!(m.contains(r#".iOS("16.0")"#) && m.contains(r#".package(path: "Packages/keep_plug/darwin/keep_plug")"#) && m.contains(r#".product(name: "keep_plugLib", package: "keep_plug")"#), "{m}");
     // a plugin with neither a package nor a podspec; a manifest without a library; an unsupported reference
     let bare = t.join("pkgsrc/bare").display().to_string();
     assert!(err(package::shell(&shell_app(&t.join("b"), serde_json::json!([{"name": "bare", "path": bare}])), &t.join("Out2"), "15.0", |_| Ok(vec![]))).contains("no ios/ or darwin/ Package.swift or bare.podspec"));
@@ -427,6 +427,58 @@ fn shell_package() {
     std::fs::remove_file(bare.join(".flutter-plugins-dependencies")).unwrap();
     let line = package::shell(&bare, &t.join("Out7"), "15.0", |p| Ok(if p.is_empty() { vec![] } else { panic!("pods") })).unwrap();
     assert!(line.starts_with("shell package: 0 plugins"), "{line}");
+    std::fs::remove_dir_all(&t).ok();
+}
+
+/// The `path:` strings of a manifest's `.package(...)` calls, by the package's last path component
+fn package_paths(manifest: &str) -> Vec<(String, String)> {
+    let r = regex_lite::Regex::new(r#"\.package\((?:name:\s*"[^"]*",\s*)?path:\s*"([^"]+)"\)"#).unwrap();
+    r.captures_iter(manifest).map(|c| (c[1].rsplit('/').next().unwrap().to_string(), c[1].to_string())).collect()
+}
+
+#[test]
+fn shell_package_keeps_plugin_layout() {
+    let t = tmp("layout");
+    // as FlutterFire's: the manifest reads its plugin's pubspec and a file in ios/ relative to #file, and depends on
+    // another plugin of the app by a sibling path
+    let manifest = |name: &str, deps: &str| {
+        format!(
+            "// swift-tools-version: 5.9\nimport Foundation\nimport PackageDescription\nlet dir = String(URL(string: #file)!.deletingLastPathComponent().absoluteString.dropLast())\nlet pubspec = try! String(contentsOfFile: dir + \"/../../pubspec.yaml\")\nlet sdk = try! String(contentsOfFile: dir + \"/../sdk_version.txt\")\nlet package = Package(\n  name: \"{name}\",\n  products: [.library(name: \"{name}-lib\", targets: [\"{name}\"])],\n  dependencies: [\n{deps}    .package(name: \"FlutterFramework\", path: \"../FlutterFramework\"),\n  ],\n  targets: [.target(name: \"{name}\")]\n)\n"
+        )
+    };
+    let fire = |name: &str, platform: &str, deps: &str| {
+        let root = t.join(format!("pub/{name}-1.0.0"));
+        std::fs::create_dir_all(root.join(platform).join(name)).unwrap();
+        std::fs::write(root.join("pubspec.yaml"), format!("name: {name}\nversion: 1.0.0\n")).unwrap();
+        std::fs::write(root.join(platform).join("sdk_version.txt"), "12.0.0\n").unwrap();
+        std::fs::write(root.join(platform).join(name).join("Package.swift"), manifest(name, deps)).unwrap();
+        root.display().to_string()
+    };
+    let core = fire("fire_core", "darwin", "");
+    let store = fire("fire_store", "ios", "    .package(name: \"fire_core\", path: \"../fire_core\"),\n    .package(name: \"vendored\", path: \"../vendored\"),\n");
+    let app = shell_app(&t, serde_json::json!([{"name": "fire_store", "path": store}, {"name": "fire_core", "path": core}]));
+    let out = t.join("Out");
+    package::shell(&app, &out, "15.0", |_| Ok(vec![])).unwrap();
+    let shell = std::fs::read_to_string(out.join("Package.swift")).unwrap();
+    let pkgs: std::collections::BTreeMap<String, PathBuf> = package_paths(&shell).into_iter().map(|(n, p)| (n, out.join(p))).collect();
+    assert!(pkgs.keys().eq(["fire_core", "fire_store"]), "{shell}");
+    for (name, pkg) in &pkgs {
+        assert!(shell.contains(&format!(r#".product(name: "{name}-lib", package: "{name}")"#)), "{shell}");
+        let copied = std::fs::read_to_string(pkg.join("Package.swift")).unwrap();
+        assert!(copied.contains(&format!("name: \"{name}\"")) && !copied.contains("FlutterFramework"), "{copied}");
+        // the copy's #file-relative paths reach the plugin's own files
+        assert!(std::fs::read_to_string(pkg.join("../../pubspec.yaml")).unwrap() == format!("name: {name}\nversion: 1.0.0\n"), "{}", pkg.display());
+        assert!(std::fs::read_to_string(pkg.join("../sdk_version.txt")).unwrap() == "12.0.0\n", "{}", pkg.display());
+    }
+    // the plugin dependency resolves to the other plugin's copy, the one the shell links; any other path is kept
+    let copied = std::fs::read_to_string(pkgs["fire_store"].join("Package.swift")).unwrap();
+    let deps: std::collections::BTreeMap<String, String> = package_paths(&copied).into_iter().collect();
+    assert!(deps["vendored"] == "../vendored", "{copied}");
+    let dep = pkgs["fire_store"].join(&deps["fire_core"]);
+    assert!(dep.join("Package.swift").is_file() && dep.file_name().unwrap() == "fire_core", "{copied}");
+    assert!(dep.canonicalize().unwrap() == pkgs["fire_core"].canonicalize().unwrap(), "{copied}");
+    // the original plugins are untouched
+    assert!(std::fs::read_to_string(Path::new(&store).join("ios/fire_store/Package.swift")).unwrap().contains("FlutterFramework"));
     std::fs::remove_dir_all(&t).ok();
 }
 

@@ -514,7 +514,7 @@ fn destination(code: &str, platform: &str) -> plist::Value {
 
 /// The bundle's baseline for this machine and device: its relative path
 pub fn baseline_for(bundle: &Path, code: &str, platform: &str) -> Option<String> {
-    let info = super::targets::read_plist(&bundle.join("xcbaselines/Info.plist")).ok()?;
+    let info = crate::mksimdevice::load_dict(&bundle.join("xcbaselines/Info.plist")).ok()?;
     let want = destination(code, platform);
     info.get("runDestinationsByUUID")?.as_dictionary()?.iter().find(|(u, d)| **d == want && bundle.join(format!("xcbaselines/{u}.plist")).is_file()).map(|(u, _)| format!("xcbaselines/{u}.plist"))
 }
@@ -529,7 +529,7 @@ pub fn record_baselines(project: &Path, target: &str, tests: &[super::model::Tes
     let guid = re.captures_iter(&pbx).find(|c| name_re.is_match(&c[2]))?[1].to_string();
     let d = project.join("xcshareddata/xcbaselines").join(format!("{guid}.xcbaseline"));
     std::fs::create_dir_all(&d).ok()?;
-    let mut info = super::targets::read_plist(&d.join("Info.plist")).unwrap_or_default();
+    let mut info = crate::mksimdevice::load_dict(&d.join("Info.plist")).unwrap_or_default();
     let want = destination(code, platform);
     let mut dests = info.get("runDestinationsByUUID").and_then(|v| v.as_dictionary()).cloned().unwrap_or_default();
     let u = match dests.iter().find(|(_, v)| **v == want) {
@@ -544,7 +544,7 @@ pub fn record_baselines(project: &Path, target: &str, tests: &[super::model::Tes
     info.insert("runDestinationsByUUID".into(), dests.into());
     plist::Value::Dictionary(info).to_file_xml(d.join("Info.plist")).ok()?;
     let bp = d.join(format!("{u}.plist"));
-    let mut base = super::targets::read_plist(&bp).unwrap_or_default();
+    let mut base = crate::mksimdevice::load_dict(&bp).unwrap_or_default();
     let mut classes = base.get("classNames").and_then(|v| v.as_dictionary()).cloned().unwrap_or_default();
     for t in tests {
         for m in t.metrics.iter().filter(|m| !m.values.is_empty()) {

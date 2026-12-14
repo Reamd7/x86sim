@@ -4,6 +4,7 @@
 //! answer), memory and CPU, uptime, and how its last run
 //! ended (launchd's exit line, since the phone's last pool reset). Processes are found in /proc below the phone's
 //! launchd_sim, by the app's executable path, as simctl's pidof (crate::simctl::pidof) does.
+use crate::boot::proc::ProcId;
 use crate::instance::Instance;
 use crate::json::Schema;
 use crate::procs::{mb, status_kb};
@@ -130,21 +131,9 @@ pub(crate) fn scan() -> HashMap<u32, Row> {
     m
 }
 
-/// The phone's processes: its launchd_sim and everything below it (Linux pids)
+/// The phone's processes: its launchd_sim (devlife::launchd_pid) and everything below it in `procs` (Linux pids)
 pub(crate) fn phone_pids(inst: &Instance, procs: &HashMap<u32, Row>) -> Vec<u32> {
-    let markers: Vec<String> = inst.dir_forms().iter().map(|d| format!("/Volumes/SystemRoot{d}/data/var/run/launchd_bootstrap.plist")).collect();
-    let Some(l) = procs
-        .iter()
-        .find(|(p, r)| {
-            r.comm == "launchd_sim" && {
-                let c = read(&format!("/proc/{p}/cmdline"));
-                markers.iter().any(|m| c.contains(m))
-            }
-        })
-        .map(|(p, _)| *p)
-    else {
-        return vec![];
-    };
+    let Some(l) = crate::devlife::launchd_pid(&inst.dir) else { return vec![] };
     let mut kids: HashMap<u32, Vec<u32>> = HashMap::new();
     for (p, r) in procs {
         kids.entry(r.ppid).or_default().push(*p);
@@ -267,7 +256,7 @@ fn marked_now(mark: Option<f64>, start: f64) -> bool {
 
 /// The state dir and Darling prefix this boot of the phone uses
 fn dirs(inst: &Instance) -> (PathBuf, PathBuf) {
-    match crate::instance::Monitor::default().poll(std::slice::from_ref(inst)).into_iter().next() {
+    match crate::instance::Monitor::lifecycle(std::slice::from_ref(inst)).into_iter().next() {
         Some(s) => (s.state_dir, s.prefix),
         None => (inst.state_dir.clone(), inst.prefix.clone()),
     }
@@ -278,6 +267,10 @@ fn dirs(inst: &Instance) -> (PathBuf, PathBuf) {
 /// after that were missing)
 pub(crate) fn launchd_log(inst: &Instance) -> String {
     let (state, prefix) = dirs(inst);
+    launchd_log_at(inst, &state, &prefix)
+}
+
+fn launchd_log_at(inst: &Instance, state: &std::path::Path, prefix: &std::path::Path) -> String {
     let own = prefix.join(format!("private/var/tmp/com.apple.CoreSimulator.SimDevice.{}/launchd.log", inst.udid));
     let t = read(&own.to_string_lossy());
     if !t.is_empty() {
@@ -359,8 +352,8 @@ pub fn last_exit_in(log: &str, bundle: &str) -> Option<Exit> {
 }
 
 /// Where a pool reset marks launchd's log (mark_exits): in the phone's state dir
-fn exits_mark(inst: &Instance) -> PathBuf {
-    dirs(inst).0.join("app-exits-mark")
+fn exits_mark(state: &std::path::Path) -> PathBuf {
+    state.join("app-exits-mark")
 }
 
 /// A pool's "apps" reset hands the phone on without a new boot, so launchd's log of this boot still holds the last
@@ -370,12 +363,13 @@ fn exits_mark(inst: &Instance) -> PathBuf {
 /// those lines (at most MARK_WAIT)
 pub fn mark_exits(inst: &Instance, uninstalled: &[String]) -> Result<()> {
     let t0 = std::time::Instant::now();
-    let mut log = launchd_log(inst);
+    let (state, prefix) = dirs(inst);
+    let mut log = launchd_log_at(inst, &state, &prefix);
     while uninstalled.iter().any(|b| running_in(&log, b)) && t0.elapsed() < MARK_WAIT {
         std::thread::sleep(Duration::from_millis(250));
-        log = launchd_log(inst);
+        log = launchd_log_at(inst, &state, &prefix);
     }
-    std::fs::write(exits_mark(inst), mark_of(&log))?;
+    std::fs::write(exits_mark(&state), mark_of(&log))?;
     Ok(())
 }
 
@@ -432,8 +426,9 @@ pub fn states(inst: &Instance, bundle: Option<&str>) -> Result<AppStates> {
         return Ok(of(vec![system_state(inst, b)]));
     }
     // (the exits since the phone's last pool reset: mark_exits)
-    let log = launchd_log(inst);
-    let log = since_mark(&log, &read(&exits_mark(inst).to_string_lossy()));
+    let (state, prefix) = dirs(inst);
+    let log = launchd_log_at(inst, &state, &prefix);
+    let log = since_mark(&log, &read(&exits_mark(&state).to_string_lossy()));
     let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
     let btime: f64 = read("/proc/stat").lines().find_map(|l| l.strip_prefix("btime ")).and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
@@ -539,10 +534,19 @@ fn system_state(inst: &Instance, b: &str) -> AppState {
     }
 }
 
+/// The host process that this guest launched. A recycled pid must not make
+/// the original launch succeed, or prolong the wait for an exit.
+fn launched_process(inst: &Instance, pid: u32) -> Option<ProcId> {
+    let procs = scan();
+    phone_pids(inst, &procs).into_iter().find_map(|host| {
+        let r = procs.get(&host)?;
+        (r.state != 'Z' && r.state != 'X' && ns_pid(host) == pid).then_some(ProcId { pid: host, start: r.start })
+    })
+}
+
 /// Is a process with this pid (inside the phone) alive on it
 pub fn alive(inst: &Instance, pid: u32) -> bool {
-    let procs = scan();
-    phone_pids(inst, &procs).into_iter().any(|p| ns_pid(p) == pid && procs.get(&p).is_some_and(|r| r.state != 'Z' && r.state != 'X'))
+    launched_process(inst, pid).is_some_and(ProcId::alive)
 }
 
 /// Why a launch failed, from what launchd logged since (`n0` exit lines before it): "; exit(3) at ..."
@@ -578,9 +582,12 @@ pub fn launch_checked(inst: &Instance, bundle: &str, args: &[String], env: &[(St
     if pid <= 0 {
         bail!("launching {bundle}: no process started (pid {pid}){}", why(inst, bundle, n0));
     }
+    // Resolve the phone's process tree once. Each subsequent check reads
+    // just the launched process's stat, including its original start tick.
+    let app = launched_process(inst, pid as u32);
     let t0 = std::time::Instant::now();
     while t0.elapsed() < LAUNCH_WATCH {
-        if !alive(inst, pid as u32) {
+        if !app.is_some_and(ProcId::alive) {
             let secs = t0.elapsed().as_secs_f64();
             bail!("{bundle} (pid {pid}) died within {secs:.1} s of its launch{}", why(inst, bundle, n0));
         }
@@ -599,15 +606,17 @@ pub fn kill_app(inst: &Instance, bundle: &str) -> Result<Vec<u32>> {
     let hp = app_pids(app, &phone_pids(inst, &procs));
     anyhow::ensure!(!hp.is_empty(), "{bundle} is not running");
     let pids: Vec<u32> = hp.iter().map(|p| ns_pid(*p)).collect();
-    for p in &hp {
-        unsafe {
-            libc::kill(*p as i32, libc::SIGKILL);
+    let targets: Vec<_> = hp.iter().map(|&pid| ProcId { pid, start: procs[&pid].start }).collect();
+    for p in &targets {
+        if p.alive() {
+            unsafe {
+                libc::kill(p.pid as i32, libc::SIGKILL);
+            }
         }
     }
     let t0 = std::time::Instant::now();
     while t0.elapsed() < Duration::from_secs(3) {
-        let now = scan();
-        if hp.iter().all(|p| now.get(p).is_none_or(|r| r.state == 'Z' || r.state == 'X')) {
+        if targets.iter().all(|p| !p.alive()) {
             return Ok(pids);
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -639,6 +648,14 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_rows_give_the_process_identity() {
+        // launch checks and kill_app make a ProcId from a scan row: its start must be the one ProcId reads (ProcId's
+        // own checks, a reused pid and a zombie, are boot::proc's tests)
+        let pid = std::process::id();
+        assert_eq!(Some(ProcId { pid, start: scan()[&pid].start }), ProcId::of(pid));
+    }
 
     #[test]
     fn suspended_or_hung() {

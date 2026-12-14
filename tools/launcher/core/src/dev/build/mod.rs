@@ -6,6 +6,7 @@
 pub mod dotnet;
 pub mod flutter;
 pub mod gen;
+pub mod js;
 pub mod kmp;
 pub mod pods;
 pub mod rust;
@@ -63,8 +64,9 @@ pub fn triple(platform: &str) -> String {
     }
 }
 
-/// Builds P for PLATFORM (a simulator; DEVICE: an unsigned device build, for the kinds that make one); the .app
-pub fn build(p: &Project, platform: &str, device: bool, release: bool, say: Say) -> Result<PathBuf> {
+/// Builds P for PLATFORM (a simulator; DEVICE: an unsigned device build, for the kinds that make one); the .app.
+/// SETTINGS: KEY=VALUE build settings for the kinds built from an Xcode project
+pub fn build(p: &Project, platform: &str, device: bool, release: bool, settings: &[String], say: Say) -> Result<PathBuf> {
     let d = &p.dir;
     match p.kind {
         Kind::Flutter if device => return flutter::build(d, &[], false, say),
@@ -80,11 +82,11 @@ pub fn build(p: &Project, platform: &str, device: bool, release: bool, say: Say)
             anyhow::ensure!(platform == "ios", "React Native and Expo apps build for iPhone and iPad devices here (not {platform})");
             return pods::build(d, k, device, release, say);
         }
-        k if k.is_shell() => return shells::build(d, k, platform, device, release, say),
+        k if k.is_shell() => return shells::build(d, k, platform, device, release, settings, say),
         k if k.is_xcode() => {
             // Cartfile: the dependencies first (carthage bootstrap); project.yml / Project.swift: the project
             gen::prepare(d, k, platform, say)?;
-            return xcode::build(d, platform, device, release.then_some("Release"), say);
+            return xcode::build(d, platform, device, release.then_some("Release"), settings, say);
         }
         Kind::Dotnet | Kind::Rust if platform != "ios" => {
             bail!("{}: {} apps build for iOS phones only; this phone runs {platform}", d.display(), if p.kind == Kind::Rust { "Rust" } else { ".NET for iOS" })

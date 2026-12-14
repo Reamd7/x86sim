@@ -724,10 +724,9 @@ impl SwtRuns {
             return;
         }
         self.pos += b.len() as u64;
-        self.buf.extend(b);
-        while let Some(k) = self.buf.iter().position(|c| *c == b'\n') {
-            let ln: Vec<u8> = self.buf.drain(..=k).collect();
-            let s = String::from_utf8_lossy(&ln);
+        let lines = crate::logs::complete_lines(&mut self.buf, &b);
+        for ln in lines.split_inclusive(|&c| c == b'\n') {
+            let s = String::from_utf8_lossy(ln);
             if !s.contains("\"runStarted\"") && !s.contains("\"runEnded\"") {
                 continue;
             }

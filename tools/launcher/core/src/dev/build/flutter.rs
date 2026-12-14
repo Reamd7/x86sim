@@ -139,14 +139,14 @@ fn build_for(dir: &Path, defines: &[String], sim: bool, install: bool, say: Say)
         say(&n);
     }
     let flutter_root = std::fs::canonicalize(&flutter)?.parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default();
-    let sdkb = crate::dev::shims::bundle();
+    let sdkb = crate::dev::darwin_bundle();
     ensure!(sdkb.is_dir(), fail("no Darwin SDK bundle: x86sim dev setup sdk"));
     // the SDK, Swift Build's configuration and products, the CocoaPods target, the Mach-O platform, Flutter's mode
     let (plat, sdk_name, mode, conf_dir, ld_platform) =
         if sim { ("iPhoneSimulator", "iphonesimulator", "Debug", "Debug-iphonesimulator", "ios-simulator") } else { ("iPhoneOS", "iphoneos", "Release", "Release-iphoneos", "ios") };
-    let ios_sdk = sdkb.join(format!("Developer/Platforms/{plat}.platform/Developer/SDKs/{plat}.sdk"));
+    let ios_sdk = crate::dev::sdk_path(&sdkb, plat);
     ensure!(ios_sdk.is_dir(), fail(format!("no {plat} SDK in {}: x86sim dev setup sdk", sdkb.display())));
-    let actool = sdkb.join("Developer/Platforms/iPhoneOS.platform/Developer/usr/bin/actool");
+    let actool = crate::dev::platform_dir(&sdkb, "iPhoneOS").join("Developer/usr/bin/actool");
     let swift = crate::dev::which("swift").ok_or_else(|| fail("swift is not installed: x86sim dev setup swift"))?;
     let tc = std::fs::canonicalize(&swift)?.parent().unwrap().to_path_buf();
     // the shims forward to LLVM's binutils, which neither the Swift toolchain nor the SDK bundle ships (but for lipo,

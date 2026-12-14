@@ -5,30 +5,23 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// The runtimes that boot (their dyld cache is on disk), labelled "iOS 27.2 (24B8117)", in crate::host::runtimes's
+/// order
 pub fn runtimes() -> Vec<(String, PathBuf)> {
-    let dir = repo_root().join("runtimes");
-    let mut v: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let rr = e.path().join("RuntimeRoot");
-            crate::dyldcache::Cache::cache_dir(&rr).join(crate::dyldcache::CACHE_NAME).exists().then(|| (runtime_label(&e.file_name().to_string_lossy()), rr))
-        })
-        .collect();
-    v.sort();
-    v
+    crate::host::runtimes().into_iter().filter(|r| r.present).map(|r| (runtime_label(&r.dir), r.root)).collect()
 }
 
-pub fn devices() -> Vec<(String, PathBuf)> {
-    let dir = repo_root().join("var");
-    let mut v: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)
+pub(crate) fn device_dirs(var: &Path) -> impl Iterator<Item = PathBuf> {
+    std::fs::read_dir(var)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().starts_with("device-a64") && e.path().join("sim.env").exists())
-        .map(|e| (device_label(&e.path()), e.path()))
-        .collect();
+        .map(|e| e.path())
+}
+
+pub fn devices() -> Vec<(String, PathBuf)> {
+    let mut v: Vec<(String, PathBuf)> = device_dirs(&repo_root().join("var")).map(|d| (device_label(&d), d)).collect();
     v.sort();
     v
 }
@@ -108,12 +101,16 @@ pub fn model_name(model_id: &str) -> String {
 
 /// Whether a device of `model_id` can run on this runtime, as CoreSimulator decides it from the runtime's profile
 /// (families are not checked: a model only meets runtimes of its own platform): in its restrictedToDeviceTypes when it
-/// has one, and not in its unsupportedDeviceTypes. `simctl create` refuses the rest ("Incompatible device"). iOS 27.2
+/// has one, not in its unsupportedDeviceTypes, and not older than the device type's minRuntimeVersion (its "min": the
+/// iPhone Duo is not offered on iOS 26.5, #569). `simctl create` refuses the rest ("Incompatible device"). iOS 27.2
 /// 24B8117 refuses the iPhone Duo: a Duo on it boots, but its SpringBoard predates the Duo and treats the inner screen
 /// as a second display to activate by hand ("Activate Display" / "Power Off Display" on every unfold).
 pub fn runtime_allows(runtime_root: &Path, model_id: &str) -> bool {
     let r = runtime_restricted_to(runtime_root);
-    (r.is_empty() || r.iter().any(|m| m == model_id)) && !runtime_unsupported(runtime_root).iter().any(|m| m == model_id)
+    let min = model_entry(model_id).and_then(|t| t["min"].as_str()).unwrap_or("0");
+    (r.is_empty() || r.iter().any(|m| m == model_id))
+        && !runtime_unsupported(runtime_root).iter().any(|m| m == model_id)
+        && parse_runtime_dir(&rt_dir(runtime_root)).is_none_or(|(_, v, _)| crate::devices::vkey(&v) >= crate::devices::vkey(min))
 }
 
 /// Why a device can't run on its runtime (CoreSimulator lists such a device as unavailable and won't boot it), None
@@ -189,16 +186,21 @@ fn runtime_label(dir: &str) -> String {
     }
 }
 
+/// A model's devicetypes-a64.json entry, by model identifier
+fn model_entry(model_id: &str) -> Option<&'static serde_json::Value> {
+    static M: std::sync::OnceLock<HashMap<String, serde_json::Value>> = std::sync::OnceLock::new();
+    M.get_or_init(|| {
+        let txt = std::fs::read_to_string(repo_root().join("cli/lib/devicetypes-a64.json")).unwrap_or_default();
+        let v: serde_json::Value = serde_json::from_str(&txt).unwrap_or_default();
+        v.as_object().into_iter().flat_map(|o| o.values()).filter_map(|t| Some((t["model"].as_str()?.to_string(), t.clone()))).collect()
+    })
+    .get(model_id)
+}
+
 /// Platforms 1: a model's platform ("ios", "tvos", "watchos"): its devicetypes-a64.json entry's "platform" (by model
 /// identifier), else from the identifier itself
 pub fn model_platform(model_id: &str) -> &'static str {
-    static M: std::sync::OnceLock<HashMap<String, String>> = std::sync::OnceLock::new();
-    let m = M.get_or_init(|| {
-        let txt = std::fs::read_to_string(repo_root().join("cli/lib/devicetypes-a64.json")).unwrap_or_default();
-        let v: serde_json::Value = serde_json::from_str(&txt).unwrap_or_default();
-        v.as_object().into_iter().flat_map(|o| o.values()).filter_map(|t| Some((t["model"].as_str()?.to_string(), t["platform"].as_str()?.to_string()))).collect()
-    });
-    match m.get(model_id).map(|s| s.as_str()) {
+    match model_entry(model_id).and_then(|t| t["platform"].as_str()) {
         Some("tvos") => "tvos",
         Some("watchos") => "watchos",
         Some("xros") => "xros",
@@ -253,10 +255,9 @@ fn load_models() -> Vec<(String, String)> {
     keyed.into_iter().map(|k| k.1).collect()
 }
 
-/// "iPhone 17 Pro Max · Pro Max" from the device's sim.env (model) and name file (else the folder name)
+/// "iPhone 17 Pro Max · Pro Max" from the device's sim.env (model) and name (crate::instance::device_name)
 fn device_label(dir: &Path) -> String {
-    let folder = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let name = std::fs::read_to_string(dir.join("name")).map(|s| s.trim().to_string()).unwrap_or(folder);
+    let name = crate::instance::device_name(dir);
     let env = std::fs::read_to_string(dir.join("sim.env")).unwrap_or_default();
     let model = env.lines().find_map(|l| l.strip_prefix("SIMULATOR_MODEL_IDENTIFIER=")).unwrap_or("");
     if model.is_empty() {
@@ -301,13 +302,13 @@ pub fn start_wait(device: &Path, wait_s: u64) -> Result<u32> {
 /// `start_wait` as `who` in the queue (crate::queue)
 pub fn start_as(device: &Path, wait_s: u64, who: &crate::queue::Who) -> Result<u32> {
     let inst = crate::instance::load(device);
-    let others = crate::instance::Monitor::default().poll(&crate::instance::list());
+    let others = crate::instance::Monitor::lifecycle(&crate::instance::list());
     crate::instance::start_as(&inst, &others, wait_s, who)
 }
 
 pub fn stop(device: &Path) -> Result<()> {
     let inst = crate::instance::load(device);
-    let sts = crate::instance::Monitor::default().poll(std::slice::from_ref(&inst));
+    let sts = crate::instance::Monitor::lifecycle(std::slice::from_ref(&inst));
     crate::instance::stop(&inst, sts.first())
 }
 
@@ -322,7 +323,7 @@ pub fn user_systemd() -> bool {
 pub fn restart(device: &Path) -> Result<u32> {
     let inst = crate::instance::load(device);
     let all = crate::instance::list();
-    let sts = crate::instance::Monitor::default().poll(&all);
+    let sts = crate::instance::Monitor::lifecycle(&all);
     let st = sts.iter().find(|s| s.id == inst.id);
     let others: Vec<_> = sts.iter().filter(|s| s.id != inst.id).cloned().collect();
     crate::instance::restart(&inst, st, &others)

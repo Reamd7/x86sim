@@ -6,15 +6,15 @@ use crate::share::{now_s, random_token};
 pub(super) const UPLOAD_TOOL: &str = "file_upload_url";
 
 /// Tools that write a file at `path` (required on stdio) and its extension: over HTTP the path is ours to pick
-pub(super) const OUT_TOOLS: [(&str, &str); 2] = [("sim_screenshot", "png"), ("sim_record_video", "mp4")];
+pub(super) const OUT_TOOLS: [(&str, &str); 3] = [("sim_screenshot", "png"), ("sim_record_video", "mp4"), ("sim_record_audio", "wav")];
 
-/// A tools/call of an OUT_TOOLS tool without a path gets one in the scratch dir (sim_record_video: when it records,
-/// not for stop / status)
+/// A tools/call of an OUT_TOOLS tool without a path gets one in the scratch dir (sim_record_video / sim_record_audio:
+/// when they record, not for stop / status)
 pub(super) fn default_paths(m: &Value) -> Value {
     let name = m["params"]["name"].as_str().unwrap_or("");
     let Some((_, ext)) = OUT_TOOLS.iter().find(|(n, _)| *n == name).filter(|_| m["method"] == "tools/call") else { return m.clone() };
     let a = &m["params"]["arguments"];
-    let records = name != "sim_record_video" || matches!(a["action"].as_str(), None | Some("start"));
+    let records = !matches!(name, "sim_record_video" | "sim_record_audio") || matches!(a["action"].as_str(), None | Some("start"));
     if !records || a["path"].as_str().is_some_and(|p| !p.is_empty()) {
         return m.clone();
     }
@@ -149,6 +149,7 @@ fn mime(name: &str) -> &'static str {
         "jpg" | "jpeg" => "image/jpeg",
         "mp4" => "video/mp4",
         "mov" => "video/quicktime",
+        "wav" => "audio/wav",
         "json" => "application/json",
         "zip" => "application/zip",
         "gz" | "tgz" => "application/gzip",

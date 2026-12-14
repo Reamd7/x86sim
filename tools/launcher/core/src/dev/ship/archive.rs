@@ -192,7 +192,7 @@ pub fn write(o: &Opts) -> Result<String> {
 
     let parent = out.parent().context("output path")?;
     std::fs::create_dir_all(parent)?;
-    let stage = crate::dev::setup::pods::tempdir(parent, ".xcarchive-stage")?;
+    let stage = crate::dev::tempdir(parent, ".xcarchive-stage")?;
     let apps = stage.0.join("Products/Applications");
     std::fs::create_dir_all(&apps)?;
     super::copy_tree(&app, &apps.join(app.file_name().unwrap()))?;

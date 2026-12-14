@@ -96,34 +96,8 @@ fn resource_bundle(target: &Path) -> Option<PathBuf> {
     entries(target).into_iter().find(|p| p.is_dir() && p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&format!("_{name}.bundle"))))
 }
 
-fn dict(p: &Path) -> Result<plist::Dictionary> {
-    plist::Value::from_file(p).with_context(|| format!("reading {}", p.display()))?.into_dictionary().with_context(|| format!("{} is not a dictionary", p.display()))
-}
-
-/// Writes a plist as plistlib did: binary, keys sorted at every level
-pub(crate) fn write_binary(p: &Path, d: plist::Dictionary) -> Result<()> {
-    sorted(plist::Value::Dictionary(d)).to_file_binary(p).with_context(|| format!("writing {}", p.display()))
-}
-
-/// An XML plist as plistlib writes it: keys sorted at every level, a newline at the end
-pub(crate) fn xml(v: plist::Value) -> Result<Vec<u8>> {
-    let mut b = vec![];
-    sorted(v).to_writer_xml(&mut b)?;
-    b.push(b'\n');
-    Ok(b)
-}
-
-pub(crate) fn sorted(v: plist::Value) -> plist::Value {
-    match v {
-        plist::Value::Dictionary(d) => {
-            let mut d: plist::Dictionary = d.into_iter().map(|(k, v)| (k, sorted(v))).collect();
-            d.sort_keys();
-            plist::Value::Dictionary(d)
-        }
-        plist::Value::Array(a) => plist::Value::Array(a.into_iter().map(sorted).collect()),
-        v => v,
-    }
-}
+// plists as plistlib wrote them: keys sorted at every level (binary, or XML with a newline at the end)
+pub(crate) use crate::mksimdevice::{load_dict as dict, write_binary, xml};
 
 /// Step 2: moves what UIKit and App Store processing look for at a target's root out of its resource bundle:
 /// *.storyboardc, *.nib, the bundle's own PrivacyInfo.xcprivacy, the extension's JavaScript preprocessing file, and
@@ -163,7 +137,7 @@ pub fn root_resources(target: &Path) -> Result<()> {
     let Some(b) = resource_bundle(target) else { return Ok(()) };
     let mut c = Command::new("cp");
     c.arg("-an").arg(b.join(".")).arg(format!("{}/", target.display()));
-    super::super::setup::pods::sh(&mut c)?;
+    crate::dev::sh(&mut c)?;
     let own_p = b.join("Info.plist");
     if !own_p.is_file() {
         return Ok(());
@@ -278,7 +252,7 @@ fn actool(mut c: Command, bundle: &Path, say: Say) -> Result<()> {
 /// joins the one actool call, as Xcode passes them all. Extensions get theirs from EXTENSION_APP_ICONS (Name=Icon
 /// lines). ACTOOL picks another actool, PLATFORM another --platform.
 pub fn compile_icon(d: &Path, app: &Path, env: &HashMap<String, String>, say: Say) -> Result<()> {
-    let tool = std::env::var_os("ACTOOL").map(PathBuf::from).unwrap_or_else(|| sdk_bundle().join("Developer/Platforms/iPhoneOS.platform/Developer/usr/bin/actool"));
+    let tool = std::env::var_os("ACTOOL").map(PathBuf::from).unwrap_or_else(|| crate::dev::platform_dir(&sdk_bundle(), "iPhoneOS").join("Developer/usr/bin/actool"));
     let icon = env_setting(env, "APP_ICON").unwrap_or("AppIcon".into());
     let info = dict(&app.join("Info.plist"))?;
     let (plat, device) = icon_platform(&info);

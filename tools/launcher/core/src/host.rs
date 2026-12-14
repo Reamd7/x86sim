@@ -33,6 +33,9 @@ impl Runtime {
     }
 }
 
+/// Every runtimes/<platform>-<version>-<build>-... dir (the one runtime list: crate::sim::runtimes and
+/// crate::devices::runtimes filter it), by platform (crate::sim::PLATFORMS), then version (numerically), the general
+/// build before one limited to some models, then build
 pub fn runtimes() -> Vec<Runtime> {
     let mut v: Vec<Runtime> = std::fs::read_dir(repo_root().join("runtimes"))
         .into_iter()
@@ -60,7 +63,7 @@ pub fn runtimes() -> Vec<Runtime> {
     // within a version a runtime limited to some models (the iPhone Duo's 27.2 build) after the general one
     // Platforms 1: iOS, then tvOS, then watchOS
     let rank = |p: &str| crate::sim::PLATFORMS.iter().position(|x| *x == p).unwrap_or(0);
-    v.sort_by(|a, b| rank(&a.platform).cmp(&rank(&b.platform)).then(a.version.cmp(&b.version)).then(a.restricted_to.is_empty().cmp(&b.restricted_to.is_empty()).reverse()).then(a.build.cmp(&b.build)));
+    v.sort_by_cached_key(|r| (rank(&r.platform), crate::devices::vkey(&r.version), !r.restricted_to.is_empty(), r.build.clone()));
     v
 }
 
@@ -104,8 +107,8 @@ impl Catalogue {
 
 /// Apple's catalogue (network; `x86sim runtime list all --json`: every platform), cached in scratch
 pub fn catalogue(refresh: bool) -> Vec<Catalogue> {
-    // a new file name for each new shape, so an older cache (iOS only; no beta / alt_of) is not taken for this one
-    let cache = scratch().join("launcher-runtimes-all-2.json");
+    // a new file name for each new shape, so an older cache (27.x only) is not taken for this one
+    let cache = scratch().join("launcher-runtimes-all-3.json");
     if !refresh {
         if let Some(v) = std::fs::read(&cache).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
             return v;

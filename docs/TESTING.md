@@ -34,6 +34,12 @@ x86sim test qa --xctestrun F.xctestrun --result-bundle R.xcresult   # also an Xc
   `--spm` links again once per test target from SwiftPM's objects (and with XCTest, as Xcode links every test
   bundle), so each target runs alone as in Xcode, its selections and skips matched in its own module even when two
   targets have a test of the same name (`tests/apps/XCTestDemo/spm-multi`).
+- Settings: `X86SIM_TEST_TIMEOUT=<s>` the default `--timeout` per test target (1800);
+  `X86SIM_TEST_START_SILENCE=<s>` how long a test process may print nothing after it starts before it counts as stuck
+  (300); `X86SIM_XCTEST_PLATFORMS=<dir>` a `Platforms` dir holding
+  `<name>.platform/Developer/Library/Frameworks/XCTest.framework`, looked at after `--platform` and before `sdks/` and
+  the registered Darwin SDK; `X86SIM_XCTEST_NO_SWT` (any value) runs the test processes without libsimswt, Swift
+  Testing's event recorder (`host/simswt`).
   Results: XCTest's log as it runs (Swift Testing's too), a summary with each failure's `file:line` and message,
   `junit.xml` and `results.json` (per test: passed / failed / skipped / expected_failure, duration, failures) in
   `$X86SIM_SCRATCH/xctest/<phone>-<time>/`; exit status 0 when nothing failed, 1 otherwise. Known issues are
@@ -140,7 +146,8 @@ x86sim test qa --xctestrun F.xctestrun --result-bundle R.xcresult   # also an Xc
   action log and the diagnostics' files. **Reading them on Linux**: `x86sim xcresulttool ARGS` (and the dev
   toolchain's `xcrun xcresulttool`) is Apple's own xcresulttool, taken from the same Xcode.xip by `x86sim dev setup
   sdk --xip` and run in a booted device: its output is the Mac's, byte for byte (`x86sim dev status` says when it is
-  missing or from another Xcode than the SDK).
+  missing or from another Xcode than the SDK). The device: `X86SIM_XCRT_PHONE=<device>`, else `x86sim --phone`'s,
+  else the first one running.
   The `xcodebuild` stand-in writes the bundle at `-resultBundlePath` (without it, where Xcode does:
   `<derived data>/Logs/Test/Test-<Scheme>-<time>.xcresult`), prints what `xcodebuild` prints (its "Command line
   invocation:", the repetition options' notes, the test processes' output, "Test session results, code coverage, and
@@ -173,7 +180,8 @@ x86sim test qa --xctestrun F.xctestrun --result-bundle R.xcresult   # also an Xc
   Main Thread Checker and RPAC, Xcode's logging and diagnostics settings), and the action log shows it.
 - **Where the bundles come from**, built on Linux:
   - a Swift package: `x86sim dev test --xctest` / `x86sim test --spm`, which build its tests (`swift build
-    --build-tests` for the device's simulator) with the `x86sim dev` toolchain and run them;
+    --build-tests` for the device's simulator, `-j $X86SIM_BUILD_JOBS`, default 3) with the `x86sim dev` toolchain
+    and run them;
   - an Xcode project or workspace: the dev toolchain's `xcodebuild` stand-in on Apple's Swift Build
     (`xcodebuild` in x86Sim's dev bin dir, `x86sim tool xcodebuild`, after `x86sim dev setup swiftbuild`). `xcodebuild
     build-for-testing` writes the products and the `.xctestrun`, and `xcodebuild test` goes on to run them on an

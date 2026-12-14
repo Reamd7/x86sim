@@ -196,9 +196,9 @@ fn clang_cmd(rn: bool, min_fw: Option<(&str, &Path)>) -> Command {
     c
 }
 
-/// A scratch dir, removed when dropped
-fn tmp(prefix: &str) -> Result<super::setup::pods::TempDir> {
-    super::setup::pods::tempdir(&std::env::temp_dir(), prefix)
+/// A scratch dir in work_dir(), removed when dropped
+fn tmp(prefix: &str) -> Result<super::TempDir> {
+    super::tempdir(&super::work_dir(), prefix)
 }
 
 /// "-F" + DIR as one argument
@@ -390,10 +390,6 @@ fn has_word(text: &str, word: &str) -> bool {
     !word.is_empty() && text.match_indices(word).any(|(i, _)| !w(text[..i].chars().next_back()) && !w(text[i + word.len()..].chars().next()))
 }
 
-fn load_dict(p: &Path) -> Result<plist::Dictionary> {
-    plist::from_file(p).with_context(|| p.display().to_string())
-}
-
 /// Info.plist written as plistlib wrote it (XML, keys sorted)
 fn save_dict(p: &Path, d: &plist::Dictionary) -> Result<()> {
     std::fs::write(p, super::convert::plist_xml(d)?).with_context(|| p.display().to_string())
@@ -409,7 +405,7 @@ pub fn fixplist(src: &Path, out: &Path) -> Result<()> {
             _ => {}
         }
     }
-    let mut v = plist::Value::Dictionary(load_dict(src)?);
+    let mut v = plist::Value::Dictionary(crate::mksimdevice::load_dict(src)?);
     fix(&mut v);
     save_dict(out, v.as_dictionary().unwrap())
 }
@@ -421,7 +417,7 @@ pub fn setmin(dir: &Path, min: &str) -> Result<Vec<String>> {
         .filter(|f| f.join("Info.plist").is_file())
         .map(|fw| {
             let p = fw.join("Info.plist");
-            let mut d = load_dict(&p)?;
+            let mut d = crate::mksimdevice::load_dict(&p)?;
             d.insert("MinimumOSVersion".into(), min.into());
             save_dict(&p, &d)?;
             Ok(fw.file_name().unwrap().to_string_lossy().into_owned())

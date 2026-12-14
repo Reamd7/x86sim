@@ -16,7 +16,7 @@ use super::args::{sim_platform, Args};
 use super::{say, Ctx};
 use anyhow::Result;
 use indexmap::IndexMap;
-use plist::{Dictionary, Value};
+use plist::Value;
 use serde_json::{json, Value as J};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -79,10 +79,6 @@ pub fn write_json(path: &Path, v: &J) -> Result<()> {
     write_plist(path, &from_json(v))
 }
 
-pub fn read_dict(path: &Path) -> Option<Dictionary> {
-    plist::from_file(path).ok()
-}
-
 /// A plist file as JSON (an .xctestrun, a test plan's)
 pub fn read_json(path: &Path) -> Option<J> {
     plist::from_file::<_, J>(path).ok().filter(J::is_object)
@@ -137,8 +133,9 @@ const XCODE_ENV: &str = "APP_DISTRIBUTOR_ID_OVERRIDE=com.apple.AppStore DYLD_INS
     PERFC_SUPPRESS_SYSTEM_REPORTS=1 SQLITE_ENABLE_THREAD_ASSERTIONS=1 TERM=dumb";
 const RPAC: &str = "/usr/lib/libRPAC.dylib";
 
+/// An iOS bundle's (Info.plist at its root) or a macOS one's (Contents/Info.plist)
 fn bundle_id(path: &Path) -> Option<String> {
-    [path.join("Info.plist"), path.join("Contents/Info.plist")].iter().find_map(|p| read_dict(p)?.get("CFBundleIdentifier")?.as_string().map(String::from))
+    [path.to_path_buf(), path.join("Contents")].iter().find_map(|b| crate::apps::bundle_id(b))
 }
 
 fn testroot(p: &str, root: &Path) -> PathBuf {
@@ -782,6 +779,7 @@ pub fn write_other_platform(a: &Args, plan: Option<&str>, settings: Settings) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use plist::Dictionary;
 
     #[test]
     fn xml_like_apple() {

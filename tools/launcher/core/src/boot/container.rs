@@ -7,14 +7,27 @@
 //! launchd is often not a child of the main thread, so launchd -- pid 1 of the container's pid namespace -- survived,
 //! reparented to the session's subreaper, with every daemon and app of the old boot under it. All of these run as the
 //! user: plain kill works where sudo is not available.
-use super::proc::{self, Proc};
+use super::proc::{self, Proc, ProcId};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 /// The darlingserver of `prefix` (its argv: darlingserver <prefix> ...)
 pub fn darlingserver(prefix: &Path) -> Option<u32> {
-    Proc::all().find(|p| p.comm() == "darlingserver" && p.argv().get(1).is_some_and(|a| Path::new(a) == prefix)).map(|p| p.0)
+    recorded_server(prefix).or_else(|| Proc::all().find(|p| is_server(p, prefix)).map(|p| p.0))
+}
+
+/// A darlingserver of `prefix`: its argv[1] names the same directory (proc::same_path: the text, else both resolved, so
+/// a prefix reached through a symlink -- a worktree's `var` link, a moved home -- matches whichever form the boot gave
+/// darling and whichever form the caller holds)
+pub(crate) fn is_server(p: &Proc, prefix: &Path) -> bool {
+    p.comm() == "darlingserver" && p.argv().get(1).is_some_and(|a| proc::same_path(Path::new(a), prefix))
+}
+
+/// The darlingserver <prefix>/.init.pid names, when that pid is still a darlingserver of `prefix` (no /proc scan):
+/// the boot's container stop and jetsam's container lookup (crate::services::jetsam) both take it from here
+pub(crate) fn recorded_server(prefix: &Path) -> Option<u32> {
+    proc::pidfile(&prefix.join(".init.pid")).filter(|pid| is_server(&Proc(*pid), prefix))
 }
 
 /// The launchers of a phone's container (darling shell, and the `timeout` holding one): processes whose argv has the
@@ -43,11 +56,13 @@ pub fn launchers(darling: &Path, dev: &Path, st: &Path, prefix: &Path) -> Vec<u3
 /// This prefix's darlingserver and the pid-1 launchd of its namespace (Darling processes run under mldr; this
 /// prefix's when its mount table has the prefix overlay mounted at exactly the prefix)
 fn leftovers(prefix: &Path) -> Vec<u32> {
-    let pre = prefix.to_string_lossy();
+    // the kernel's mount table names the resolved path: a prefix reached through a symlink matches by that one
+    let (pre, real) = (prefix.to_string_lossy(), proc::realpath(prefix));
+    let real = real.to_string_lossy();
     Proc::all()
         .filter(|p| match p.comm().as_str() {
-            "darlingserver" => p.argv().get(1).is_some_and(|a| *a == pre),
-            "mldr" => p.status("NSpid").is_some_and(|v| v.split_whitespace().last() == Some("1")) && p.mountinfo().lines().any(|l| l.split(' ').nth(4) == Some(&pre)),
+            "darlingserver" => is_server(p, prefix),
+            "mldr" => p.status("NSpid").is_some_and(|v| v.split_whitespace().last() == Some("1")) && p.mountinfo().lines().any(|l| l.split(' ').nth(4).is_some_and(|m| m == pre || m == real)),
             _ => false,
         })
         .map(|p| p.0)
@@ -157,6 +172,12 @@ pub fn scope(var: &dyn Fn(&str) -> String, unit: &str, argv: &[&std::ffi::OsStr]
     c
 }
 
+/// A stop and restart can reuse the same prefix and UDID between sweeps.
+/// The process that created this scope must still own this boot.
+fn same_boot(owner: Option<&str>) -> bool {
+    owner.is_none_or(|o| o.parse().is_ok_and(ProcId::alive))
+}
+
 /// Moves this phone's processes that run outside its scope into it (the one this process runs in), so MemoryMax
 /// counts real guest RSS: its darlingserver (a first darling touch from elsewhere), its guests (SIMULATOR_UDID),
 /// Darling's loaders (__mldr_sockpath, A64_DPREFIX) and host helpers (DPREFIX). Every phone's processes have
@@ -164,16 +185,30 @@ pub fn scope(var: &dyn Fn(&str) -> String, unit: &str, argv: &[&std::ffi::OsStr]
 /// them too). A process that ends during the scan is skipped (issue #122).
 pub fn join_scope(prefix: &Path, udid: &str) {
     let Some(cg) = Proc(std::process::id()).cgroup() else { return };
-    let procs = format!("/sys/fs/cgroup{cg}/cgroup.procs");
+    let scope = Path::new("/sys/fs/cgroup").join(cg.trim_start_matches('/'));
+    let procs = scope.join("cgroup.procs");
     let pre = prefix.to_string_lossy();
     let want = [format!("DPREFIX={pre}"), format!("A64_DPREFIX={pre}"), format!("__mldr_sockpath={pre}/.darlingserver.sock"), format!("SIMULATOR_UDID={udid}")];
     let want = if udid.is_empty() { &want[..3] } else { &want[..] };
-    for p in Proc::all() {
-        let mine = (p.comm() == "darlingserver" && p.argv().get(1).is_some_and(|a| *a == pre)) || p.env().iter().any(|kv| want.contains(kv));
-        if mine && std::fs::write(&procs, p.0.to_string()).is_err() && std::fs::metadata(&procs).is_err() {
+    // Every 3 s during startup. Moving processes already in this scope
+    // locks the cgroup for no benefit. Still check escapees on every pass.
+    let joined: std::collections::HashSet<u32> = crate::oom::cgroup_pids(&scope).unwrap_or_default().into_iter().collect();
+    let owner = std::env::var("A64_SCOPE_OWNER").ok();
+    let server = recorded_server(prefix);
+    for p in Proc::all().filter(|p| !joined.contains(&p.0)) {
+        let mine = server.map_or_else(|| is_server(&p, prefix), |pid| pid == p.0) || p.has_env(want);
+        if !mine {
+            continue;
+        }
+        if !same_boot(owner.as_deref()) || (std::fs::write(&procs, p.0.to_string()).is_err() && std::fs::metadata(&procs).is_err()) {
             return;
         }
     }
+}
+
+/// The darlingserver <prefix>/.init.pid names runs (no /proc scan)
+pub(crate) fn darlingserver_recorded(prefix: &Path) -> bool {
+    recorded_server(prefix).is_some()
 }
 
 /// `x86sim ctl boot inner` (in the scope): warm the page cache with the last boot's hot ranges (A64_PREFETCH_HOT,
@@ -199,11 +234,12 @@ pub fn inner() -> anyhow::Result<i32> {
 pub fn join_loop() -> anyhow::Result<i32> {
     let prefix = std::path::PathBuf::from(std::env::var("DPREFIX").unwrap_or_default());
     let udid = std::env::var("A64_UDID").unwrap_or_default();
+    let owner = std::env::var("A64_SCOPE_OWNER").ok();
     for _ in 0..30 {
         std::thread::sleep(Duration::from_secs(3));
         // a stopped phone's loop ended only after its 90 s: it kept moving the next boot's processes into this
         // (stopped) scope
-        if darlingserver(&prefix).is_none() {
+        if !same_boot(owner.as_deref()) || darlingserver(&prefix).is_none() {
             break;
         }
         join_scope(&prefix, &udid);
@@ -258,6 +294,16 @@ mod tests {
     }
 
     /// Issue #122: the scan survives processes that end between listing /proc and reading them
+    #[test]
+    fn stale_scope_owners_cannot_claim_a_restarted_phone() {
+        let ProcId { pid, start } = ProcId::of(std::process::id()).unwrap();
+        assert!(same_boot(None));
+        assert!(same_boot(Some(&format!("{pid}:{start}"))));
+        assert!(!same_boot(Some(&format!("{pid}:{}", start + 1))));
+        assert!(!same_boot(Some("0:1")));
+        assert!(!same_boot(Some("bad")));
+    }
+
     #[test]
     fn join_survives_churn() {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));

@@ -84,11 +84,26 @@ pub fn repo_root() -> PathBuf {
 
 /// $X86SIM_SCRATCH as config.sh settles it (an AppImage install: its cache dir; a checkout: ~/scratch/x86sim)
 pub fn scratch() -> PathBuf {
+    // unit tests: one of their own under the temp dir unless X86SIM_SCRATCH names one, never the user's caches (#497)
+    if cfg!(test) {
+        return std::env::var_os("X86SIM_SCRATCH").map_or_else(|| std::env::temp_dir().join("x86sim-test-scratch"), PathBuf::from);
+    }
     crate::config::get("X86SIM_SCRATCH").map_or_else(|| std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("scratch/x86sim"), PathBuf::from)
 }
 
-/// The x86sim program: beside the running one (a build in place), else the repo's build
+static SELF_BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// The x86sim program names itself first: what it runs of its own is that very build, under any file name (a
+/// renamed copy ran the `x86sim` beside it, another build, #505)
+pub fn set_bin(exe: PathBuf) {
+    let _ = SELF_BIN.set(exe);
+}
+
+/// The x86sim program: the running one ([`set_bin`]), beside the running one (a build in place), else the repo's build
 pub fn bin() -> PathBuf {
+    if let Some(b) = SELF_BIN.get() {
+        return b.clone();
+    }
     std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("x86sim"))).filter(|p| p.is_file()).unwrap_or_else(|| repo_root().join("tools/launcher/target/release/x86sim"))
 }
 
@@ -503,33 +518,32 @@ pub fn plan(p: &Paths, cfg: &Config) -> Result<Plan> {
     // AOT cache 1: the cache dir (and its image) is shared by every phone of the runtime, so an app key resolves under
     // any phone's data: before, an update run for one phone left every other phone's apps out of the image. Only the
     // phone the builders run for (cfg.device) can have its apps' chunks built; another phone's built chunks are kept.
-    let datas = app_data_dirs(cfg.device.as_deref());
+    let datas = std::cell::OnceCell::new();
     let mut foreign: HashSet<String> = HashSet::new();
     for pl in &placements {
         let resolved = if pl.key.starts_with("Containers/") {
             let mut hit = None;
+            let datas = datas.get_or_init(|| app_data_dirs(cfg.device.as_deref()));
             for (i, d) in datas.iter().enumerate() {
                 let path = d.join(&pl.key);
                 if let Some(pf) = discover::placed_source(pl, &path)? {
                     if i > 0 || cfg.device.is_none() {
                         foreign.insert(pl.key.clone());
                     }
-                    hit = Some((path, pf));
+                    hit = Some(pf);
                     break;
                 }
             }
             hit
         } else {
             let Some(path) = discover::placed_path(pl, &cfg.runtime_root, cfg.device.as_deref()) else { continue };
-            discover::placed_source(pl, &path)?.map(|pf| (path, pf))
+            discover::placed_source(pl, &path)?
         };
-        if let Some((path, pf)) = resolved {
-            if let Ok(data) = std::fs::read(&path) {
-                if let Some(img) = crate::macho::FileImage::parse(&data) {
-                    placed_deps.extend(img.header.dylibs.iter().cloned());
-                }
+        if let Some(pf) = resolved {
+            if cfg.scope == "loaded" {
+                placed_deps.extend(pf.dylibs);
             }
-            placed_paths.insert(pf.source.name.clone(), path);
+            placed_paths.insert(pf.source.name.clone(), pf.path);
             sources.push(pf.source);
         }
     }
@@ -626,25 +640,18 @@ pub fn plan(p: &Paths, cfg: &Config) -> Result<Plan> {
 }
 
 /// Data dirs an app key ("Containers/...") can resolve under: this build's phone first, then every phone of the repo
-/// (var/device-*/data), each once.
+/// (crate::sim::device_dirs: var/device-a64* with a sim.env, their data), each once.
 pub fn app_data_dirs(device: Option<&Path>) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = device.map(|d| d.join("data")).into_iter().collect();
-    let mut all: Vec<PathBuf> = std::fs::read_dir(repo_root().join("var"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with("device"))
-        .map(|e| e.path().join("data"))
-        .filter(|d| d.is_dir())
-        .collect();
+    app_data_dirs_in(device, &repo_root().join("var"))
+}
+
+fn app_data_dirs_in(device: Option<&Path>, var: &Path) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = crate::sim::device_dirs(var).map(|d| d.join("data")).filter(|d| d.is_dir()).collect();
     all.sort();
-    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    for d in all {
-        if !v.iter().any(|x| canon(x) == canon(&d)) {
-            v.push(d);
-        }
-    }
-    v
+    let mut seen = HashSet::new();
+    device.map(|d| d.join("data")).into_iter().chain(all)
+        .filter(|d| seen.insert(std::fs::canonicalize(d).unwrap_or_else(|_| d.clone())))
+        .collect()
 }
 
 pub const COLD_SUFFIX: &str = "#cold";
@@ -1010,6 +1017,12 @@ fn chunk_state(p: &Paths, m: &Manifest, c: &PlanChunk) -> (String, Vec<String>) 
 
 // ---------------------------------------------------------------------------------------------------------------
 // Building
+
+/// The pid of a build's progress (Progress::pid) is a running x86sim aot: not a reused pid
+pub fn build_alive(pid: u32) -> bool {
+    let p = crate::boot::proc::Proc(pid);
+    pid != 0 && p.comm().starts_with("x86sim-aot") && !p.zombie()
+}
 
 /// An AOT build's progress (`x86sim aot update --json`: one a line; also <cache>/progress.json)
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
@@ -1682,12 +1695,12 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn F
     // #270: with no Darling (darling-prefix pointing at a missing /opt/x86sim/darling) every builder failed with only
     // "timeout: failed to execute process" in its log: say what is missing before starting any
     if jobs.iter().any(|j| !j.chunks.is_empty()) {
-        let darling = crate::config::get("X86SIM_DARLING").map(PathBuf::from).unwrap_or_else(|| repo.join("darling-prefix/bin/darling"));
+        let darling = crate::setup::darling_bin();
         if !darling.exists() {
             bail!("Darling is not there ({}): run `x86sim check` (no user namespaces here and no system install?)", darling.display());
         }
     }
-    let prefix_lock = if jobs.iter().any(|j| !j.chunks.is_empty()) { Some(Lock::acquire(&prefix_lock_path(cfg), "the builders' test prefix")?) } else { None };
+    let prefix_lock = if jobs.iter().any(|j| !j.chunks.is_empty()) { Some(PrefixHold(Lock::acquire(&prefix_lock_path(cfg), "the builders' test prefix")?, cfg)) } else { None };
     if prefix_lock.is_some() {
         // 2026-11-29: a darlingserver left without its .init.pid (its launcher killed while it started the container)
         // made every builder refuse to start ("only 0 of 1 chunks finished"). With the lock held nobody else is
@@ -1899,9 +1912,6 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn F
     if cancelled {
         stop_builders(&mut children);
     }
-    if prefix_lock.is_some() {
-        shutdown_test_prefix(cfg);
-    }
     drop(prefix_lock);
     if cancelled {
         prog.state = "cancelled".into();
@@ -1980,9 +1990,18 @@ fn stop_builders(children: &mut [(Child, PathBuf, usize)]) {
     }
 }
 
+/// The builders' test prefix, held: its Darling is shut down when the hold ends, an error return in the middle of a
+/// build too (#490: one left its darlingserver running), then the lock is released
+struct PrefixHold<'a>(#[allow(dead_code)] Lock, &'a Config);
+
+impl Drop for PrefixHold<'_> {
+    fn drop(&mut self) {
+        shutdown_test_prefix(self.1);
+    }
+}
+
 pub fn shutdown_test_prefix(cfg: &Config) {
-    let darling = repo_root().join("darling-prefix/bin/darling");
-    let _ = Command::new(darling).arg("shutdown").env("DPREFIX", &cfg.test_prefix).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let _ = Command::new(crate::setup::darling_bin()).arg("shutdown").env("DPREFIX", &cfg.test_prefix).stdout(Stdio::null()).stderr(Stdio::null()).status();
     // `darling shutdown` waits for the server it names in .init.pid; one without a valid .init.pid it does not see:
     // the next build (any runtime: they share the prefix) would refuse to start. End that one too.
     match free_test_prefix(&cfg.test_prefix, std::time::Duration::ZERO) {
@@ -2074,7 +2093,7 @@ fn free_test_prefix(prefix: &Path, grace: std::time::Duration) -> Result<Option<
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     // the container's launchd may have outlived its server: `darling shutdown` ends that one (launcherFindOrphanedInit)
-    let darling = repo_root().join("darling-prefix/bin/darling");
+    let darling = crate::setup::darling_bin();
     if darling.exists() && !cfg!(test) {
         let _ = Command::new(darling).arg("shutdown").env("DPREFIX", prefix).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
@@ -2453,6 +2472,26 @@ fn first_worker_error(work: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_dirs_prefer_the_build_phone_and_keep_one_path_per_device() {
+        let var = scratch().join(format!("app-dirs-{}", std::process::id()));
+        let a = var.join("device-a64-a");
+        let b = var.join("device-a64-b");
+        let alias = var.join("device-a64-c");
+        for d in [&a, &b] {
+            std::fs::create_dir_all(d.join("data")).unwrap();
+            std::fs::write(d.join("sim.env"), "").unwrap();
+        }
+        std::os::unix::fs::symlink(&b, &alias).unwrap();
+        // no devices: one without a sim.env (half made), one of another kind
+        std::fs::create_dir_all(var.join("device-a64-half/data")).unwrap();
+        std::fs::create_dir_all(var.join("device-x/data")).unwrap();
+        std::fs::write(var.join("device-x/sim.env"), "").unwrap();
+        assert_eq!(app_data_dirs_in(Some(&alias), &var), [alias.join("data"), a.join("data")]);
+        assert_eq!(app_data_dirs_in(None, &var), [a.join("data"), b.join("data")]);
+        std::fs::remove_dir_all(var).unwrap();
+    }
 
     // 2026-11-29: a phone boot killed an AOT builder's `darling shell` while it started the test prefix; its
     // darlingserver ran on without .init.pid and every later build refused to start. A stand-in server (a script named

@@ -14,9 +14,9 @@ const MIN: &str = "com.apple.cfprefsd.xpc.daemon com.apple.cfprefsd.xpc.daemon.s
 // A64_JOBS=slim drops usernotificationsd (~400-450 MB RSS under the JIT); home + one app does not need it. It keeps
 // sleepd (~20-45 MB RSS measured 2026-11-25): without it SpringBoard retried its lookup without pause, ~0.6 core of
 // SpringBoard + ~0.35 of darlingserver at rest on the home screen (with it: 0.02 + 0.01). A64_SLIM=1 (default)
-// parks Spotlight / WidgetRenderer before dyld (X86SIM_A64_SLIM_PARK). Without cloudd+diagnosticd
-// in the job set, securityd busy-retries those Mach lookups (~1.9 cores idle). Those two stay
-// runnable (not parked): a parked MachServices daemon accepts the lookup then hangs clients forever.
+// parks Spotlight / the widget renderers but WidgetRenderer_Activities before dyld (X86SIM_A64_SLIM_PARK).
+// Without cloudd+diagnosticd in the job set, securityd busy-retries those Mach lookups (~1.9 cores idle). Those two
+// stay runnable (not parked): a parked MachServices daemon accepts the lookup then hangs clients forever.
 // nsurlsessiond: without it cloudd busy-retries getActiveSessionIdentifiers (~70% of a core + huge log).
 // logd + logd_helper (on demand): the log store (data/var/db/diagnostics, uuidtext); diagnosticd: the live stream. Every
 // process logs into its firehose buffer as on Apple's simulator (X86SIM_OS_LOG=off: only installed apps) and reads it
@@ -195,6 +195,9 @@ const MIN: &str = "com.apple.cfprefsd.xpc.daemon com.apple.cfprefsd.xpc.daemon.s
 // shortcut starts (WFUIPresenterLaunchAngelConnection), and without the job the endpoint was nil: the runner aborted
 // ("This process cannot connect to the view service endpoint.") and an App Shortcut tapped in Shortcuts or Spotlight never
 // ran its intent's perform() ("There was a problem running the shortcut", or nothing at all).
+// ClockAngel (iOS; angel, on demand, as in Apple's simulator): the alarm and timer alert UI, which liveactivitiesd names
+// as an alarm's content source. Without it an AlarmKit alarm reached "alerting" and its notification was delivered, but
+// no alert appeared.
 const UI: &str = "com.apple.installcoordinationd com.apple.mobiletimerd com.apple.backboardd com.apple.SpringBoard
     com.apple.sleepd com.apple.TextInput.kbd com.apple.FileCoordination com.apple.usernotificationsd
     com.apple.InputUI com.apple.assistantd com.apple.assetsd com.apple.geod com.apple.navd com.apple.Maps.mapssyncd
@@ -216,7 +219,7 @@ const UI: &str = "com.apple.installcoordinationd com.apple.mobiletimerd com.appl
     com.apple.ScreenTimeAgent com.apple.dmd com.apple.videosubscriptionsd com.apple.managedappdistributiond
     com.apple.shazamd com.apple.backgroundassets.user com.apple.merchantd com.apple.itunescloudd
     com.apple.sensorkitd com.apple.biomed com.apple.WebBookmarks.webbookmarksd com.apple.intelligencecontextd
-    com.apple.akd com.apple.appstored com.apple.eligibilityd com.apple.ShortcutsUI";
+    com.apple.akd com.apple.appstored com.apple.eligibilityd com.apple.ShortcutsUI com.apple.ClockAngel";
 // eligibilityd (iOS since xctest-parity, as visionOS below): runs at boot until it has written
 // /var/db/eligibilityd/eligibility.plist (KeepAlive PathState), then exits, as in Apple's simulators. Without the file
 // every app's (and hosted test's) os_eligibility read logged "[library] load_eligibility_plist: Failed to open
@@ -267,6 +270,15 @@ fn ours(platform: &str, hostdir: &str, fm: bool, hid: bool) -> Vec<String> {
         v.push(format!("com.x86sim.nisimhost={}|mach:com.apple.CoreSimulator.NearbyInteraction", h("nisimhost")));
     }
     v.push(format!("com.x86sim.fseventsd={}|mach:com.apple.FSEvents", h("fseventsd")));
+    // Bluetooth LE (iOS; on demand: a CBManager's first lookup): host/bluetoothsim answers bluetoothd's
+    // com.apple.server.bluetooth.le.att.xpc with the virtual peripherals of `x86sim bluetooth`. MobileGestalt says the
+    // phone has Bluetooth, so CoreBluetooth connects there; with no such service the connection was invalid at once and
+    // every CBManager .unsupported, as in Apple's simulators. The device feature "bluetooth" (off by default; `x86sim
+    // bluetooth add` turns it on) drops the job when off: rapportd, sharingd and locationd connect at boot, so it would
+    // otherwise run on every phone.
+    if platform == "ios" {
+        v.push(format!("com.x86sim.bluetoothsim={}|mach:com.apple.server.bluetooth.le.att.xpc", h("bluetoothsim")));
+    }
     // Input: backboardd's SimulatorHID (Apple's from the user's Xcode.xip, else x86Sim's own drop-in, host/simhid;
     // mksimdevice points backboardd at it) registers at IndigoHIDRegistrationPort, which host/indigohid holds (started by
     // that registration) as a Mac's SimulatorKit does; it turns <data>/simhid.sock's lines into Apple's Indigo messages
@@ -455,7 +467,7 @@ pub struct Features {
 pub fn features(dev: &Path) -> Features {
     let defs = &crate::features::defs().features;
     let prof = crate::features::load(dev);
-    let mut on: std::collections::HashMap<&str, bool> = defs.iter().map(|f| (f.id.as_str(), prof.features.get(&f.id).copied().unwrap_or(f.default))).collect();
+    let mut on: std::collections::HashMap<&str, bool> = defs.iter().map(|f| (f.id.as_str(), prof.enabled(&f.id))).collect();
     // RAM 15: with the wallpaper off SpringBoard shows the poster's saved snapshot (RuntimeSnapshot-<hardware id>-home),
     // which PosterKit keys by the screen. A phone made from another model's data (every new phone copies the main
     // phone's) has none for its own screen and its home was black. Such a boot runs the wallpaper's jobs once:
@@ -520,6 +532,8 @@ mod tests {
         assert!(!j.iter().any(|x| x.starts_with("com.x86sim.openurl") || x == "com.apple.backboardd"));
         let ios = list("ios", "arm64", "full", true, false);
         assert!(ios.contains(&"com.apple.chronod".into()) && ios.contains(&"com.apple.dasd".into()));
+        assert!(ios.contains(&"com.x86sim.bluetoothsim=host/bluetoothsim/arm64/bluetoothsim|mach:com.apple.server.bluetooth.le.att.xpc".into()));
+        assert!(!j.iter().any(|x| x.starts_with("com.x86sim.bluetoothsim")));
         // #233: BackgroundShortcutRunner's progress UI (com.apple.shortcuts.view-service), else a shortcut never runs
         for p in ["ios", "xros"] {
             assert!(list(p, "arm64", "std", false, false).contains(&"com.apple.ShortcutsUI".into()), "{p}");

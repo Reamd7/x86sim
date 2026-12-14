@@ -6,10 +6,7 @@
 //! shared without copying: metalhostd passes the memfd behind each MTLBuffer (Darling syscall 599) and
 //! mtlvk maps it and imports the pages into Vulkan (VK_EXT_external_memory_host).
 //!
-//! Usage: mtlvk [socket path]      (default: var/run/mtlvk.sock, relative to the repo root)
-//!        mtlvk selftest           (memfd import, clear, blits on this GPU; no Darling needed)
-//!        mtlvk selftest-compute [metallib]  (stage 4: kernels of tests/metal/shaders/probe.metallib)
-//!        mtlvk --list-gpus   (every Vulkan device as JSON: name, type, driver, the id MTLVK_DEVICE_ID takes; gpus.rs)
+//! Usage: see USAGE
 
 mod bufstate;
 mod conn;
@@ -24,6 +21,12 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixListener;
 
 pub const DEFAULT_SOCKET: &str = "var/run/mtlvk.sock";
+
+const USAGE: &str = "usage: mtlvk [SOCKET]      serve phones on SOCKET (default: var/run/mtlvk.sock, relative to the repo root)
+       mtlvk selftest      memfd import, clear, blits on this GPU; no Darling needed
+       mtlvk selftest-compute [METALLIB]
+                           kernels of METALLIB (default: the probe library in tests/metal/shaders/probe_metallib.h)
+       mtlvk --list-gpus   every Vulkan device as JSON: name, type, driver, the id MTLVK_DEVICE_ID takes (gpus.rs)";
 
 extern "C" fn on_usr1(_: libc::c_int) {
     conn::STATS_REQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -63,6 +66,9 @@ pub fn open_device() -> Result<(Device, gpus::Gpu), String> {
     let gpu = all.swap_remove(pick);
     eprintln!("mtlvk: GPU {} ({}, {}, {}) id {} [asked: {want}]", gpu.name, gpu.kind, gpu.driver, gpu.pci(), gpu.uuid);
     let physical = physical.swap_remove(pick);
+    if let Ok(c) = physical.check() {
+        eprintln!("mtlvk: colour attachment reads ([[color(n)]]): {}", fetch_form(&c));
+    }
     let mut o = DeviceOptions::default();
     let dir = std::env::var_os("MTLVK_PIPELINE_CACHE").map(std::path::PathBuf::from).or_else(|| {
         let base = std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".cache")))?;
@@ -75,6 +81,20 @@ pub fn open_device() -> Result<(Device, gpus::Gpu), String> {
     let device = Device::new(&physical, o).map_err(|e| format!("device: {e}"))?;
     conn::grant_indices(&device)?;
     Ok((device, gpu))
+}
+
+/// How the runtime reads a fragment function's colour attachment on a device of capabilities `c`, the form its floor
+/// chose (metal2vulkan-runtime's README, Attachment reads), and whether it orders the fragments of one draw.
+fn fetch_form(c: &metal2vulkan_runtime::floor::Capabilities) -> &'static str {
+    match (c.tile_image_color_read, c.local_read, c.local_read_multisampled, c.feedback_loop) {
+        (true, ..) => "coherent tile images, ordered within a draw",
+        (_, true, true, _) => "local reads, in place; list draws drawn one primitive at a time, ordered",
+        (_, true, false, _) => {
+            "local reads, in place; list draws drawn one primitive at a time, ordered (multisampled passes: the feedback loop, unordered within a draw)"
+        }
+        (_, _, _, true) => "the feedback loop, unordered within a draw",
+        _ => "render pass objects, in place where the target allows; list draws drawn one primitive at a time, ordered",
+    }
 }
 
 /// x86Sim RAM 2/8/14: every MTLVK_TRIM_EVERY seconds (default 5; 0 = never), give back what this process holds and
@@ -225,18 +245,27 @@ fn tune_malloc() {
     }
 }
 
+/// Ends the process with CODE without running exit handlers: the Vulkan driver's threads still run, and tearing
+/// down under them crashed (exit 139 after a selftest's PASS)
+fn quit(code: i32) -> ! {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    // SAFETY: _exit has no preconditions
+    unsafe { libc::_exit(code) }
+}
+
 /// A selftest's verdict on stdout and as the exit code.
 fn exit_with(what: &str, r: Result<(), String>) -> ! {
-    match r {
+    quit(match r {
         Ok(()) => {
             println!("{what}: PASS");
-            std::process::exit(0)
+            0
         }
         Err(e) => {
             println!("{what}: FAIL: {e}");
-            std::process::exit(1)
+            1
         }
-    }
+    })
 }
 
 fn main() {
@@ -245,6 +274,14 @@ fn main() {
     // SAFETY: the handler only bumps an atomic.
     unsafe { libc::signal(libc::SIGUSR1, on_usr1 as extern "C" fn(libc::c_int) as libc::sighandler_t) };
     let arg = std::env::args().nth(1);
+    if let Some(a) = arg.as_deref().filter(|a| a.starts_with('-') && *a != "--list-gpus") {
+        if matches!(a, "-h" | "--help") {
+            println!("{USAGE}");
+            std::process::exit(0);
+        }
+        eprintln!("mtlvk: unknown option {a}\n{USAGE}");
+        std::process::exit(2);
+    }
     if matches!(arg.as_deref(), Some("--list-gpus" | "list-gpus")) {
         std::process::exit(match gpus::list() {
             Ok(()) => 0,
@@ -264,10 +301,15 @@ fn main() {
     let (name, registry) = conn::device_identity(&device);
     eprintln!("mtlvk: device {name} (registryID {registry:#x})");
     if arg.as_deref() == Some("selftest-compute") {
-        let path = std::env::args().nth(2).unwrap_or_else(|| "tests/metal/shaders/probe.metallib".into());
-        let data = std::fs::read(&path).unwrap_or_else(|e| {
+        // the default: the bytes of the committed C array (probe.metallib itself is a build output)
+        let path = std::env::args().nth(2).unwrap_or_else(|| "tests/metal/shaders/probe_metallib.h".into());
+        let data = std::fs::read(&path).map(|d| match path.ends_with(".h") {
+            true => String::from_utf8_lossy(&d).split([',', ' ', '\n', '{', '}']).filter_map(|t| u8::from_str_radix(t.strip_prefix("0x")?, 16).ok()).collect(),
+            false => d,
+        });
+        let data = data.unwrap_or_else(|e| {
             eprintln!("mtlvk: {path}: {e}");
-            std::process::exit(1);
+            quit(1);
         });
         exit_with("mtlvk selftest-compute", conn::selftest_compute(&device, &data));
     }
