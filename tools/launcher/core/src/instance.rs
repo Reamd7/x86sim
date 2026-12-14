@@ -331,14 +331,17 @@ pub fn wait_launched(inst: &Instance, pid: u32, secs: u64) -> Result<()> {
     }
 }
 
-/// The name a device folder's `name` file gives (`x86sim device create` / rename), None without one
+/// The name a device folder's `name` file gives (`x86sim device create` / rename), None without one. What shows a
+/// device's name takes [`device_name`]; only the guest's SIMULATOR_DEVICE_NAME (crate::mksimdevice) reads this alone.
 pub fn name_file(dir: &Path) -> Option<String> {
     std::fs::read_to_string(dir.join("name")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-/// A device's name: its `name` file, else one made from its folder's suffix ([`default_name`])
-fn device_name(dir: &Path, sfx: &str) -> String {
-    name_file(dir).unwrap_or_else(|| default_name(sfx))
+/// A device's name, as the list, the hub, logs and test reports show it and `find` takes it: its `name` file, else one
+/// made from its device-a64* folder's suffix ([`default_name`]), else (a folder of another name) the folder's name
+pub fn device_name(dir: &Path) -> String {
+    let id = dir.file_name().unwrap_or_default().to_string_lossy();
+    name_file(dir).unwrap_or_else(|| id.strip_prefix("device-a64").map_or_else(|| id.to_string(), default_name))
 }
 
 pub fn load(dir: &Path) -> Instance {
@@ -346,7 +349,7 @@ pub fn load(dir: &Path) -> Instance {
     let sfx = id.strip_prefix("device-a64").unwrap_or("");
     let is_default = sfx.is_empty();
     let env = env_of(dir);
-    let name = device_name(dir, sfx);
+    let name = device_name(dir);
     let model_id = env.get("SIMULATOR_MODEL_IDENTIFIER").cloned().unwrap_or_default();
     // <device>/model names the device type (x86sim device create): models sharing an identifier (Apple TV 4K and its
     // "at 1080p" variant) are told apart by it
@@ -453,7 +456,7 @@ fn matching_dirs(var: &Path, k: &str) -> Vec<PathBuf> {
     for dir in crate::sim::device_dirs(var) {
         let id = dir.file_name().unwrap().to_string_lossy();
         let sfx = id.strip_prefix("device-a64").unwrap_or_default();
-        if device_name(&dir, sfx).eq_ignore_ascii_case(k) {
+        if device_name(&dir).eq_ignore_ascii_case(k) {
             names.push(dir);
         } else if sfx.strip_prefix('-').is_some_and(|s| s.eq_ignore_ascii_case(k)) {
             suffixes.push(dir);
@@ -1773,6 +1776,21 @@ mod orphan_tests {
         let real = std::fs::canonicalize(&dev).unwrap().display().to_string();
         assert!(may_run(&inst, &forms, &std::collections::HashSet::from([real])), "a boot let through and starting");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// One name for a device without a `name` file, wherever it shows: made from a device-a64* folder's suffix, else
+    /// the folder's own
+    #[test]
+    fn device_name_falls_back_alike() {
+        let d = crate::aot::scratch().join(format!("tname-{}", std::process::id()));
+        for (folder, want) in [("device-a64", "Main device"), ("device-a64-probe", "Probe"), ("device-a64-b", "Device B"), ("elsewhere", "elsewhere")] {
+            std::fs::create_dir_all(d.join(folder)).unwrap();
+            assert_eq!(device_name(&d.join(folder)), want);
+        }
+        std::fs::write(d.join("device-a64-probe/name"), "QA phone\n").unwrap();
+        assert_eq!(device_name(&d.join("device-a64-probe")), "QA phone");
+        assert_eq!(crate::xctest::device_name(&d.join("device-a64-b")), "Device B");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// #293: a member folder left half made (only data/: no sim.env) is no device the list shows, but stop / device

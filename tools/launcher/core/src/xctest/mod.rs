@@ -135,9 +135,9 @@ pub fn device_path(name: &str) -> Option<PathBuf> {
     crate::instance::pick(name).map(|i| crate::devlife::realpath(&i.dir))
 }
 
-/// A device's name (its `name` file, else its folder's)
+/// A device's name (crate::instance::device_name)
 pub fn device_name(dev: &Path) -> String {
-    crate::instance::name_file(dev).unwrap_or_else(|| file_name(dev))
+    crate::instance::device_name(dev)
 }
 
 pub fn file_name(p: impl AsRef<Path>) -> String {

@@ -28,8 +28,7 @@ pub fn init(component: &str) {
     let (targets, bad) = targets(&filter);
     let lines = Lines {
         component: component.into(),
-        // its `name` file, else its folder's name
-        device: std::env::var_os("A64_DEVICE").map(|d| crate::instance::name_file(Path::new(&d)).unwrap_or_else(|| Path::new(&d).file_name().unwrap_or_default().to_string_lossy().into_owned())),
+        device: std::env::var_os("A64_DEVICE").map(|d| crate::instance::device_name(Path::new(&d))),
         json: std::env::var("X86SIM_LOG_FORMAT").as_deref() == Ok("json"),
         // SAFETY: plain libc call
         time: unsafe { libc::isatty(2) } == 0,
