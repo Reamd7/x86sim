@@ -5,19 +5,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// The runtimes that boot (their dyld cache is on disk), labelled "iOS 27.2 (24B8117)", in crate::host::runtimes's
+/// order
 pub fn runtimes() -> Vec<(String, PathBuf)> {
-    let dir = repo_root().join("runtimes");
-    let mut v: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let rr = e.path().join("RuntimeRoot");
-            crate::dyldcache::Cache::cache_dir(&rr).join(crate::dyldcache::CACHE_NAME).exists().then(|| (runtime_label(&e.file_name().to_string_lossy()), rr))
-        })
-        .collect();
-    v.sort();
-    v
+    crate::host::runtimes().into_iter().filter(|r| r.present).map(|r| (runtime_label(&r.dir), r.root)).collect()
 }
 
 pub(crate) fn device_dirs(var: &Path) -> impl Iterator<Item = PathBuf> {
