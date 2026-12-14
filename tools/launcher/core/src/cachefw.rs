@@ -90,11 +90,12 @@ fn cgroup_room_mb(proc_cgroup: &str, root: &Path) -> Option<f64> {
 }
 
 /// Holds `RuntimeRoot/.x86sim-service-frameworks.lock` (flock, released on drop): two devices set up on one new
-/// runtime at once would each start their own extracts, twice the memory (x86sim#264)
-struct ExtractLock(#[allow(dead_code)] Option<std::fs::File>);
+/// runtime at once would each start their own extracts, twice the memory (x86sim#264). Also held while a boot rebuilds
+/// the runtime's dyld cache (runtimefetch.rs `ensure_shared_cache`), which comes first.
+pub(crate) struct ExtractLock(#[allow(dead_code)] Option<std::fs::File>);
 
 impl ExtractLock {
-    fn take(runtime: &Path) -> ExtractLock {
+    pub(crate) fn take(runtime: &Path) -> ExtractLock {
         use std::os::fd::AsRawFd;
         let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(runtime.join(format!("{MARK}.lock")));
         // no lock file (a read-only runtime): extract without it, as before

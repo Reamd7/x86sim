@@ -19,8 +19,9 @@ design, see [ARCHITECTURE.md](ARCHITECTURE.md), which also has the map of all do
 - **Python 3** with `PIL` (Pillow) for the build tools and the tests (phones, their setup and the CLI run no Python; `x86sim dev` builds still do). `x86sim io recordVideo` needs `ffmpeg`, and `x86sim dismiss` needs `tesseract`.
 - **Apple's simulator runtimes**, not included: `x86sim runtime fetch` downloads them straight from Apple's catalogue
   (no Mac, no Apple ID). It needs [`ipsw`](https://github.com/blacktop/ipsw) and 7-Zip. An iOS 26.x runtime also needs
-  `x86sim-dsc-builder` (`build/dsc-builder.sh`) to build its dyld shared cache; fetch looks for it in `bin/`,
-  `linux/dsc-builder/target/` and `PATH`, or at the path in `X86SIM_DSC_BUILDER`.
+  `x86sim-dsc-builder` (`build/dsc-builder.sh`) to build its dyld shared cache, and iOS 26.0-26.3 (whose dyld_sim is
+  older than dyld-1376) `x86sim-dsc-builder-1323`, which the same script builds; fetch looks for them in `bin/`,
+  `linux/dsc-builder/target/` and `PATH`, or for the first at the path in `X86SIM_DSC_BUILDER`.
 - **No Mac.** Everything builds on Linux (AGENTS.md, [LINUX-BUILD.md](LINUX-BUILD.md)). The simulator-side binaries in
   `host/` and `tests/` are committed, and rebuilding them works here: `make sdks` sets up the SDKs without an Apple ID
   (see *Simulator-side binaries*), and Metal shaders compile with Apple's Metal toolchain, a public download, run

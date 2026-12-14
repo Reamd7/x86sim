@@ -219,6 +219,17 @@ static void load_cached_paths(const std::string &cache, const std::string &root)
         if (io && ic && ic < 20000) {
             std::vector<uint8_t> raw((size_t)ic * 32);
             if (pread(fd, raw.data(), raw.size(), io) == (ssize_t)raw.size()) {
+                // A cache that records its images' inode/mtime (dyld_cache_image_info.modTime/inode, +8/+16) is
+                // validated against the files by dyld_sim itself: dyld-1323 (iOS 26.0-26.3, built with
+                // linux/dsc-builder's dyld-1323 port) only uses a cached image when the file under the runtime root
+                // still matches, and records the image by that path (CFBundle finds the runtime's framework
+                // through it). Hiding the files would send it to the path without the root: Darling's own copies.
+                for (uint32_t i = 0; i < ic; i++) {
+                    u64 mt, ino;
+                    memcpy(&mt, raw.data() + (size_t)i * 32 + 8, 8);
+                    memcpy(&ino, raw.data() + (size_t)i * 32 + 16, 8);
+                    if (mt || ino) { close(fd); return; }
+                }
                 g_cached_paths.reserve(ic);
                 for (uint32_t i = 0; i < ic; i++) {
                     uint32_t po;  // dyld_cache_image_info.pathFileOffset

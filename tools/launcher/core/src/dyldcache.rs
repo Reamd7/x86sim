@@ -26,6 +26,10 @@ pub struct Cache {
 pub struct CacheImage {
     pub path: String,
     pub addr: u64,
+    /// dyld_cache_image_info.modTime / inode: what the file had when the cache was built; 0 in caches whose dylibs
+    /// are not expected on disk (Apple's iOS 27 caches, `-dylibs_removed_in_mastering`)
+    pub mtime: u64,
+    pub inode: u64,
 }
 
 impl Cache {
@@ -74,7 +78,7 @@ impl Cache {
                 let e = io + k * 32;
                 let po = u32le(m0, e + 24) as usize;
                 let end = m0[po..].iter().position(|&c| c == 0).unwrap_or(0);
-                CacheImage { path: String::from_utf8_lossy(&m0[po..po + end]).into_owned(), addr: u64le(m0, e) }
+                CacheImage { path: String::from_utf8_lossy(&m0[po..po + end]).into_owned(), addr: u64le(m0, e), mtime: u64le(m0, e + 8), inode: u64le(m0, e + 16) }
             })
             .collect();
         Ok(Cache { uuid, files, maps, images })
