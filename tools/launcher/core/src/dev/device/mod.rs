@@ -485,7 +485,7 @@ pub fn main(dir: &Path, args: &[String]) -> Result<()> {
         // pymobiledevice3 subcommands that take no --udid (debugserver ...) read it from here
         std::env::set_var("PYMOBILEDEVICE3_UDID", u);
     }
-    let tmp = super::tempdir(&std::env::temp_dir(), "x86sim-device")?;
+    let tmp = super::tempdir(&super::work_dir(), "x86sim-device")?;
     let d = Dev { xt, pmd3, ipsw: tool(home().join(".local/bin/ipsw"), "ipsw"), toolchain, udid, sudo: a.sudo, attach: a.attach, tmp: tmp.0.clone() };
     // Ctrl-C reaches the tools in the foreground (lldb handles its own); the console stream stops the app on it
     // SAFETY: a handler that only stores a flag

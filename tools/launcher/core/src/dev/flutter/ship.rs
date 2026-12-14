@@ -42,7 +42,7 @@ pub fn ship(app: &Path, upload: bool) -> Result<i32> {
     if !set("ASC_KEY_ID") && !set("ASC_PROFILE") {
         eprintln!("warning: no ASC_KEY_ID or ASC_PROFILE: signing with the TEST identity (Apple rejects it)");
     }
-    let stage = crate::dev::tempdir(&std::env::temp_dir(), "x86sim-flutter-ship")?;
+    let stage = crate::dev::tempdir(&crate::dev::work_dir(), "x86sim-flutter-ship")?;
     std::fs::create_dir(stage.0.join("Payload"))?;
     copy_tree(&built, &stage.0.join("Payload/Runner.app"))?;
     // SwiftPM's outputs are read-only; every step below writes into the bundle
