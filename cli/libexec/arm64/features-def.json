@@ -83,6 +83,10 @@
     {"id": "motion", "title": "Motion", "default": false,
      "desc": "Accelerometer, gyro, magnetometer and device motion for apps (x86sim motion set or play, which turns this on). Off: none, as in Apple's simulator.",
      "tech": "host/simmotion (libsimmotion.dylib), which libsimshim loads into third-party apps that have CoreMotion: CMMotionManager's sensors read <device>/data/x86sim-motion (docs/protocols/MOTION.md). No process of its own. Off: CMMotionManager reports no sensors, as in Apple's simulator.",
+     "when": "use"},
+    {"id": "nfc", "title": "NFC", "default": false,
+     "desc": "NFC tag reading for apps, with virtual tags (x86sim nfc on, then x86sim nfc tap). Off: no NFC, as in Apple's simulator (readingAvailable false).",
+     "tech": "libsimshim (simshim_nfc.c) fills in the simulator's stub CoreNFC in third-party apps: reader sessions begin, and a tag from <device>/data/x86sim-nfc/tap.json is delivered, connected to, read and written (docs/protocols/NFC.md). No process of its own; iOS only. Off: readingAvailable is false and no session begins, as in Apple's simulator.",
      "when": "use"}
   ],
   "presets": {

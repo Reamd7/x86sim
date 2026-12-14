@@ -92,6 +92,8 @@ pub mod mksimdevice;
 pub mod motion;
 /// Network capture of native apps (host/simnet): records, capture on / off, mocks
 pub mod net;
+/// NFC tag reading with virtual tags for apps (libsimshim's simshim_nfc.c): taps, NDEF records
+pub mod nfc;
 /// Text in pixels: OCR of frames (snapshot ocr=true, views with no elements)
 pub mod ocr;
 pub mod oom;

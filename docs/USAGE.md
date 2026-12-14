@@ -121,6 +121,7 @@ x86sim audio record start out.wav             # in the background; audio record 
 x86sim bluetooth add heart.json               # a virtual Bluetooth LE peripheral apps can scan, connect to and read
 x86sim bluetooth notify HeartSim 2A37 0050    # a notification to the apps subscribed to that characteristic
 x86sim motion set landscapeleft               # what apps' CMMotionManager reads: held in an attitude, or play a recording
+x86sim nfc tap tag.json                       # a virtual NFC tag held to the phone: the app's reader session reads it
 x86sim account status                         # the Apple Account sign-in (Xcode downloads, signing)
 ```
 
@@ -186,6 +187,19 @@ features, `x86sim aot features set motion on`). `x86sim motion [PHONE] set ORIEN
 `play FILE.csv|FILE.json [--rate R] [--loop] [--wait]` plays a recording at its timestamps, `stop` goes back to lying
 face up, `status` says what apps read. Third-party apps only (system processes keep Apple's behaviour); iOS only. The
 recording format and how it works: [protocols/MOTION.md](protocols/MOTION.md).
+
+### NFC
+
+Apple's simulators have no NFC (`NFCNDEFReaderSession.readingAvailable` and `NFCTagReaderSession.readingAvailable` are
+false and a session never begins), and neither has a device here until its `nfc` feature is on (off by default; the
+hub's features, `x86sim aot features set nfc on`). `x86sim nfc [PHONE] on` turns it on (from the device's next start):
+apps' reader sessions then begin and become active. `tap FILE [--secs N] [--tag miFare|iso7816|iso15693|feliCa] [--uid
+HEX] [--read-only]` holds a tag with FILE's NDEF message to the phone for N seconds (default 3): JSON records (`uri`,
+`text`, `mime`, `external`, or raw `tnf` / `type` / `payload`) or a raw NDEF message. The app whose session is
+reading gets `readerSession(_:didDetectNDEFs:)`, or a tag it connects to, asks the NDEF status of, reads and writes;
+`tap` says which app read it, or exits 1 when none did. `log [--follow]` prints what apps did (JSON lines), `clear`
+empties it, `off` turns the feature off, `status` says whether it is on. Third-party apps only (system processes keep
+Apple's behaviour); no scan sheet; iOS only. The tap format and how it works: [protocols/NFC.md](protocols/NFC.md).
 
 ### Apple TV screen size
 
