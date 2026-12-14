@@ -245,8 +245,17 @@ program), each compared with the previous pin (`de040ff8`). Points to know:
   a command buffer declares read; its device test takes a `Label` row as upstream's helpers now ask.
 - `SEMANTICS_VERSION` 2455 (above ours, 2447, and upstream's, 2454).
 - Upstream's coherent colour reads through `VK_EXT_shader_tile_image` need a feedback-loop device that reports
-  coherent tile-image reads; neither the RTX 5090 nor RADV offers the extension, so a framebuffer fetch still notes
-  its reads unordered within a draw and mtlvk still splits such draws (#387).
+  coherent tile-image reads; neither the RTX 5090 nor RADV offers the extension.
+
+### metal2vulkan fetch order 2026-12-14
+
+x86sim/metal2vulkan's `x86sim-fetch-order` (on `x86sim` after #5's merge and its two follow-ups: the linear
+stand-in's DRM-modifier refusal, `retained_shared_ranges` on upstream's `reads_unbound` / `writes_unbound`) orders a
+framebuffer fetch within a draw in the runtime itself: local reads (`VK_KHR_dynamic_rendering_local_read`, rule 2's
+twentieth form there) read a colour in place through an input attachment inside the dynamic rendering, and a fetching
+point, line or triangle list draw of at most 65,536 primitives is drawn one primitive at a time with a by-region
+barrier between them (METAL.md, Next and known gaps). mtlvk's own split (#387) is reverted with it: it split on every
+form, through the feedback loop's end and begin of the rendering a triangle (#385's 5.4 s command buffers).
 
 ### Unmodified forks removed 2026-12-12
 

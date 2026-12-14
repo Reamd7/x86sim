@@ -479,12 +479,24 @@ it since 2026-11-23 (`linux/mtlvk/Cargo.toml` takes the crate from `external/met
 
 - Device builds' shaders (simshim, docs/WORKAROUNDS.md): a device-built metallib is retargeted to the simulator
   triple, and MTLCompiler lets fragment functions read colour attachments. Duolingo's Rive views draw with both.
-  Not yet faithful: reads of a colour attachment in a fragment shader (framebuffer fetch) are input-attachment reads
-  without ordering. Metal guarantees that a fragment reads what the previous fragment at the same pixel wrote
-  (submission order, as Apple GPUs do in tile memory); Vulkan needs fragment shader interlock
-  (`VK_EXT_fragment_shader_interlock`, pixel-ordered) or `VK_EXT_rasterization_order_attachment_access` for that.
-  Renderers that accumulate coverage in the colour attachments of one draw (Rive's raster-ordering mode) show speckled
-  fills until the translator orders those reads.
+  Metal orders a fragment's read of a colour attachment (framebuffer fetch, `[[color(n)]]`) after every earlier
+  fragment at its pixel, the earlier triangles of the same draw included (as Apple GPUs do in tile memory).
+  metal2vulkan orders it after earlier draws on every device, and within a draw on these devices:
+  - local reads (`VK_KHR_dynamic_rendering_local_read`; run on an RTX 5090, a RADV iGPU and lavapipe, and listed by
+    ANV's profiles too): the read goes in place
+    through an input attachment, and a point, line or triangle list draw, direct or indexed, of at most 65,536
+    primitives is drawn one primitive at a time with a by-region barrier between them (the same on a device without
+    the attachment feedback loop, through render pass objects);
+  - coherent tile-image reads (`VK_EXT_shader_tile_image`, none of the lab's devices): ordered by the hardware.
+
+  What stays unordered within one draw (`Metrics::unordered_fetch_draws` counts it): strips, indirect draws,
+  indirect command buffers, mesh and patch draws, a pipeline that reads `[[primitive_id]]` (or the draw's base
+  vertex without indices, or its base instance with more than one instance), draws past 65,536 primitives, fetches of
+  colour 4 and up, and a multisampled pass on lavapipe (no local reads of multisampled attachments). Each split
+  triangle costs about 0.75 µs of GPU time on an RTX 5090 and 4 µs on a Radeon iGPU (RADV): 3,600 overlapping
+  triangles over 256x256 took 2.9 ms and 20 ms against 0.2 ms and 5.7 ms drawn whole. Rive's raster-ordering fills
+  (Duolingo) are list draws of a few thousand triangles, so they are expected to draw as on Apple's GPUs (not yet run
+  in x86Sim with this runtime).
 - Not implemented: tessellation, tile and mesh pipelines (featureProfile 10001 has no tile shaders),
   `setVertexBuffer:...attributeStride:` (stride ignored), render pipeline reflection (nil).
 - Partly: heaps hand out ordinary buffers and textures (their sizes are bookkeeping; `useHeap` is only logged);
