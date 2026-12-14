@@ -2,9 +2,9 @@
 # arm64 iOS-simulator builds of the shims loaded into simulator processes (they call
 # the guest's frameworks, so they must be guest code): simshim, SimFramebuffer (simfb), the host side of SimulatorHID (indigohid),
 # x86Sim's own SimulatorHID (simhid),
-# metalhostd (+vkmtl), iosurfaced, mtlprobe, openurl, simbridge, netconfig, fpsim2host, nisimhost, fseventsd, mmhost, pairsimhost. Output under host/<name>/arm64/ (mksimdevice picks
+# metalhostd (+vkmtl), iosurfaced, mtlprobe, openurl, simbridge, netconfig, fpsim2host, nisimhost, bluetoothsim, fseventsd, mmhost, pairsimhost. Output under host/<name>/arm64/ (mksimdevice picks
 # them up).
-# Usage: build/mac-build-arm64-shims.sh [simshim simax simnet simaudio simfb indigohid simhid metalhostd iosurfaced mtlprobe openurl netconfig fpsim2host nisimhost fseventsd mmhost pairsimhost simswt xcrt ideagent coremlc simbridge]
+# Usage: build/mac-build-arm64-shims.sh [simshim simax simnet simaudio simfb indigohid simhid metalhostd iosurfaced mtlprobe openurl netconfig fpsim2host nisimhost bluetoothsim fseventsd mmhost pairsimhost simswt xcrt ideagent coremlc simbridge]
 # Platforms 1: X86SIM_PLATFORM=tvos|watchos builds the same for the tvOS / watchOS simulator (dyld_sim takes only
 # Mach-Os of its own platform) into host/<name>/arm64-tvos|arm64-watchos (default ios: host/<name>/arm64).
 set -e
@@ -112,6 +112,11 @@ nisimhost)
 	# the Nearby Interaction host-service stand-in (job com.x86sim.nisimhost, started at an NISession's first lookup)
 	tar cf - -C "$X/host/nisimhost" nisimhost.c | build_exe a64nish "$X/host/nisimhost/arm64$SUF/nisimhost" "$CC \
 		-O1 -g -Wall -o nisimhost nisimhost.c" ;;
+bluetoothsim)
+	# Bluetooth LE with virtual peripherals: bluetoothd's com.apple.server.bluetooth.le.att.xpc (job
+	# com.x86sim.bluetoothsim, started at a CBManager's first lookup; x86sim bluetooth)
+	tar cf - -C "$X/host/bluetoothsim" bluetoothsim.m | build_exe a64btsim "$X/host/bluetoothsim/arm64$SUF/bluetoothsim" "$CC \
+		-O1 -g -Wall -Wno-deprecated-declarations -fobjc-arc -framework Foundation -o bluetoothsim bluetoothsim.m" ;;
 fseventsd)
 	# the Mac fseventsd stand-in (job com.x86sim.fseventsd, com.apple.FSEvents, started at the first lookup)
 	tar cf - -C "$X/host/fseventsd" fseventsd.c | build_exe a64fsed "$X/host/fseventsd/arm64$SUF/fseventsd" "$CC \

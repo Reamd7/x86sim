@@ -40,7 +40,7 @@ small programs in this repo: some run **inside Darling** as simulator binaries (
    systemd scope -> x86sim ctl boot inner -> darling shell        cfprefsd, lsd, runningboardd, ..., apps)
                                                                -> our jobs: metalhostd, iosurfaced, netconfig,
                                                                   fpsim2host, openurl, fseventsd, nisimhost, mmhost,
-                                                                  indigohid, pairsimhost
+                                                                  indigohid, pairsimhost, bluetoothsim
                                                         every arm64 process: mldr -> arm64host -> libarm64jit.so (ELF)
                                                                              DYLD_INSERT libsimshim (host/simshim/arm64),
                                                                              libsimaudio; libsimax / libsimnet on demand

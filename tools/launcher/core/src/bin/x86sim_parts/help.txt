@@ -201,6 +201,13 @@ Apps (as xcrun simctl install/uninstall/launch)
                        LLDB on the app: attach to it running, or --launch it stopped before dyld; breakpoints, step,
                        bt all, variables (C / Objective-C; Swift values need swift-lldb), registers, memory
                        (--start / --cmd / --stop: the MCP server's session)
+  bluetooth [PHONE] add FILE.json | remove NAME | list [--json] | notify NAME CHARACTERISTIC VALUE [--text] | on | off
+                       | log [--follow] [--json] | clear | path
+                       Bluetooth LE with virtual peripherals (JSON: name, advertisement, RSSI, services, characteristics
+                       with properties, values and notify streams; docs/protocols/BLUETOOTH.md): apps' CBCentralManager
+                       scans, connects, discovers, reads, writes and subscribes, an app's CBPeripheralManager advertises
+                       to the others (host/bluetoothsim stands in for bluetoothd); notify sends a value to subscribed
+                       apps, remove disconnects, log shows what apps did
   profile [PHONE] BUNDLEID|PID [--secs N] [--out FILE] [--format speedscope|gecko|text] [--period-us N]
                        CPU profile of the app (as Instruments' Time Profiler): top functions by self / total time per
                        thread, and a speedscope or Firefox Profiler file (the translator's sampler, profile.rs)
