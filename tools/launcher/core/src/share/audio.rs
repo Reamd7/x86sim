@@ -393,6 +393,76 @@ impl Audio {
     }
 }
 
+/// What the phone played: every output stream of the tap mixed to 48 kHz stereo (interleaved), `x86sim audio record`
+pub struct Recording {
+    pub mix: Vec<f32>,
+    /// output streams seen (open, or already open when the recording started)
+    pub streams: usize,
+}
+
+/// Records the phone's output for `secs` seconds from its tap. Each write is placed by when it arrived (the phone writes
+/// in IO cycles of ~10 ms, as it plays) and a stream is kept continuous across its bursts; streams at other rates or
+/// mono are converted as for a listener (Stream).
+pub fn record(inst: &Instance, secs: f64) -> std::io::Result<Recording> {
+    record_from(UnixStream::connect(inst.state_dir.join("simaudio-tap.sock"))?, secs)
+}
+
+fn record_from(s: UnixStream, secs: f64) -> std::io::Result<Recording> {
+    let total = (secs.max(0.0) * RATE as f64) as usize;
+    let mut mix = vec![0f32; total * 2];
+    // a reader thread (whole messages, blocking), the arrival time taken as each message is read
+    let (tx, rx) = std::sync::mpsc::channel::<(Instant, u8, u32, Vec<u8>)>();
+    let mut r = s.try_clone()?;
+    let t0 = Instant::now();
+    let reader = std::thread::spawn(move || {
+        while let Ok((op, sid, p)) = read_msg(&mut r) {
+            if tx.send((Instant::now(), op, sid, p)).is_err() {
+                break;
+            }
+        }
+    });
+    let end = t0 + Duration::from_secs_f64(secs.max(0.0));
+    // stream id -> (its converter, the output frame after its last write)
+    let mut streams: HashMap<u32, (Stream, Option<f64>)> = HashMap::new();
+    let mut seen = 0usize;
+    loop {
+        let now = Instant::now();
+        if now >= end {
+            break;
+        }
+        let Ok((at, op, sid, p)) = rx.recv_timeout(end - now) else { break };
+        match op {
+            OP_OPEN if p.len() >= 8 => {
+                let rate = u32::from_le_bytes(p[0..4].try_into().unwrap()).max(1);
+                let ch = u32::from_le_bytes(p[4..8].try_into().unwrap()).clamp(1, 2) as usize;
+                streams.insert(sid, (Stream::new(rate, ch), None));
+                seen += 1;
+            }
+            OP_DATA => {
+                if let Some((st, next)) = streams.get_mut(&sid) {
+                    st.push(&p);
+                    let frames = st.buf.len() / 2;
+                    let arrived = (at - t0).as_secs_f64() * RATE as f64 - frames as f64;
+                    // by arrival, unless it continues the stream's last write (within 250 ms)
+                    let start = next.filter(|n| (*n - arrived).abs() < 0.25 * RATE as f64).unwrap_or(arrived.max(0.0));
+                    let o = start as usize * 2;
+                    for (k, v) in st.buf.drain(..).enumerate() {
+                        if let Some(m) = mix.get_mut(o + k) {
+                            *m += v;
+                        }
+                    }
+                    *next = Some(start + frames as f64);
+                }
+            }
+            OP_CLOSE => drop(streams.remove(&sid)),
+            _ => {}
+        }
+    }
+    let _ = s.shutdown(std::net::Shutdown::Both);
+    let _ = reader.join();
+    Ok(Recording { mix, streams: seen })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -450,5 +520,25 @@ mod tests {
         let mut out = [0u8; 4000];
         let n = e.encode_float(&[0.0; FRAMES * 2], &mut out).unwrap();
         assert!(n > 0);
+    }
+    #[test]
+    fn records_by_arrival_converted() {
+        let (mut a, b) = UnixStream::pair().unwrap();
+        // a mono 24 kHz stream: 0.1 s of 0.5, as stereo 48 kHz (linear: the first frame ramps from the previous, 0)
+        a.write_all(&tap_msg_sid(OP_OPEN, 7, &[24000u32.to_le_bytes(), 1u32.to_le_bytes()].concat())).unwrap();
+        a.write_all(&tap_msg_sid(OP_DATA, 7, &pcm(&vec![0.5; 2400]))).unwrap();
+        a.write_all(&tap_msg_sid(OP_CLOSE, 7, &[])).unwrap();
+        let r = record_from(b, 0.3).unwrap();
+        assert_eq!(r.streams, 1);
+        assert_eq!(r.mix.len(), (0.3 * RATE as f64) as usize * 2);
+        let loud: Vec<_> = r.mix.chunks(2).filter(|f| (f[0] - 0.5).abs() < 1e-6 && (f[1] - 0.5).abs() < 1e-6).collect();
+        assert!(loud.len().abs_diff(4800) <= 2, "{} frames of 0.5", loud.len());
+        assert!(r.mix.iter().all(|v| (0.0..=0.5 + 1e-6).contains(v)));
+    }
+
+    fn tap_msg_sid(op: u8, sid: u32, p: &[u8]) -> Vec<u8> {
+        let mut v = tap_msg(op, p);
+        v[1..5].copy_from_slice(&sid.to_le_bytes());
+        v
     }
 }
