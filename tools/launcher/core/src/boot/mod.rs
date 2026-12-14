@@ -962,6 +962,10 @@ impl Boot {
         crate::oom::record_scope(st, &unit);
         let log = std::fs::File::create(st.join("lsim.out"))?;
         c.env_clear().envs(&self.cfg.env).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+        let owner = std::process::id();
+        if let Some(start) = crate::pool::proc_start(owner) {
+            c.env("A64_SCOPE_OWNER", format!("{owner}:{start}"));
+        }
         let t = timeout.to_string();
         for (k, v) in
             [("DPREFIX", &*prefix.to_string_lossy()), ("X86SIM_DARLING", &self.cfg.var("X86SIM_DARLING")), ("A64_TIMEOUT", &t), ("A64_CMDFILE", &cmdfile.to_string_lossy()), ("A64_PREFETCH_HOT", hot)]
@@ -1007,7 +1011,8 @@ impl Boot {
                 let f = jc.join("aot/resident.txt");
                 let sock = format!("__mldr_sockpath={}/.darlingserver.sock", prefix.display());
                 let mut names: std::collections::BTreeSet<String> = std::fs::read_to_string(&f).unwrap_or_default().lines().map(str::to_string).collect();
-                names.extend(Proc::all().filter(|p| p.env().contains(&sock)).filter_map(|p| p.argv().first()?.rsplit('/').next().map(str::to_string)));
+                let mut buf = Vec::new();
+                names.extend(Proc::all().filter(|p| p.has_env(std::slice::from_ref(&sock), &mut buf)).filter_map(|p| p.argv().first()?.rsplit('/').next().map(str::to_string)));
                 let tmp = f.with_extension(format!("txt.{}", std::process::id()));
                 if std::fs::write(&tmp, names.into_iter().filter(|n| !n.is_empty()).map(|n| n + "\n").collect::<String>()).is_ok() {
                     let _ = std::fs::rename(&tmp, &f);

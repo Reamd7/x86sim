@@ -29,7 +29,16 @@ impl Proc {
 
     pub fn var(&self, k: &str) -> Option<String> {
         let k = format!("{k}=");
-        self.env().into_iter().find_map(|kv| kv.strip_prefix(&k).map(str::to_string))
+        self.file("environ").split(|&b| b == 0).find_map(|kv| kv.strip_prefix(k.as_bytes()).map(|v| String::from_utf8_lossy(v).into_owned()))
+    }
+
+    /// Scope joins look for a handful of exact variables in thousands of
+    /// processes. Avoid allocating and decoding every unrelated variable.
+    pub(super) fn has_env(&self, want: &[String], buf: &mut Vec<u8>) -> bool {
+        use std::io::Read;
+        buf.clear();
+        let Ok(mut f) = std::fs::File::open(format!("/proc/{}/environ", self.0)) else { return false };
+        f.read_to_end(buf).is_ok() && env_matches(buf, want)
     }
 
     pub fn alive(&self) -> bool {
@@ -56,6 +65,23 @@ impl Proc {
 
     pub fn mountinfo(&self) -> String {
         String::from_utf8_lossy(&self.file("mountinfo")).into_owned()
+    }
+}
+
+fn env_matches(env: &[u8], want: &[String]) -> bool {
+    env.split(|&b| b == 0).any(|v| want.iter().any(|s| v == s.as_bytes()))
+}
+
+#[cfg(test)]
+mod env_tests {
+    use super::env_matches;
+
+    #[test]
+    fn scope_membership_requires_a_whole_variable() {
+        let want = ["DPREFIX=/sim/one".into(), "SIMULATOR_UDID=abc".into()];
+        assert!(env_matches(b"OTHER=\xff\0DPREFIX=/sim/one\0", &want));
+        assert!(env_matches(b"SIMULATOR_UDID=abc", &want));
+        assert!(!env_matches(b"DPREFIX=/sim/one-two\0A64_DPREFIX=/sim/one\0SIMULATOR_UDID=ab\0", &want));
     }
 }
 
