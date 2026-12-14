@@ -569,22 +569,6 @@ fn prepare_data(c: &Ctx) -> Result<()> {
         prefs.insert("Session Language".into(), "en-US".into());
         write_binary(&ap, prefs)?;
     }
-    // FrontBoard's watchdogs for processes SpringBoard launches in the background (process-launch 30 s, scene-create /
-    // scene-update 10-30 s; Apple's simulator has none for the app in front: "foreground watchdogs are disabled in the
-    // simulator") terminate there what we only translate slowly: on a fresh device WidgetRenderer_Activities, launched
-    // for the first Live Activity, took more than 30 s, was killed (0x8BADF00D, "process-launch watchdog") and never
-    // launched again, so no Live Activity showed until a reboot. BKNoWatchdogs (FrontBoard reads it from SpringBoard's
-    // domain) keeps the watchdogs and their log lines but declines the termination ("override default is set").
-    let sp = data.join("Library/Preferences/com.apple.springboard.plist");
-    let prefs = match Value::from_file(&sp) {
-        Ok(v) => v.into_dictionary(),
-        Err(e) if e.as_io().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) => Some(Dictionary::new()),
-        Err(_) => None, // unreadable: left alone
-    };
-    if let Some(mut prefs) = prefs.filter(|p| c.platform == Platform::Ios && !p.contains_key("BKNoWatchdogs")) {
-        prefs.insert("BKNoWatchdogs".into(), true.into());
-        write_binary(&sp, prefs)?;
-    }
     let gp = data.join("Library/Preferences/.GlobalPreferences.plist");
     let prefs = match Value::from_file(&gp) {
         Ok(v) => v.into_dictionary(),
