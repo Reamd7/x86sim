@@ -278,6 +278,8 @@ fn usage(lim: &Limits, claims: Claims, q: &Queue, run: &BTreeMap<String, u32>) -
     (live, counted)
 }
 
+/// The host's MemAvailable (/proc/meminfo) in MB, 0 when unreadable; [`limits`]' gates read it through
+/// X86SIM_LIMITS_MEMAVAIL_MB (tests), a pool's sizing as it is
 pub fn mem_available_mb() -> f64 {
     let s = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
     s.lines().find_map(|l| l.strip_prefix("MemAvailable:")?.split_whitespace().next()?.parse::<f64>().ok()).map_or(0.0, |k| k / 1024.0)
@@ -893,6 +895,14 @@ pub fn headroom(st: &Value) -> (f64, Option<usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (a pool's sizing and the gates read the one meminfo reader)
+    #[test]
+    fn host_memory_is_read() {
+        let kb: f64 = std::fs::read_to_string("/proc/meminfo").unwrap().lines().find_map(|l| l.strip_prefix("MemTotal:")?.split_whitespace().next()?.parse().ok()).unwrap();
+        let mb = mem_available_mb();
+        assert!(mb > 0.0 && mb <= kb / 1024.0, "{mb}");
+    }
 
     #[test]
     fn values() {

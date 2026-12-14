@@ -481,16 +481,6 @@ fn measure(st: &State, lv: &BTreeMap<String, instance::Summary>) -> f64 {
     }
 }
 
-pub fn mem_available_mb() -> f64 {
-    std::fs::read_to_string("/proc/meminfo")
-        .unwrap_or_default()
-        .lines()
-        .find_map(|l| l.strip_prefix("MemAvailable:"))
-        .and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<f64>().ok())
-        .map(|k| k / 1024.0)
-        .unwrap_or(0.0)
-}
-
 // ---- KSM ----
 
 /// `x86sim pool ksm --json`: the kernel's same-page merging, which pool devices opt in to
@@ -1025,7 +1015,7 @@ pub fn up(pool: &str, n: usize, o: &UpOpts, log: &mut dyn FnMut(&str)) -> Result
             log(&format!("stopping at {} of {n} devices: {e:#}", up.len()));
             break;
         }
-        let avail = mem_available_mb();
+        let avail = crate::limits::mem_available_mb();
         let reserve = if o.reserve_mb > 0.0 { o.reserve_mb } else { default_reserve_mb() };
         if avail - cost < reserve && !o.force {
             log(&format!(
@@ -1789,7 +1779,7 @@ fn status_now(pool: &str) -> Result<PoolStatus> {
         })
         .collect();
     let cost = if st.cost_mb > 0.0 { st.cost_mb } else { DEFAULT_COST_MB };
-    let avail = mem_available_mb();
+    let avail = crate::limits::mem_available_mb();
     let lim = crate::limits::status_with(Some(&report.1)).ok();
     let (floor, slots) = lim.as_ref().and_then(|l| serde_json::to_value(l).ok()).as_ref().map(crate::limits::headroom).unwrap_or((0.0, None));
     let by_mem = ((avail - floor.max(DEFAULT_RESERVE_MB)) / cost).floor().max(0.0) as usize;
