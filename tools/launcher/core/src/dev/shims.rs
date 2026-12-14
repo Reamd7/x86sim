@@ -50,23 +50,9 @@ pub fn shim_dir(dir: &'static str) -> Result<PathBuf> {
     Ok(tools::dirs(tools::Place::Shims(dir)).remove(0))
 }
 
-/// The Darwin SDK bundle as the shims find it: $DARWIN_SDK_BUNDLE, else SwiftPM's in $XDG_CONFIG_HOME (~/.config),
-/// else ~/.swiftpm
-pub fn bundle() -> PathBuf {
-    if let Some(b) = std::env::var_os("DARWIN_SDK_BUNDLE").filter(|v| !v.is_empty()) {
-        return b.into();
-    }
-    let b = super::xdg("XDG_CONFIG_HOME", ".config").join("swiftpm/swift-sdks/darwin.artifactbundle");
-    if b.is_dir() {
-        b
-    } else {
-        super::home().join(".swiftpm/swift-sdks/darwin.artifactbundle")
-    }
-}
-
 /// LLVM's lipo: the Darwin SDK toolset's (every simulator build has the SDK), else llvm-lipo on PATH
 pub fn llvm_lipo() -> Option<PathBuf> {
-    Some(bundle().join("toolset/bin/lipo")).filter(|p| p.is_file()).or_else(|| on_path("llvm-lipo"))
+    Some(super::darwin_bundle().join("toolset/bin/lipo")).filter(|p| p.is_file()).or_else(|| on_path("llvm-lipo"))
 }
 
 /// A program on PATH
@@ -163,13 +149,13 @@ pub fn cc_pods(name: &str, args: Vec<OsString>) -> Result<i32> {
     let a = strings(args.clone());
     let targeted = a.iter().any(|x| matches!(x.as_str(), "-target" | "--target" | "-arch" | "-isysroot") || x.starts_with("--target=") || x.starts_with("-target="));
     if a.iter().any(|x| x == "-dynamiclib") && !targeted {
-        let sdk = bundle().join("Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk");
+        let sdk = super::sdk_path(&super::darwin_bundle(), "MacOSX");
         let mac: Vec<OsString> = vec![
             "-target".into(),
             format!("{}{}", super::macos::TRIPLE, super::macos::MACOS_MIN).into(),
             "-isysroot".into(),
             sdk.into(),
-            format!("-fuse-ld={}", bundle().join("toolset/bin/ld64.lld").display()).into(),
+            format!("-fuse-ld={}", super::darwin_bundle().join("toolset/bin/ld64.lld").display()).into(),
             "-mlinker-version=1200".into(),
         ];
         return exec(toolchain().join("clang"), &[mac, args].concat());
@@ -190,7 +176,7 @@ pub fn ditto(args: Vec<OsString>) -> Result<i32> {
         return Ok(64);
     }
     let dst = PathBuf::from(a.pop().unwrap());
-    let cp = |args: &[&std::ffi::OsStr]| -> Result<i32> { Ok(Command::new("cp").args(args).status()?.code().unwrap_or(1)) };
+    let cp = |args: &[&std::ffi::OsStr]| super::exit_code(Command::new("cp").args(args));
     for src in a {
         let s = Path::new(&src);
         let rc = if s.is_dir() {
@@ -215,7 +201,7 @@ const PLUTIL_USAGE: &str = "plutil (x86Sim): -lint, -p, -convert xml1|binary1|js
 -replace / -insert keypath -type value (or -bool -integer -float -string -date -data -xml -json), -remove keypath, -create xml1|binary1. \
 Key paths use dots; array members are numbers.";
 
-use super::build::xtool::sorted;
+use crate::mksimdevice::sorted;
 use crate::dev::tools::strings;
 use plist::Value as P;
 
@@ -303,10 +289,7 @@ fn dump(v: &P, fmt: &str) -> Result<Vec<u8>> {
         "json" => serde_json::to_writer(&mut out, &Json(v))?,
         // (keys sorted at every level: plistlib writes them so)
         "binary1" => plist::to_writer_binary(&mut out, &sorted(v.clone()))?,
-        "xml1" => {
-            plist::to_writer_xml(&mut out, &sorted(v.clone()))?;
-            out.push(b'\n');
-        }
+        "xml1" => out = crate::mksimdevice::xml(v.clone())?,
         "raw" => match v {
             P::Boolean(b) => out.extend(if *b { "true" } else { "false" }.bytes()),
             P::Data(d) => out.extend(base64::engine::general_purpose::STANDARD.encode(d).bytes()),
@@ -542,13 +525,13 @@ pub fn clangxx(args: Vec<OsString>) -> Result<i32> {
 }
 
 fn clang_driver(name: &str, args: Vec<OsString>) -> Result<i32> {
-    let ld = format!("-fuse-ld={}", bundle().join("toolset/bin/ld64.lld").display());
+    let ld = format!("-fuse-ld={}", super::darwin_bundle().join("toolset/bin/ld64.lld").display());
     let target = super::xcrun::sysroot_target(&strings(args.clone())).map_or(vec![], |t| t.map(OsString::from).to_vec());
     exec(toolchain().join(name), &[vec![OsString::from(ld), "-mlinker-version=1200".into()], target, args].concat())
 }
 
 pub fn dsymutil(args: Vec<OsString>) -> Result<i32> {
-    exec(bundle().join("toolset/bin/dsymutil"), &args)
+    exec(super::darwin_bundle().join("toolset/bin/dsymutil"), &args)
 }
 
 /// ld on the shims' PATH: ld64.lld, but a Linux host link (clang linking a SwiftPM manifest from a script phase) goes
@@ -556,7 +539,7 @@ pub fn dsymutil(args: Vec<OsString>) -> Result<i32> {
 pub fn ld(args: Vec<OsString>) -> Result<i32> {
     let a = strings(args.clone());
     if !host_link(&a) {
-        return exec(bundle().join("toolset/bin/ld64.lld"), &args);
+        return exec(super::darwin_bundle().join("toolset/bin/ld64.lld"), &args);
     }
     super::xcodebuild::helpers::host_ld(&a)
 }
@@ -587,7 +570,7 @@ pub fn llvm_swiftbuild(args: Vec<OsString>) -> Result<i32> {
         return Err(e).with_context(|| real.display().to_string());
     }
     let val = |k: &str, n: usize| a.iter().position(|x| x == k).and_then(|i| a.get(i + 1 + n)).cloned();
-    let arch = val("-arch", 0).unwrap_or_else(|| "arm64".into());
+    let arch = link_arch(&a);
     let triple = match (val("-platform_version", 0), val("-platform_version", 1)) {
         (Some(p), Some(min)) => {
             let (os, sim) = p.strip_suffix("-simulator").map_or((p.as_str(), ""), |o| (o, "-simulator"));
@@ -622,10 +605,23 @@ pub fn llvm_swiftbuild(args: Vec<OsString>) -> Result<i32> {
         }
     }
     if a.iter().any(|x| x == "-dead_strip") {
-        return link_dead_strip(&real, a, &arch);
+        return link_dead_strip(&real, a);
     }
     let e = Command::new(&real).arg0("ld64.lld").args(&a).exec();
     Err(e).with_context(|| real.display().to_string())
+}
+
+/// xcbuild's linker (`x86sim tool xcbuild` gives it to clang as -fuse-ld): the SDK bundle's ld64.lld, where a
+/// -dead_strip link lets duplicates from static libraries through as Apple's ld does (link_dead_strip), as Swift
+/// Build's links do. An Expo app with two prebuilt Rust libraries (each defines rust_eh_personality) links in Xcode
+/// and stopped here on "duplicate symbol: rust_eh_personality"
+pub fn ld64_xcbuild(args: Vec<OsString>) -> Result<i32> {
+    let real = super::darwin_bundle().join("toolset/bin/ld64.lld");
+    let a = strings(args);
+    if a.iter().any(|x| x == "-dead_strip") {
+        return link_dead_strip(&real, a);
+    }
+    exec(real, &a)
 }
 
 /// The symbols lld reports defined twice, each with its definers ("a.o", "/x/libz.a(m.o)") in load order
@@ -656,29 +652,98 @@ fn archive_member(definer: &str) -> Option<(&str, &str)> {
     Some((&definer[..lib.len() + 2], member))
 }
 
+/// What one lld run said: its exit status, its duplicate-symbol errors (held back, not printed), whether it had
+/// errors of another kind (lld stopping at its error limit is not one)
+struct Run {
+    code: i32,
+    held: String,
+    other_errors: bool,
+}
+
+/// Sorts lld's stderr as it comes: a duplicate-symbol error (its line, its ">>>" definer lines, the blank line after)
+/// and lld's "too many errors" are held, every other line printed at once
+#[derive(Default)]
+struct Sorter {
+    held: String,
+    in_dup: bool,
+    other_errors: bool,
+}
+
+impl Sorter {
+    /// a line (with its newline): Some(line) to print now, None when held
+    fn line<'a>(&mut self, l: &'a str) -> Option<&'a str> {
+        if l.contains("error: duplicate symbol: ") {
+            self.in_dup = true;
+        } else if self.in_dup && !(l.starts_with(">>>") || l.trim().is_empty()) {
+            self.in_dup = false;
+        }
+        // lld stopping at its error limit: held with them (the link may still go through)
+        if self.in_dup || l.contains("error: too many errors emitted") {
+            self.held.push_str(l);
+            return None;
+        }
+        if l.contains(": error: ") {
+            self.other_errors = true;
+        }
+        Some(l)
+    }
+}
+
+/// lld with these arguments, its output as usual (stdout as it is, stderr line by line) but for duplicate-symbol errors
+fn lld_run(real: &Path, a: &[String]) -> Result<Run> {
+    use std::io::BufRead;
+    let mut child = Command::new(real).arg0("ld64.lld").args(a).stderr(std::process::Stdio::piped()).spawn().with_context(|| real.display().to_string())?;
+    let mut sort = Sorter::default();
+    let mut err = std::io::BufReader::new(child.stderr.take().context("lld's stderr")?);
+    let mut buf = vec![];
+    let mut out = std::io::stderr().lock();
+    while err.read_until(b'\n', &mut buf)? > 0 {
+        if let Some(l) = sort.line(&String::from_utf8_lossy(&buf)) {
+            let _ = out.write_all(l.as_bytes());
+        }
+        buf.clear();
+    }
+    let code = child.wait()?.code().unwrap_or(1);
+    Ok(Run { code, held: sort.held, other_errors: sort.other_errors })
+}
+
+/// `-arch`'s value in a link's arguments (arm64 when it has none)
+fn link_arch(a: &[String]) -> String {
+    a.iter().position(|x| x == "-arch").and_then(|i| a.get(i + 1)).cloned().unwrap_or_else(|| "arm64".into())
+}
+
 /// A -dead_strip link as Apple's ld does it: a symbol defined twice where a definition comes from a static library
-/// is a warning, the first definition kept (two object files, or a link without -dead_strip, stay an error). lld
-/// refuses them all, so each such definition is made weak in a copy of its library (the link's slice of a universal
-/// one) and the link run again: Element X's two Rust libraries (MatrixRTC, the WYSIWYG composer) both define
-/// rust_eh_personality. Anything else lld refuses: the link run as given, for lld's own messages.
-fn link_dead_strip(real: &Path, mut a: Vec<String>, arch: &str) -> Result<i32> {
+/// links, the first definition kept (two object files, or a link without -dead_strip, stay an error). lld refuses
+/// them all. The link runs as given (its output as usual); only when it fails on duplicate symbols alone, lld runs once
+/// more without -demangle for the raw names, each such definition is made weak in a copy of its library (the link's
+/// slice of a universal one), a warning says so (x86Sim's own line: whether Apple's ld prints one too is not checked
+/// against a Mac yet), and the link runs again: Element X's two Rust libraries (MatrixRTC, the WYSIWYG composer) both
+/// define rust_eh_personality. Any other failure: lld's own messages, from its one run.
+fn link_dead_strip(real: &Path, mut a: Vec<String>) -> Result<i32> {
+    let arch = link_arch(&a);
     let work = super::dev_home().join(format!("cache/ld-weak/{}", std::process::id()));
-    let lld = || {
-        let mut c = Command::new(real);
-        c.arg0("ld64.lld");
-        c
-    };
     let mut copies: Vec<(String, PathBuf)> = vec![];
     let mut weakened: Vec<(String, String)> = vec![];
     let mut link = || -> Result<i32> {
         loop {
-            // raw symbol names, every error
-            let out = lld().args(a.iter().filter(|x| *x != "-demangle")).arg("--error-limit=0").stdout(std::process::Stdio::inherit()).output().with_context(|| real.display().to_string())?;
-            let err = String::from_utf8_lossy(&out.stderr);
-            if out.status.success() {
-                eprint!("{err}");
-                return Ok(0);
+            let run = lld_run(real, &a)?;
+            // the names as the link's own messages gave them (demangled with -demangle), with their definers
+            let mut shown = duplicates(&run.held);
+            let from_libraries = |d: &[(String, Vec<String>)]| d.iter().all(|(_, defs)| defs.iter().any(|f| archive_member(f).is_some()));
+            if run.code == 0 || shown.is_empty() || run.other_errors || !from_libraries(&shown) {
+                eprint!("{}", run.held);
+                return Ok(run.code);
             }
+            // only duplicates, each with a static library's definition: lld again for their raw names, every one (the
+            // error limit off)
+            let raw = Command::new(real)
+                .arg0("ld64.lld")
+                .args(a.iter().filter(|x| *x != "-demangle"))
+                .arg("--error-limit=0")
+                .stdout(std::process::Stdio::null())
+                .output()
+                .with_context(|| real.display().to_string())?;
+            let err = String::from_utf8_lossy(&raw.stderr);
             let dups = duplicates(&err);
             let fixes: Option<Vec<(&str, &str, &str)>> = dups
                 .iter()
@@ -687,13 +752,15 @@ fn link_dead_strip(real: &Path, mut a: Vec<String>, arch: &str) -> Result<i32> {
                 .collect();
             let errors = err.lines().filter(|l| l.contains(": error: ")).count();
             let Some(fixes) = fixes.filter(|f| !f.is_empty() && f.len() == errors) else {
-                return Ok(lld().args(&a).status().with_context(|| real.display().to_string())?.code().unwrap_or(1));
+                eprint!("{}", run.held);
+                return Ok(run.code);
             };
             std::fs::create_dir_all(&work)?;
             let tc = toolchain();
             let ok = |c: &mut Command| c.current_dir(&work).status().is_ok_and(|s| s.success());
             for ((lib, member, sym), (_, defs)) in fixes.into_iter().zip(&dups) {
-                eprintln!("ld: warning: duplicate symbol '{sym}' in:{}", defs.iter().map(|d| format!("\n    {d}")).collect::<String>());
+                let name = shown.iter().position(|(_, d)| d == defs).map_or_else(|| sym.to_string(), |i| shown.remove(i).0);
+                eprintln!("ld: warning: duplicate symbol '{name}' in:{}", defs.iter().map(|d| format!("\n    {d}")).collect::<String>());
                 let copy = match copies.iter().find(|(l, c)| l == lib || c.as_os_str() == lib) {
                     Some((_, c)) => c.clone(),
                     None => {
@@ -751,10 +818,6 @@ pub fn otool(args: Vec<OsString>) -> Result<i32> {
     exec("llvm-otool", &args)
 }
 
-fn status(prog: &str, args: &[OsString]) -> Result<i32> {
-    Ok(Command::new(prog).args(args).status().with_context(|| prog.to_string())?.code().unwrap_or(1))
-}
-
 /// strip via llvm-strip, then the layout dyld insists on (align()); an image that can't be repaired is left
 /// unstripped: larger, but loadable
 pub fn strip(args: Vec<OsString>) -> Result<i32> {
@@ -777,7 +840,7 @@ pub(crate) fn strip_with(args: Vec<OsString>, objcopy: bool) -> Result<i32> {
     let input = input.context("no file")?;
     let output = output.unwrap_or(input);
     let keep = std::fs::read(input).with_context(|| input.to_string())?;
-    let rc = if objcopy && on_path("llvm-strip").is_none() { status("llvm-objcopy", &["-x".into(), input.into(), output.into()])? } else { status("llvm-strip", &args)? };
+    let rc = if objcopy && on_path("llvm-strip").is_none() { super::exit_code(Command::new("llvm-objcopy").args(["-x", input, output]))? } else { super::exit_code(Command::new("llvm-strip").args(&args))? };
     if rc != 0 {
         return Ok(rc);
     }
@@ -790,7 +853,7 @@ pub(crate) fn strip_with(args: Vec<OsString>, objcopy: bool) -> Result<i32> {
 
 /// install_name_tool via LLVM, then the layout dyld insists on (the image is the last argument, edited in place)
 pub fn install_name_tool(args: Vec<OsString>) -> Result<i32> {
-    let rc = status("llvm-install-name-tool", &args)?;
+    let rc = super::exit_code(Command::new("llvm-install-name-tool").args(&args))?;
     if rc != 0 {
         return Ok(rc);
     }
@@ -978,6 +1041,27 @@ ld64.lld: error: duplicate symbol: _dup\n\
         assert_eq!(d[1].1, ["a.o", "./libb.a(b.o)"]);
         assert_eq!(archive_member(&d[1].1[1]), Some(("./libb.a", "b.o")));
         assert_eq!(archive_member("a.o"), None);
+    }
+
+    #[test]
+    fn lld_stderr_sorted() {
+        let mut s = Sorter::default();
+        let lines = [
+            "ld64.lld: warning: foo(int) is weird\n",
+            "ld64.lld: error: duplicate symbol: dup()\n",
+            ">>> defined in a.o\n",
+            ">>> defined in ./libb.a(b.o)\n",
+            "\n",
+            "ld64.lld: error: too many errors emitted, stopping now (use --error-limit=0 to see all errors)\n",
+        ];
+        let shown: Vec<_> = lines.iter().filter_map(|l| s.line(l)).collect();
+        assert_eq!(shown, [lines[0]]);
+        assert_eq!(s.held, lines[1..].concat());
+        assert!(!s.other_errors);
+        assert_eq!(duplicates(&s.held), [("dup()".to_string(), vec!["a.o".to_string(), "./libb.a(b.o)".to_string()])]);
+        // another error after a duplicate: printed, and the link not one to retry
+        assert_eq!(s.line("ld64.lld: error: undefined symbol: _x\n"), Some("ld64.lld: error: undefined symbol: _x\n"));
+        assert!(s.other_errors);
     }
 
     const SIGNATURE: [u8; 16] = [0xFA, 0xDE, 0x0C, 0xC0, 0, 0, 0, 16, 0, 0, 0, 0, 0xAB, 0xAB, 0xAB, 0xAB];

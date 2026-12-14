@@ -1,7 +1,8 @@
 //! Boot prefetch: the boot's hot file pages (the AOT image, the dyld cache) are often evicted between boots and then
 //! come back as thousands of small faults. `record` saves which ranges a boot had mapped in (pagemap); the next boot
-//! reads them back sequentially (`read`, in first-touch order) or asks the kernel for them (`apply`). A FILE ending in
-//! "/" stands for every mapped file under it; files whose size changed since the record are skipped.
+//! reads them back sequentially (`read`, in first-touch order; the boot's early read leaves out ranges already in the
+//! page cache, `warm_early`) or asks the kernel for them (`apply`). A FILE ending in "/" stands for every mapped file
+//! under it; files whose size changed since the record are skipped.
 use super::realpath;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -185,14 +186,68 @@ fn open_entries(hot: &str) -> Option<Vec<(File, Entry)>> {
 
 /// `read`: the ranges read in first-touch order; the bytes read (None: no readable hot file)
 pub fn read_ordered(hot: &str) -> Option<u64> {
-    let files = open_entries(hot)?;
-    let mut work: Vec<(f64, usize, u64, u64)> = vec![];
-    for (i, (_, e)) in files.iter().enumerate() {
-        if e.timed.is_empty() {
-            work.extend(e.ranges.iter().map(|r| (0.0, i, r[0], r[1])));
-        } else {
-            work.extend(e.timed.iter().map(|r| (r.2, i, r.0, r.1)));
+    read_ranges(hot, |_, _| None)
+}
+
+/// The boot's early read: as `read_ordered`, less the ranges whose pages are all in the page cache already (a second
+/// phone often starts with the whole image and dyld cache there). `x86sim ctl prefetch read` still reads every byte.
+pub(crate) fn warm_early(hot: &str) -> Option<u64> {
+    read_ranges(hot, resident_pages)
+}
+
+/// One byte per page of `f` (bit 0: in the page cache), from mincore; None when not worth asking or not to be trusted
+fn resident_pages(f: &File, size: u64) -> Option<Vec<u8>> {
+    use std::os::unix::fs::MetadataExt;
+    let pg = page();
+    // tiny files are not worth a mapping; the bitmap stays under 4 MB (one byte per page)
+    if size < 1 << 20 || size.div_ceil(pg) > 1 << 22 {
+        return None;
+    }
+    let m = f.metadata().ok()?;
+    // Linux (5.2+) answers mincore for a file the caller may not write with every page resident: only our own files
+    // SAFETY: geteuid has no preconditions.
+    if !m.is_file() || m.len() != size || m.uid() != unsafe { libc::geteuid() } {
+        return None;
+    }
+    let mut pages = vec![0u8; size.div_ceil(pg) as usize];
+    // SAFETY: never access the file through this mapping. mincore needs
+    // one output byte per page, including a partial last page. Even a
+    // concurrent truncate cannot make us dereference a missing page.
+    unsafe {
+        let addr = libc::mmap(std::ptr::null_mut(), size as usize, libc::PROT_NONE, libc::MAP_PRIVATE, f.as_raw_fd(), 0);
+        if addr == libc::MAP_FAILED {
+            return None;
         }
+        let ok = libc::mincore(addr, size as usize, pages.as_mut_ptr()) == 0;
+        libc::munmap(addr, size as usize);
+        ok.then_some(pages)
+    }
+}
+
+fn read_ranges(hot: &str, resident: impl Fn(&File, u64) -> Option<Vec<u8>>) -> Option<u64> {
+    let files = open_entries(hot)?;
+    let pg = page();
+    let mut work: Vec<(f64, usize, u64, u64)> = vec![];
+    for (i, (f, e)) in files.iter().enumerate() {
+        let pages = resident(f, e.size);
+        let mut add = |a: u64, b: u64, t: f64| {
+            let span = (a / pg) as usize..b.div_ceil(pg) as usize;
+            if !pages.as_ref().and_then(|p| p.get(span)).is_some_and(|v| v.iter().all(|x| x & 1 != 0)) {
+                work.push((t, i, a, b));
+            }
+        };
+        if e.timed.is_empty() {
+            for &[a, b] in &e.ranges {
+                add(a, b, 0.0);
+            }
+        } else {
+            for &(a, b, t) in &e.timed {
+                add(a, b, t);
+            }
+        }
+    }
+    if work.is_empty() {
+        return Some(0);
     }
     work.sort_by(|x, y| x.0.total_cmp(&y.0).then((x.1, x.2).cmp(&(y.1, y.2))));
     let (mut total, mut buf) = (0u64, vec![0u8; 1 << 20]);
@@ -236,5 +291,49 @@ mod tests {
         // cut at the file's size; a run past it is dropped
         assert_eq!(ranges_of(&m, 41 * pg - 100, pg), vec![[0, 6 * pg], [40 * pg, 41 * pg - 100]]);
         assert_eq!(ranges_of(&m, 2 * pg, pg), vec![[0, 2 * pg]]);
+    }
+
+    #[test]
+    fn boot_prefetch_skips_only_fully_resident_ranges() {
+        let dir = std::env::temp_dir().join(format!("x86sim-warm-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("image");
+        let hot = dir.join("hot");
+        let hot = hot.to_str().unwrap();
+        let pg = page();
+        let size = 2 * pg + 1;
+        std::fs::write(&path, vec![0; size as usize]).unwrap();
+        let mut e = Entry {
+            path: path.display().to_string(), size,
+            ranges: vec![[0, pg], [pg, size]],
+            timed: vec![(pg, size, 0.0), (0, pg, 1.0)],
+        };
+        for _ in 0..2 {
+            write_hot(hot, std::slice::from_ref(&e)).unwrap();
+            assert_eq!(read_ordered(hot), Some(size));
+            assert_eq!(read_ranges(hot, |_, _| Some(vec![1, 1, 1])), Some(0));
+            assert_eq!(read_ranges(hot, |_, _| Some(vec![3, 1, 2])), Some(pg + 1));
+            assert_eq!(read_ranges(hot, |_, _| Some(vec![1])), Some(pg + 1));
+            assert_eq!(read_ranges(hot, |_, _| None), Some(size));
+            e.timed.clear();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // the mincore side of warm_early: a page map only for a file of at least 1 MB at its recorded size
+    #[test]
+    fn resident_pages_only_for_own_files_at_their_size() {
+        let dir = std::env::temp_dir().join(format!("x86sim-resident-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let (big, small) = (dir.join("big"), dir.join("small"));
+        let size = (1 << 20) + 1;
+        std::fs::write(&big, vec![7u8; size as usize]).unwrap();
+        std::fs::write(&small, [7u8; 4096]).unwrap();
+        let f = File::open(&big).unwrap();
+        let pages = resident_pages(&f, size).unwrap();
+        assert_eq!(pages.len() as u64, size.div_ceil(page()));
+        assert_eq!(resident_pages(&f, size - 1), None);
+        assert_eq!(resident_pages(&File::open(&small).unwrap(), 4096), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

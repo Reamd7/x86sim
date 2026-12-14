@@ -38,7 +38,8 @@ enum Cmd {
         json: bool,
     },
     /// Remove the runtimes' LaunchAngels folders of devices that are gone (each device's boot makes one; only those of
-    /// no device and no running phone go), and stop the phones that run with no device (their folder gone or half made)
+    /// no device and no running phone go) and the scratch's prefix work folders whose prefix is gone, and stop the
+    /// phones that run with no device (their folder gone or half made)
     Prune {
         /// list them, remove nothing
         #[arg(long)]
@@ -93,8 +94,9 @@ pub fn main(a: Vec<String>) -> Result<i32> {
         Cmd::Prune { dry_run, json } => {
             let stopped = x86sim_core::devdelete::stop_orphans(dry_run)?;
             let v = x86sim_core::devdelete::prune_angels(dry_run)?;
+            let workdirs = x86sim_core::devdelete::prune_workdirs(dry_run)?;
             if json {
-                x86sim_core::json::print(&x86sim_core::devdelete::Pruned { dry_run, removed: v, stopped, ..Default::default() })?;
+                x86sim_core::json::print(&x86sim_core::devdelete::Pruned { dry_run, removed: v, stopped, workdirs, ..Default::default() })?;
             } else {
                 for d in &stopped {
                     println!("{} {} (a phone running with no device)", if dry_run { "would stop" } else { "stopped" }, d.display());
@@ -102,7 +104,10 @@ pub fn main(a: Vec<String>) -> Result<i32> {
                 for a in &v {
                     println!("{}", a.path.display());
                 }
-                println!("{} {} LaunchAngels folder(s) of deleted devices", if dry_run { "would remove" } else { "removed" }, v.len());
+                for w in &workdirs {
+                    println!("{}", w.display());
+                }
+                println!("{} {} LaunchAngels folder(s) and {} work folder(s) of deleted devices", if dry_run { "would remove" } else { "removed" }, v.len(), workdirs.len());
             }
         }
         Cmd::Path { name } => println!("{}", instance::pick(&name).ok_or_else(|| x86sim_core::exit::fail(2, format!("no device {name} (x86sim device list)")))?.dir.display()),

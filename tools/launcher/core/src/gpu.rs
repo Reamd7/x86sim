@@ -6,8 +6,9 @@
 //! over when it changed, e.g. a card moved to another slot). The loader's index is never stored: its order can change.
 //!
 //! The launcher passes the setting to the boot as MTLVK_DEVICE_ID; each choice gets its own mtlvk (its socket
-//! `<state>/mtlvk<key>.sock`), and mtlvk writes the device it chose beside its socket (`<socket minus .sock>.gpu`),
-//! which is how a start finds a helper on the same GPU to share and how a running phone's GPU is shown.
+//! `mtlvk<key>.sock` in the state dir's socket dir, crate::rundir::sockets), and mtlvk writes the device it chose
+//! beside its socket (`<socket minus .sock>.gpu`), which is how a start finds a helper on the same GPU to share and
+//! how a running phone's GPU is shown.
 
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
@@ -374,11 +375,12 @@ pub fn helpers_in(state_dir: &Path) -> Vec<(u32, PathBuf)> {
     v
 }
 
-/// Every pidfile of an mtlvk in `state_dir` (live or not)
+/// Every pidfile of an mtlvk of `state_dir` (live or not): in its socket dir (crate::rundir::sockets), or in the
+/// state dir itself (a boot before #455)
 pub fn pidfiles_in(state_dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(state_dir) else { return vec![] };
-    let mut v: Vec<PathBuf> = rd
-        .flatten()
+    let mut v: Vec<PathBuf> = [crate::rundir::sockets(state_dir), state_dir.to_path_buf()]
+        .iter()
+        .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
         .map(|e| e.path())
         .filter(|p| {
             p.file_name().is_some_and(|n| {

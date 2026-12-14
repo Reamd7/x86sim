@@ -40,7 +40,7 @@ small programs in this repo: some run **inside Darling** as simulator binaries (
    systemd scope -> x86sim ctl boot inner -> darling shell        cfprefsd, lsd, runningboardd, ..., apps)
                                                                -> our jobs: metalhostd, iosurfaced, netconfig,
                                                                   fpsim2host, openurl, fseventsd, nisimhost, mmhost,
-                                                                  indigohid, pairsimhost
+                                                                  indigohid, pairsimhost, bluetoothsim
                                                         every arm64 process: mldr -> arm64host -> libarm64jit.so (ELF)
                                                                              DYLD_INSERT libsimshim (host/simshim/arm64),
                                                                              libsimaudio; libsimax / libsimnet on demand
@@ -131,22 +131,32 @@ placed app executable. Each chunk is translated by libarm64jit's builder into it
 code is position dependent, so a slot is fixed once assigned and a rebuilt chunk returns to it); the image
 (`<uuid>-<build>.aot`) is assembled from the chunk files. Layout under the cache dir: `placement.txt`,
 `aot/config.json`, `aot/manifest.json`, `aot/chunks/`, `aot/progress.json`. What goes in is chosen from training
-profiles: the install's own `.bin` files (and `.live` files: what a process running on the image translated itself)
-and the shipped `cli/libexec/arm64/training-<build>.x86t`.
+profiles: the install's own `.bin` files (and `.live` files: what a program running on the image ran in its last 8
+sessions, image blocks and the ones it translated itself; libarm64jit's `jitcache.cpp`, `live_profile.h`, saved when
+translation goes quiet, every 120 s while it keeps growing and at exit) and the shipped
+`cli/libexec/arm64/training-<build>.x86t`.
 
 Ranking: the code slab is smaller than what the profiles ask for (an iOS hot set wants about 3 GB of 1.7), so blocks
-are ranked by the number of programs that ran them (`core/src/hot.rs`) and the slab is filled from the top. Programs
-that run at idle on every boot count as 4 programs each (`RESIDENT_WEIGHT`): the boot records them in
-`aot/resident.txt`, the union over boots, so SpringBoard's own code is not pushed out by code that several test apps
-happen to share. The chunk builders always translate (they do not use the interpreter tier), and a chunk that was
+are ranked by the number of programs that ran them, then by whether a program on the image ran them lately (in a
+`.live` file), and the slab is filled from the top (`core/src/hot.rs`; the ranks are cached in `aot/hot.bin` until the
+profiles or `resident.txt`'s programs change). Programs that run at idle on every boot count as 4 programs each
+(`RESIDENT_WEIGHT`): the boot records them in `aot/resident.txt`, the union over boots, so SpringBoard's own code is
+not pushed out by code that several test apps happen to share. The chunk builders always translate (they do not use the interpreter tier), and a chunk that was
 built empty although it has training counts as stale.
 
-Upkeep is incremental. 90 s after a boot, once the phone is idle, the boot runs `x86sim aot maintain` (an image
+Upkeep is incremental. 90 s after a boot, once the phone is idle (its scope used under half a core over 5 s; at most
+5 min more), the boot runs `x86sim aot maintain` (an image
 for the current placement assembled from the chunks that are up to date, then the cleanup of images, chunks and
 per-process caches nothing uses any more) and `x86sim aot status`, which notes in `$ST/aot-status.txt` how many chunks
 need rebuilding. After a translator update (chunks stale for a new codegen, new code flags or other host CPU features) or with no image, `x86sim aot update` runs
 right away, so headless phones (MCP, CLI, no launcher) do not run without one; `X86SIM_AOT_AUTOUPDATE=1` does that for a partly stale
-image too, `=0` never. Only stale chunks are rebuilt, each
+image too, `=0` never. A phone taken from a pool (`x86sim pool take`, MCP phone_take) or being reset puts this off
+while it is, also when it is taken during the wait for the quiet moment: a test run goes quiet between its targets and
+while apps install, and the idle check alone landed the upkeep there. That wait is bounded (`X86SIM_AOT_POOL_WAIT`,
+1800 s by default for all of a boot's commands, `0` none), and once it runs out the upkeep still starts at the next
+quiet moment, not at once; the update after the check waits the same way if the phone is taken then. A phone only held (the hub's Start and MCP `sim_start` hold it for 30
+min, used or not; docs/LIMITS.md) is not put off. A boot whose phone stopped meanwhile (its launchd_sim, by pid and
+start time) leaves the upkeep to the next boot. Only stale chunks are rebuilt, each
 into its own slot; a library chunk that finds no room (colder than every chunk in the slab, such as one evicted before a
 codegen bump) is recorded evicted under its new key, as a full build's trim records it, so the image reads current
 and a later update re-admits it when room frees. Run by hand, `x86sim aot` with neither `--jc` nor `--device` works on
@@ -180,7 +190,8 @@ every change to what a key holds.
 `<device>/runtime`, `A64_RUNTIME` overrides; `x86sim ctl boot --stop` stops it). It is one process, named
 `x86sim-boot`, that outlives whoever started it. It:
 
-1. starts this boot's mtlvk when `X86SIM_METAL` is not `0` (own socket and pidfile in the state dir, one per GPU
+1. starts this boot's mtlvk when `X86SIM_METAL` is not `0` (own socket and pidfile in the state dir's socket dir,
+   `x86sim-st-<hash>` in the run dir, where every socket of a phone is, short whatever the root; one per GPU
    choice: `mtlvk<key>.sock`, see [METAL.md](METAL.md#gpu-selection)), or shares a running one (`A64_MTLVK_SOCKET`);
    an mtlvk other phones render through is never stopped, and a stop starts none;
 2. picks the job list (`A64_JOBS=min|slim|std|full`, default `std`; `boot/jobs.rs`, each job's reason in a comment), applies the
@@ -192,7 +203,9 @@ every change to what a key holds.
    `X86SIM_MEM_MAX`, CPU cap `X86SIM_CPU_QUOTA`, under `x86sim.slice`: docs/LIMITS.md; without a systemd user manager, uncapped and outside any scope), which moves this phone's Darling processes into the scope and runs `darling shell` with
    `host/simhost/simhost`, which execs the runtime's `launchd_sim` with the device's environment;
 5. watches the phone: it restarts its mtlvk if it goes, checks the AOT image once the phone is idle, records the
-   page-cache ranges for the next boot's prefetch, and restarts a boot that stalls before home (core bootwatch.rs).
+   page-cache ranges for the next boot's prefetch (core `services/prefetch.rs`: the next boot reads the early ones in
+   first-touch order, less what is in the page cache already), and restarts a boot that stalls before home (core
+   bootwatch.rs; on a loaded host its clocks run at a tenth, so a boot waiting on disk or CPU is not a stall).
 
 Darling's own macOS launchd jobs that the simulator never needs at load start on demand (usernoted, the macOS
 locationd, launchservicesd, securityd, aslmanager, diskarbitrationd) or not at all (eventmonitor, settingsd);
@@ -263,9 +276,11 @@ differs from iOS:
 `libsimshim.dylib` is injected into every simulator process (`DYLD_INSERT_LIBRARIES` in `sim.env`). It interposes the
 few host services a Linux host cannot provide, among them system power registration (no IOPMrootDomain), csops
 entitlement blobs (sent to Darling's syscall) and sandbox extensions (tokens issued and accepted; nothing is
-sandboxed). The arm64 build also includes the os_log formatter used by `x86sim log stream`. It loads two more
-libraries where they are wanted: `libsimax` (`X86SIM_AX_DYLIB`) into processes that have UIKit, and `libsimnet`
-(`X86SIM_NET_DYLIB`) into a third-party app whose network capture is on. It also records why a process aborted
+sandboxed). The arm64 build also includes the os_log formatter used by `x86sim log stream --app`. It loads more
+libraries where they are wanted: `libsimax` (`X86SIM_AX_DYLIB`) into processes that have UIKit, `libsimnet`
+(`X86SIM_NET_DYLIB`) into a third-party app whose network capture is on, and `libsimmotion` (`X86SIM_MOTION_DYLIB`,
+CoreMotion's sensors with the device feature `motion`, [protocols/MOTION.md](protocols/MOTION.md)) into a third-party
+app that has CoreMotion. It also records why a process aborted
 (`abort_with_payload` / `abort_with_reason`: `<data>/var/log/x86sim-exit/<exe>.<pid>.log`), which `app_launch`,
 `app-state` and `logs` show. Optional diagnostic shims (`host/simshim/diag`, `X86SIM_INSERT=...`, built with
 `make mac-diag`) log specific subsystems.
@@ -289,7 +304,9 @@ view that draws its own pixels, and `core/src/marks.rs` draws element outlines w
 `host/simnet` (`libsimnet.dylib`) is an `NSURLProtocol` in the app's own process that records URLSession requests
 (headers, bodies, timings) and answers mock rules; libsimshim records connections of other network stacks. Everything
 goes through files in `<device>/data/x86sim-net/`, read by `core/src/net.rs` ([protocols/NET.md](protocols/NET.md)).
-There is no proxy and no certificate: HTTPS is seen in the clear because the hook is above TLS.
+There is no proxy and no certificate: HTTPS is seen in the clear because the hook is above TLS. simnet's own trace:
+`x86sim launch --env X86SIM_NET_LOG=1`, written beside its records as `<log>.debug` (on stderr while it records
+nothing).
 
 ## Jetsam
 
@@ -301,8 +318,11 @@ state). An app is killed only on a positive background signal (RunningBoard susp
 role, RunningBoard's state as the openurl job reports it) and never while it is visible or was in front at the last
 touch; an app going to the background also raises the simulator's memory warning. Daemons every app launch talks to
 get a longer grace, as do all daemons while an app is in front; something relaunched right after a kill doubles its
-grace each time. On iPad, chronod's widget renderer runs as an app and is not taken for the app in front. The grace
-times are `X86SIM_JETSAM_*` variables listed in `core/src/services/jetsam.rs`. `X86SIM_JETSAM=0` turns it off.
+grace each time. While an `x86sim test` run holds a device (a shared lock on its `tmp/x86sim-xctest`), the test and
+install services (testmanagerd, installd, ...) are not reclaimed, also between its test processes. On iPad, chronod's
+widget renderer runs as an app and is not taken for the app in front; the Live Activity renderer
+(WidgetRenderer_Activities) is never reclaimed, as SpringBoard does not launch it again. The grace times are
+`X86SIM_JETSAM_*` variables listed in `core/src/services/jetsam.rs`. `X86SIM_JETSAM=0` turns it off.
 
 Other memory measures: the frame ring's idle trim and skipped repeated frames (below), the translator's file trim and
 shared AOT image pages (above), pool devices
@@ -392,7 +412,7 @@ surfaces are shared anonymous memory (memfds in darlingserver) handed out as `xp
 
 The simulator resolves names through the host's mDNSResponder socket (`/var/run/mDNSResponder`).
 `x86sim ctl mdnsresponder` (core `services/mdns.rs`, real DNS through its own stub resolver, `services/dns.rs`) implements the dnssd_ipc protocol on Linux at
-`$ST/mDNSResponder` (one server per boot, started by the boot), linked into the container's `/var/run`
+`mDNSResponder` in the state dir's socket dir (one server per boot, started by the boot), linked into the container's `/var/run`
 (`X86SIM_MDNS=0`: none). Bonjour works on the device itself: services registered through it are found by Browse and
 Resolve, so apps on one device can advertise and connect; and, as the Mac's daemon does for Apple's simulator, Browse,
 Resolve, QueryRecord and GetAddrInfo of `.local` also ask the host's network by multicast DNS (services/mdnsnet.rs:
@@ -400,7 +420,8 @@ port 5353 shared with avahi, a TTL cache of every record heard), so a phone find
 (an Expo Metro's `_expo._tcp`). The phone's own registrations are not advertised to the LAN.
 Network state (what a Mac's configd publishes) comes from core `mksimdevice.rs` (the Linux default-route
 interface as Setup:/State: keys), loaded by `host/netconfig` into a second `configd_sim` registered as
-`com.apple.SystemConfiguration.configd` (`com.x86sim.host-configd`), which the simulator's configd_sim mirrors. Sockets
+`com.apple.SystemConfiguration.configd` (`com.x86sim.host-configd`), which the simulator's configd_sim mirrors
+(`X86SIM_NETCONFIG=0` at boot: no snapshot and no netconfig job). Sockets
 and routing sockets themselves are Darling's (PF_ROUTE, socket options, EVFILT_SOCK).
 
 ## Host file services: fpsim2host
@@ -415,7 +436,7 @@ id, openat/mkdirat/... on behalf of extensions, package lookup, directory entrie
 and coreaudiod would, and streams PCM over `simaudio.sock` to `x86sim ctl simaudio`, which the boot starts on
 every boot. With `X86SIM_AUDIO=1` it plays the output on PipeWire and records the host's microphone (`pw-cat -a`; with
 PipeWire before 1.4, whose pw-cat has no raw mode, `pacat`/`parec --raw` through pipewire-pulse); otherwise input
-streams get silence. Either way it offers the output streams on a tap, `simaudio-tap.sock` in the state dir, where
+streams get silence. Either way it offers the output streams on a tap, `simaudio-tap.sock` next to `simaudio.sock`, where
 `x86sim serve` (`tools/launcher/core/src/share/audio.rs`) mixes them for a browser (Opus or PCM on the page's
 WebSocket) and feeds a browser's microphone back to the input streams. `X86SIM_AUDIO_SOCKET=none` leaves the devices
 without a socket (the output drops the PCM on its clock, the input reads silence); the devices are always there, as the
@@ -511,8 +532,9 @@ at a speed with updates by interval or distance, or one of the runtime's scenari
 SimulationScenarios; nanoregistryd must run), `PHPhotoLibrary` change requests for `addmedia`.
 `--console-pty` passes a Linux pty's path (`/Volumes/SystemRoot/dev/pts/N`) as the app's stdout/stderr. `log stream --app` relaunches the app with
 `X86SIM_OSLOG`, which turns on libsimshim's built-in os_log formatter (`host/simshim/diag/oslogdiag.m` compiled in):
-messages go to `data/var/log/oslog.<prog>.<pid>.log` without logd/diagnosticd. `io recordVideo` encodes the frame
-ring with ffmpeg.
+messages go to `data/var/log/oslog.<prog>.<pid>.log` without logd/diagnosticd. `log stream` without `--app` and `log show`
+run the runtime's own `/usr/bin/log` in the device (the `spawn` request, stdout and stderr to separate files, SIGINT
+through `kill` at Ctrl-C), as `simctl spawn booted log` does on a Mac. `io recordVideo` encodes the frame ring with ffmpeg.
 
 ## CLI
 
@@ -533,9 +555,10 @@ JIT/AOT caches) are in `$X86SIM_SCRATCH`.
 | frames | backboardd (simfb) | ring in the user's runtime directory, linked as `$SIMFB_RING_LINUX` | the hub, fb2png, framecheck |
 | input | the hub, simtouch | `<device>/data/simhid.sock` (text lines) | host/indigohid -> backboardd (Apple's SimulatorHID, or x86Sim's drop-in for it, host/simhid) |
 | Metal | every Metal client | XPC `com.apple.metal.simulator[.<proc>]` | metalhostd |
-| Metal | metalhostd (vkmtl) | Unix socket `mtlvk<key>.sock` (state dir, or a shared one) + memfds | mtlvk (Vulkan) |
+| Metal | metalhostd (vkmtl) | Unix socket `mtlvk<key>.sock` (the state dir's socket dir, or a shared one) + memfds | mtlvk (Vulkan) |
 | screen as text | libsimax in each UIKit process | a Unix socket per process ([SIMAX.md](protocols/SIMAX.md)) | launcher core (ax.rs): MCP, CLI |
 | network capture | libsimnet, libsimshim in the app | files in `<device>/data/x86sim-net/` | launcher core (net.rs) |
+| motion sensors | launcher core (motion.rs): x86sim motion | `<device>/data/x86sim-motion/state` (+ a play file) | libsimmotion in the app (CMMotionManager) |
 | debugger, profiler | lldb, `x86sim profile` | `/run/user/<uid>/x86sim-dbg-<UDID>-<pid>.sock` | libarm64jit (gdbstub.cpp, prof.cpp) |
 | web inspection | launcher core (rwi.rs) | `x86sim-rwi-<UDID>.sock` next to the frame ring | the runtime's webinspectord |
 | IOSurface | IOSurface.framework | XPC `com.apple.IOSurface.Remote` + xpc_shmem | iosurfaced |

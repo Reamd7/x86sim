@@ -23,7 +23,7 @@
 //! Linux aarch64: JetBrains ships no Kotlin/Native for it; an unofficial aarch64 build ([kmp_arm64] in pins.toml,
 //! KMP_ARM64_VERSION / KMP_ARM64_SUMS for another) stands in, Gradle told it runs on x86_64.
 use super::super::project::{entries, env_file, env_setting};
-use super::super::{assets, command, home, pins, sdk_bundle, which, xdg};
+use super::super::{assets, command, home, pins, sdk_bundle, sh, which, xdg};
 use super::Say;
 use anyhow::{bail, Context, Result};
 use std::collections::{HashMap, HashSet};
@@ -41,10 +41,6 @@ pub fn gradle_root(d: &Path) -> Option<PathBuf> {
 
 fn cache() -> PathBuf {
     xdg("XDG_CACHE_HOME", ".cache").join("omarchy-apple-dev/kmp")
-}
-
-fn sh(c: &mut Command) -> Result<()> {
-    super::super::setup::pods::sh(c)
 }
 
 /// Builds the KMP app in D for TRIPLE (iOS simulator only: the framework is linked for ios_simulator_arm64)
@@ -309,7 +305,7 @@ fn arm64_deps(deps: &Path, wanted: &[&str], say: Say) -> Result<()> {
 /// The newest <Platform>N.sdk of a platform in the SDK bundle
 fn platform_sdk(bundle: &Path, plat: &str) -> Option<PathBuf> {
     let key = |p: &PathBuf| p.file_name().unwrap().to_string_lossy()[plat.len()..].trim_end_matches(".sdk").split('.').map(|x| x.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
-    entries(&bundle.join(format!("Developer/Platforms/{plat}.platform/Developer/SDKs")))
+    entries(&crate::dev::sdks_dir(bundle, plat))
         .into_iter()
         .filter(|p| p.file_name().unwrap().to_string_lossy().strip_prefix(plat).is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()) && r.ends_with(".sdk")))
         .max_by_key(key)

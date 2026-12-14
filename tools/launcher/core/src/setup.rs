@@ -135,9 +135,10 @@ pub enum DarlingState {
     Outdated { installed: String },
 }
 
-/// bin/darling of what boots: the data dir's darling-prefix (-> /opt/x86sim/darling in the AppImage)
+/// bin/darling of what boots: X86SIM_DARLING, by default the data dir's darling-prefix (-> /opt/x86sim/darling in the
+/// AppImage)
 pub fn darling_bin() -> PathBuf {
-    repo_root().join("darling-prefix/bin/darling")
+    crate::config::get("X86SIM_DARLING").map_or_else(|| repo_root().join("darling-prefix/bin/darling"), PathBuf::from)
 }
 
 pub fn darling_state() -> DarlingState {

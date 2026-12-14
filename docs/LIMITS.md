@@ -9,7 +9,7 @@ scope with its own caps.
 
 Set once for the whole machine, in `~/.config/x86sim/limits.env` (`x86sim limits set`, or the web hub's
 Settings › Limits, owner only; the badge on the Devices page opens it). `x86sim.env` in a checkout and the environment
-override the file, in that order.
+override the file, in that order. `X86SIM_LIMITS_CONFIG` names another file in its place.
 
 | Setting | Default | What |
 |---|---|---|
@@ -42,6 +42,7 @@ the device's next start.
 | `cpu_weight` | `X86SIM_CPU_WEIGHT` | `40` | `CPUWeight` (desktop apps: 100) |
 | `io_max` | `X86SIM_IO_MAX` | `40M` | `IOReadBandwidthMax` / `IOWriteBandwidthMax` (`0`: no scope at all) |
 | `io_iops` | `X86SIM_IO_IOPS` | `4000` | `IOReadIOPSMax` |
+| | `X86SIM_IO_DEV` | the device under the checkout (`df`) | The block device the two I/O limits name |
 
 Set them with `x86sim limits device NAME cpu_quota=400% mem_max=6G` (empty value: the default), the MCP `sim_limits`
 tool, or the device page's **Limits** fold in the web hub. A variable in the environment of the process that boots the
@@ -104,7 +105,7 @@ when it may write the setting, and otherwise says to run `x86sim pool ksm idle` 
 | MCP `sim_start` | refused with the reason; `wait_s` waits in the queue for up to that long |
 | MCP `sim_restart`, `x86sim restart NAME`, `x86sim aot sim restart` | the device keeps its slot across the restart; refused only if it was not running and there is no room |
 | `x86sim start NAME [--wait S]` | refused (exit 1, the reason), or waits in the queue for up to S seconds |
-| `x86sim pool up N` | boots as many as fit and stops there, saying why (as for memory). `--force` passes the pool's own memory reserve, never the host limits. Its reserve is the larger of 3 GB and `X86SIM_MIN_FREE_MEM` |
+| `x86sim pool up N` | boots as many as fit and stops there, saying why (as for memory); `--wait S` waits up to S s per device in the queue for room instead (as `pool take --wait`). `--force` passes the pool's own memory reserve, never the host limits. Its reserve is the larger of 3 GB and `X86SIM_MIN_FREE_MEM` |
 | `x86sim test` (clones), stand-in `xcodebuild` | go through the pool: fewer clones, the rest of the tests run on the device itself |
 | `x86sim ctl boot` by hand | exit 3 with the reason; `X86SIM_LIMITS_WAIT=S` waits in the queue for up to S seconds |
 | MCP `phone_take`, `x86sim pool take` | a free device of the pool, or with `wait_s` / `--wait` its queue (below) |

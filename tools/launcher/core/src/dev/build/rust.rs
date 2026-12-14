@@ -16,7 +16,7 @@
 //! calls start_app, tauri's Swift half (mobile/ios-api) built with Linux Swift for the iOS triple, the frontend built
 //! in (tauri/custom-protocol; TAURI_DEV=1 leaves it off for a devUrl server).
 use super::super::project::{entries, RustApp};
-use super::super::{assets, command, sdk_bundle, which};
+use super::super::{assets, command, darwin_bundle_dir, which};
 use super::{path_first, shim_dir, Say};
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
@@ -39,12 +39,12 @@ fn min_os() -> String {
     std::env::var("IPHONEOS_DEPLOYMENT_TARGET").ok().filter(|v| !v.is_empty()).unwrap_or("17.0".into())
 }
 
-/// DARWIN_SDK_BUNDLE, IOS_SIM_SDK / IOS_DEVICE_SDK and IPHONEOS_DEPLOYMENT_TARGET override
+/// The Darwin SDK bundle a build uses (darwin_bundle(): SWEETPAD_DARWIN_SDK, DARWIN_SDK_BUNDLE, else the registered
+/// one); IOS_SIM_SDK / IOS_DEVICE_SDK and IPHONEOS_DEPLOYMENT_TARGET override
 pub fn ios_sdk(device: bool) -> Result<IosSdk> {
-    let bundle = std::env::var_os("DARWIN_SDK_BUNDLE").map(PathBuf::from).unwrap_or_else(sdk_bundle);
-    anyhow::ensure!(bundle.is_dir(), "no Darwin SDK ({}): x86sim dev setup sdk", bundle.display());
+    let bundle = darwin_bundle_dir().map_err(anyhow::Error::msg)?;
     let (plat, var, target, suffix) = if device { ("iPhoneOS", "IOS_DEVICE_SDK", "aarch64-apple-ios", "") } else { ("iPhoneSimulator", "IOS_SIM_SDK", "aarch64-apple-ios-sim", "-simulator") };
-    let sdk = std::env::var_os(var).map(PathBuf::from).unwrap_or_else(|| bundle.join(format!("Developer/Platforms/{plat}.platform/Developer/SDKs/{plat}.sdk")));
+    let sdk = std::env::var_os(var).map(PathBuf::from).unwrap_or_else(|| crate::dev::sdk_path(&bundle, plat));
     anyhow::ensure!(sdk.is_dir(), "{} is missing: x86sim dev setup sdk", sdk.display());
     let ld = Some(bundle.join("toolset/bin/ld64.lld")).filter(|p| p.is_file()).or_else(|| which("ld64.lld")).context("no ld64.lld")?;
     Ok(IosSdk { sdk, ld, triple: format!("arm64-apple-ios{}{suffix}", min_os()), target })
@@ -276,7 +276,7 @@ fn tauri_swift(a: &App, deps: &BTreeMap<String, Vec<(String, PathBuf)>>, sdk: &P
     // a writable copy: SwiftPM writes Package.resolved next to the manifest, the cargo registry is not ours to change
     if !src.is_dir() {
         std::fs::create_dir_all(&work)?;
-        super::super::setup::pods::sh(Command::new("cp").arg("-RL").arg(&api).arg(&src))?;
+        crate::dev::sh(Command::new("cp").arg("-RL").arg(&api).arg(&src))?;
     }
     let mut c = command("swift");
     c.args(["build", "--build-system", "native", "--swift-sdk", "darwin", "--triple", triple, "-c", conf, "--target", "Tauri", "--scratch-path"]).arg(work.join("build"));
@@ -288,7 +288,7 @@ fn tauri_swift(a: &App, deps: &BTreeMap<String, Vec<(String, PathBuf)>>, sdk: &P
     anyhow::ensure!(!objs.is_empty(), "the Tauri Swift package built no objects");
     let lib = work.join(format!("libTauri-{triple}-{conf}.a"));
     let _ = std::fs::remove_file(&lib);
-    super::super::setup::pods::sh(Command::new(which("llvm-ar").unwrap_or("ar".into())).arg("rcs").arg(&lib).args(&objs))?;
+    crate::dev::sh(Command::new(which("llvm-ar").unwrap_or("ar".into())).arg("rcs").arg(&lib).args(&objs))?;
     let plat = if sim { "iphonesimulator" } else { "iphoneos" };
     // <bundle>/Developer/Platforms/<P>.platform/Developer/SDKs/<P>.sdk -> <bundle>/Developer/Toolchains/...
     let dev = sdk.ancestors().nth(5).context("SDKROOT is not in an SDK bundle")?;
@@ -406,7 +406,7 @@ pub fn build(d: &Path, device: bool, release: bool, say: Say) -> Result<PathBuf>
         let src = crate_dir.join(r);
         anyhow::ensure!(src.exists(), "resource {r} not found in {}", crate_dir.display());
         let name = Path::new(r.trim_end_matches('/')).file_name().context("a resource names no file")?;
-        super::super::setup::pods::sh(Command::new("cp").arg("-RL").arg("--preserve=mode,timestamps").arg(&src).arg(app.join(name)))?;
+        crate::dev::sh(Command::new("cp").arg("-RL").arg("--preserve=mode,timestamps").arg(&src).arg(app.join(name)))?;
     }
     let info = info_plist(&a, &exe, sim, &sdk.sdk)?;
     std::fs::write(app.join("Info.plist"), super::xtool::xml(info.into())?)?;

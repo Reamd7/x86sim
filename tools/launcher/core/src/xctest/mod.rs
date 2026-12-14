@@ -30,6 +30,56 @@ use std::path::{Path, PathBuf};
 
 pub use args::{main, run_json, Args, Xcodebuild};
 
+pub(crate) fn work_root(data: &Path) -> PathBuf {
+    data.join("tmp/x86sim-xctest")
+}
+
+/// Keep the phone's test and install services across installs and gaps
+/// between test processes. A shared lock on the existing work directory
+/// covers concurrent runs and disappears even if the host runner dies.
+/// It waits: jetsam's probe ([`active`]) holds the lock exclusively for an
+/// instant, and a try here would then leave the whole run unprotected.
+fn hold_services(data: &Path) -> Option<std::fs::File> {
+    let dir = std::fs::File::open(work_root(data)).ok()?;
+    dir.lock_shared().ok()?;
+    Some(dir)
+}
+
+pub(crate) fn active(data: &Path) -> bool {
+    std::fs::File::open(work_root(data)).is_ok_and(|dir| matches!(dir.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+
+    #[test]
+    fn activity_is_per_phone_and_ends_with_the_last_runner() {
+        let tmp = std::env::temp_dir().join(format!("x86sim-active-{}", std::process::id()));
+        let data = tmp.join("one");
+        assert!(!active(&data));
+        std::fs::create_dir_all(work_root(&data)).unwrap();
+        assert!(!active(&data));
+        let a = hold_services(&data).unwrap();
+        let b = hold_services(&data).unwrap();
+        assert!(active(&data));
+        assert!(!active(&tmp.join("two")));
+        drop(a);
+        assert!(active(&data));
+        drop(b);
+        assert!(!active(&data));
+        // a runner starting while jetsam's probe holds the lock waits for it, not running unprotected
+        let probe = std::fs::File::open(work_root(&data)).unwrap();
+        probe.try_lock().unwrap();
+        let d = data.clone();
+        let t = std::thread::spawn(move || hold_services(&d).is_some());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        drop(probe);
+        assert!(t.join().unwrap());
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+}
+
 /// Linux's / as processes in a device see it
 pub const DV: &str = crate::rundir::DARLING_VIEW;
 
@@ -85,9 +135,9 @@ pub fn device_path(name: &str) -> Option<PathBuf> {
     crate::instance::pick(name).map(|i| crate::devlife::realpath(&i.dir))
 }
 
-/// A device's name (its `name` file, else its folder's)
+/// A device's name (crate::instance::device_name)
 pub fn device_name(dev: &Path) -> String {
-    std::fs::read_to_string(dev.join("name")).map(|s| s.trim().to_string()).ok().filter(|s| !s.is_empty()).unwrap_or_else(|| file_name(dev))
+    crate::instance::device_name(dev)
 }
 
 pub fn file_name(p: impl AsRef<Path>) -> String {
@@ -232,7 +282,7 @@ pub fn demangle(names: &[String]) -> std::collections::HashMap<String, String> {
     }
     let mut c = std::process::Command::new(tool);
     c.arg("--simplified");
-    if let Some(o) = output_with_input(&mut c, (v.join("\n") + "\n").as_bytes(), std::time::Duration::from_secs(60)) {
+    if let Some(o) = crate::devlife::output_within_input(&mut c, (v.join("\n") + "\n").as_bytes(), std::time::Duration::from_secs(60)) {
         for (n, d) in v.iter().zip(String::from_utf8_lossy(&o.stdout).split('\n')) {
             if !d.is_empty() {
                 out.insert(n.clone(), d.to_string());
@@ -240,37 +290,6 @@ pub fn demangle(names: &[String]) -> std::collections::HashMap<String, String> {
         }
     }
     out
-}
-
-/// A command's output with `input` on its stdin, for up to `limit` (killed then: None)
-pub fn output_with_input(cmd: &mut std::process::Command, input: &[u8], limit: std::time::Duration) -> Option<std::process::Output> {
-    use std::io::{Read, Write};
-    use std::process::Stdio;
-    let mut c = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
-    let (mut sin, data) = (c.stdin.take()?, input.to_vec());
-    std::thread::spawn(move || sin.write_all(&data));
-    fn read<R: Read + Send + 'static>(r: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
-        std::thread::spawn(move || {
-            let mut b = vec![];
-            if let Some(mut r) = r {
-                let _ = r.read_to_end(&mut b);
-            }
-            b
-        })
-    }
-    let (o, e) = (read(c.stdout.take()), read(c.stderr.take()));
-    let t0 = std::time::Instant::now();
-    loop {
-        if let Ok(Some(status)) = c.try_wait() {
-            return Some(std::process::Output { status, stdout: o.join().unwrap_or_default(), stderr: e.join().unwrap_or_default() });
-        }
-        if t0.elapsed() >= limit {
-            let _ = c.kill();
-            let _ = c.wait();
-            return None;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
 }
 
 /// Python's json.dumps of a string with ensure_ascii (non-ASCII as \uXXXX, surrogate pairs above the BMP)

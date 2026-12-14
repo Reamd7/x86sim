@@ -3,25 +3,27 @@
 //!   capacitor     the web build (`<pm> run build`, when the app has one), then `npx cap add ios` once and
 //!                 `npx cap sync ios`; an Ionic starter without @capacitor/ios gets it at its @capacitor/core version
 //!                 (as `ionic capacitor add ios` does). The Xcode project is ios/App (capacitor.config.json's ios.path).
-//!   cordova       `cordova prepare ios` (the app's own cordova CLI, else npx's); the Xcode project is platforms/ios.
+//!   cordova       `cordova prepare ios` (the app's own cordova CLI, or its workspace root's, else npx's); the Xcode
+//!                 project is platforms/ios.
 //!   nativescript  `x86sim tool ns prepare ios` (ns, below); the Xcode project is platforms/ios.
 //!   godot         the Godot editor's headless export into build/godot-ios; an iOS device build (the template's simulator
 //!                 library is x86_64 only), converted for the simulator by x86Sim at install.
 //!   unity         the Unity editor's export into build/unity-ios (IL2CPP, arm64 simulator), made buildable on Linux.
 //!                 X86SIM_UNITY_DEVICE=1: an iOS device export and build instead, converted for the simulator at install
 //!                 (a game whose packages ship device-only iOS plugins does not link for the simulator, with Xcode either).
+use super::js::node_module;
 use super::{path_first, titled, xcode, Say};
 use crate::dev::project::{has_dep, package_json, shell_native_dir};
-use crate::dev::setup::pods::{bin_dir as pod_bin, pod, pod_home, tempdir};
+use crate::dev::setup::pods::{bin_dir as pod_bin, pod, pod_home};
 use crate::dev::tools::{self, Place};
-use crate::dev::{assets, data_dir, pins, stream, Kind};
+use crate::dev::{assets, data_dir, pins, stream, tempdir, Kind};
 use anyhow::{bail, Context, Result};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// The shell's step, then the Xcode project's build: the .app
-pub fn build(d: &Path, kind: Kind, platform: &str, device: bool, release: bool, say: Say) -> Result<PathBuf> {
+pub fn build(d: &Path, kind: Kind, platform: &str, device: bool, release: bool, settings: &[String], say: Say) -> Result<PathBuf> {
     anyhow::ensure!(platform == "ios", "{kind} apps build for iPhone and iPad devices here (not {platform})");
     let device = device || kind == Kind::Godot || (kind == Kind::Unity && std::env::var("X86SIM_UNITY_DEVICE").is_ok_and(|v| v == "1"));
     prepare(d, kind, device, say)?;
@@ -30,7 +32,7 @@ pub fn build(d: &Path, kind: Kind, platform: &str, device: bool, release: bool, 
     // Debug or Release, as before (every shell's generated project has both); not the scheme's own configuration, as for
     // an Xcode project: what each export's scheme runs was not checked
     let config = if release { "Release" } else { "Debug" };
-    xcode::build(&native, platform, device, Some(config), say).map_err(|e| e.context("the Xcode project's build"))
+    xcode::build(&native, platform, device, Some(config), settings, say).map_err(|e| e.context("the Xcode project's build"))
 }
 
 /// The CocoaPods wrapper first on PATH, for CLIs that run `pod install`
@@ -51,7 +53,7 @@ fn prepare(d: &Path, kind: Kind, device: bool, say: Say) -> Result<()> {
         Kind::Unity => return unity_export(d, &native, device, say),
         _ => {}
     }
-    let js = super::pods::node_modules(d, say)?;
+    let js = super::js::node_modules(d, say)?;
     let pm = js.pm.as_str();
     let mut pj = package_json(d).unwrap_or_default();
     let cmd = |args: &[&str]| {
@@ -81,8 +83,10 @@ fn prepare(d: &Path, kind: Kind, device: bool, say: Say) -> Result<()> {
             titled(c, &format!("cap {verb} ios"), say)
         }
         Kind::Cordova => {
-            let local = d.join("node_modules/.bin/cordova");
-            let mut c = if local.exists() { js.cmd(&local) } else { cmd(&["npx", "--yes", "cordova"]) };
+            let mut c = match node_module(d, ".bin/cordova") {
+                Some(local) => js.cmd(local),
+                None => cmd(&["npx", "--yes", "cordova"]),
+            };
             // prepare adds the platform package.json lists when it is missing, then copies www/ and config.xml
             c.args(["prepare", "ios", "--no-telemetry"]).current_dir(d);
             with_pod(&mut c);
@@ -379,16 +383,17 @@ pub fn libtool(argv: Vec<OsString>) -> Result<i32> {
 
 // --- NativeScript ---------------------------------------------------------------------------------------------------
 
-/// The NativeScript CLI (`ns`) on Linux for iOS, in DIR (the app's): its own CLI (node_modules/.bin/ns), else npx's,
+/// The NativeScript CLI (`ns`) on Linux for iOS, in DIR (the app's): its own CLI (node_modules/.bin/ns, found as Node
+/// finds packages: the app's, or a workspace root's above it), else npx's,
 /// with tools/dev/shells/nativescript/ns-linux.js preloaded (the CLI's macOS-only gates on the iOS platform), the bin
 /// tools (xcodebuild -version, xcode-select, xcrun) and the CocoaPods / Flutter shims first on PATH, and CocoaPods' Ruby
 /// (the xcodeproj gem the CLI merges xcconfigs with; pod for plugins with a Podfile). After a successful prepare /
 /// platform add for iOS: the Linux metadata generator in, the project's file references typed (ns_fix). `ns build ios`
 /// calls xcodebuild before that fix: build with x86sim dev build after `ns prepare ios`.
 pub fn ns(dir: &Path, args: &[String], say: Say) -> Result<i32> {
-    let local = dir.join("node_modules/.bin/ns");
-    let mut c = Command::new(if local.is_file() { local.as_path() } else { Path::new("npx") });
-    if !local.is_file() {
+    let local = node_module(dir, ".bin/ns");
+    let mut c = Command::new(local.as_deref().unwrap_or(Path::new("npx")));
+    if local.is_none() {
         c.args(["--yes", "nativescript"]);
     }
     c.envs(crate::dev::env()).args(args).current_dir(dir);

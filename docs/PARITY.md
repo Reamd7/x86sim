@@ -36,7 +36,7 @@ entitlement-gated services) is not counted as an x86Sim gap.
 | Feature | x86Sim | Rating | Verified |
 |---|---|---|---|
 | Install a simulator `.app` | `x86sim install`, MCP `app_install`, drop on the hub's Devices page | same | regression apps, sdkcov |
-| Install a device build (`.ipa`, `.xcarchive`, device `.app`) | converted on install: Mach-O platform retagged, `Info.plist` platform keys, ad-hoc re-sign keeping entitlements | better (simctl installs simulator builds only) | `tests/apps/build-ipa.sh` fixture (embedded fat framework, entitlements) |
+| Install a device build (`.ipa`, `.xcarchive`, device `.app`) | converted on install: Mach-O platform retagged, `Info.plist` platform keys, ad-hoc re-sign keeping entitlements; Metal libraries keep their device triple and get the simulator's when loaded (libsimshim) | better (simctl installs simulator builds only) | `tests/apps/build-ipa.sh` fixture (embedded fat framework, entitlements) |
 | App Store downloads | refused: FairPlay-encrypted | same (neither runs them) | refused in code (`LC_ENCRYPTION_INFO` cryptid 1) |
 | Launch with arguments, environment, `--console`, `--terminate-running-process` | `x86sim launch` (`SIMCTL_CHILD_*` too) | same | regression apps |
 | Wait for a debugger (`-w`) | the app waits; `x86sim debug --launch` launches it stopped before dyld and attaches | same | `tests/lldb/run.sh` |
@@ -53,7 +53,7 @@ performance metrics); repetitions, retries, time limits, test plan configuration
 | Instruments: Time Profiler (CPU) | `x86sim profile`, MCP `profile_start` / `profile_stop`, the viewer's Profile button: the translator samples the app's threads by CPU time (`perf_event_open`, `prof.cpp`), stacks from frame pointers, symbolicated against the dyld cache and the app; speedscope, Firefox Profiler or a text top-N per thread | close: times are of the translated x86-64 code (relative costs differ from a device), frame-pointer stacks only, natively run library functions are one frame, no kernel time, no dispatch queue names | `tests/profile/run.sh` (busy test app: its hot function on top; Settings scrolling), also on iPad, Apple TV, Apple Watch and Vision Pro (2026-11-24) |
 | Instruments (other instruments: Allocations, Leaks, ...), Memory Graph, view debugger | none | gap | |
 | Crash reports | `x86sim logs BUNDLEID`: the last crash, symbolicated against the dyld cache and the app; why an app aborted (`abort_with_reason` / `abort_with_payload` text, dyld's halts) in `app_launch`'s error, `app-state` and `logs` | close: the translator's guest backtrace, not Apple's `.ips` report | on phones; `tests/apps/x86dyldfail` |
-| App `os_log` / `Logger` / signposts | every process logs as on Apple: the runtime's `logd` stores, `diagnosticd` streams live (`OSLogStore`, `x86sim spawn log stream`, testmanagerd's signpost listener: `XCTApplicationLaunchMetric`); also `x86sim log stream --app`, `x86sim logs BUNDLEID` | same | sdkcov `OSLog` check, XCTest parity `probe-ui` (testLaunchPerformance) |
+| App `os_log` / `Logger` / signposts | every process logs as on Apple: the runtime's `logd` stores, `diagnosticd` streams live (`OSLogStore`, `x86sim spawn log stream`, testmanagerd's signpost listener: `XCTApplicationLaunchMetric`); also `x86sim log stream\|show --process\|--app`, `x86sim logs BUNDLEID` | same | sdkcov `OSLog` check, XCTest parity `probe-ui` (testLaunchPerformance) |
 | Sandboxing | simulator processes are not sandboxed | gap (sandbox extensions are dummy tokens; see [WORKAROUNDS.md](WORKAROUNDS.md)) | |
 
 ## Simulated hardware and system features
@@ -70,7 +70,7 @@ performance metrics); repetitions, retries, time limits, test plan configuration
 | Face ID / Touch ID / Optic ID | `biometric enroll\|unenroll\|match\|nomatch`, MCP `sim_biometric` | same | inputs.sh |
 | Location (point, route, scenarios) | `x86sim location`, as `simctl location`; MCP `sim_location` | same | sdkcov location checks |
 | Push notifications | `x86sim push`, MCP `sim_push` | same | inputs.sh push |
-| Privacy grants | `x86sim privacy`, MCP `sim_privacy` | same | |
+| Privacy grants | `x86sim privacy`, MCP `sim_privacy` | same; plus `alarmkit` (AlarmKit's own store in mobiletimerd), which `simctl privacy` lacks: on both simulators an app's `requestAuthorization()` is refused without a prompt, and the grant is how to test its alarms | alarmkit: grant, revoke, reset on an iPhone 17 Pro, iOS 27.2 (2026-12-14) |
 | Game controller | `x86sim gamepad`, MCP `sim_gamepad` | same | inputs.sh |
 | iPad pointer and trackpad | `pointer`, `trackpad on\|off`, MCP `sim_pointer`, `sim_system` | close: trackpad gestures are not simulated (as Apple's "Simulate Trackpad"; pinch / pan2 instead) | GCMouse input unreachable on Apple's side too |
 | Digital Crown, watch side button, hand gestures | `crown`, `button side`, `gesture doubletap\|wristflick` | same | |
@@ -83,8 +83,11 @@ performance metrics); repetitions, retries, time limits, test plan configuration
 | Language, region, time zone | `locale`, `timezone` | same (time zone applies at the next boot; a new language restarts SpringBoard as on Apple's simulator, and `locale` returns once the new one takes launches) | on phones |
 | Keychain | `keychain reset` | close: no `add-cert` / `add-root-cert` | reset checked with a probe app |
 | Audio output | every device has audio devices; heard on Linux (PipeWire) with `X86SIM_AUDIO=1` and in the browser view (`x86sim serve`) | close | sdkcov audio checks with `X86SIM_AUDIO=1`; the browser view's sound (a 440 Hz tone from AudioDemo) on iPad, Apple TV, Apple Watch and Vision Pro (2026-11-24) |
+| Recording what a device plays | `x86sim audio record [start\|stop\|status]`, MCP `sim_record_audio`: a WAV of every output stream mixed, with peak / RMS and where there was sound | better: Apple's simulator has no audio recording (`simctl io` records video only) | an app's 1 s 440 Hz AVAudioEngine tone on iOS 27.2, recorded with the CLI and MCP (blocking, and start / tap / stop): the WAV's levels and frequency checked with ffmpeg (2026-12-14) |
 | Microphone | simaudio's microphone | same, or better than a Mac without an input device | sdkcov P12 |
 | Cameras | none | same (Apple's simulator has none) | sdkcov |
+| Motion sensors (`CMMotionManager`) | off by default, as Apple's (no sensor available); with the device feature `motion`, accelerometer, gyro, magnetometer and device motion in third-party apps from `x86sim motion set` / `play` (host/simmotion) | better: Apple's simulator has none | off: sdkcov CoreMotion (= Apple); on: a probe app reading every sensor by push and pull |
+| Bluetooth LE | off by default, as Apple's (`CBManager` `.unsupported`); with the device feature `bluetooth`, virtual peripherals from JSON (`x86sim bluetooth`, host/bluetoothsim): scan, connect, GATT reads, writes, notifications, and apps' `CBPeripheralManager` (iOS) | better: Apple's simulator has no Bluetooth | off: sdkcov CoreBluetooth (= Apple); on: a probe app scanning, connecting, reading and getting notifications |
 | Accelerometer, gyroscope, Apple Pencil input | none | gap for Pencil input (unverified on Apple's side); motion sensors: unverified on Apple's side | PencilKit canvas checked with a finger stroke |
 | External displays, CarPlay | one built-in display | gap (Simulator.app: I/O > External Displays) | |
 | Networking, DNS | Linux's network | same | regression apps, sdkcov |
@@ -94,7 +97,7 @@ performance metrics); repetitions, retries, time limits, test plan configuration
 | Siri | the Siri button and feature toggle exist | unverified | |
 | Apple Intelligence (FoundationModels) | through a Mac with Apple Intelligence (`X86SIM_FM_RELAY`) | same requirement as Apple's simulator; without a Mac: "not ready" | sdkcov with the relay (iPad = Apple) |
 | Pairing a watch with an iPhone | `x86sim pair WATCH PHONE` (MCP `sim_pair`): both booted, IDS between them (host/pairsimhost), NanoRegistry pairs them, WatchConnectivity works; the iPhone's Watch app shows the watch, draws every Face Gallery preview (Metal faces too) and changes its faces (set as current, edits, Face Gallery's Add) | same answers as Apple's 27.2 pair (messages, application context; userInfo transfers finish and are never delivered on both; a face chosen on the phone shows on the watch in seconds, one chosen on the watch never reaches the phone on both); a pair change applies when the device restarts: the hub and MCP restart booted devices for it (Apple's applies at once, without a reboot) | tests/apps/x86wcpair (`run.sh WATCH PHONE` / `--mac`, `faces.sh WATCH PHONE`, `gallery.sh WATCH PHONE`) |
-| GPU (Metal) | translated to Vulkan (`mtlvk`) on NVIDIA, AMD (RADV) and Intel (ANV); a GPU per device (`x86sim gpu`, MCP `sim_gpu`: auto, one GPU, or `cpu` = lavapipe); software fallback | close: coverage is what metal2vulkan translates ([METAL.md](METAL.md)); some Metal features abort on Apple's simulator too | sdkcov graphics checks |
+| GPU (Metal) | translated to Vulkan (`mtlvk`) on NVIDIA, AMD (RADV) and Intel (ANV); a GPU per device (`x86sim gpu`, MCP `sim_gpu`: auto, one GPU, or `cpu` = lavapipe); software fallback | close: coverage is what metal2vulkan translates ([METAL.md](METAL.md)); some Metal features abort on Apple's simulator too; fragment functions may read colour attachments (framebuffer fetch), which Apple's simulator compiler refuses; those reads are ordered within a list draw on the lab's GPUs and lavapipe, and unordered within strips, indirect draws and very large draws (METAL.md, Next and known gaps) | sdkcov graphics checks |
 | iCloud sync | none (`x86sim icloud_sync` answers as Apple's simulator without an iCloud account) | gap | |
 
 ## simctl commands
@@ -114,8 +117,8 @@ The `appinfo` to `darwinup` rows: checked against Xcode 27.2's `xcrun simctl` (i
 | `openurl`, `addmedia`, `push`, `privacy`, `location`, `spawn` | same names | same |
 | `ui`, `status_bar`, `pbcopy`, `pbpaste`, `pbsync` | same names | same |
 | `keychain` | `reset` only | close |
-| `io screenshot`, `io recordVideo` | same (`--codec h264\|hevc`); also `record start\|stop`, MCP `sim_record_video` | same; no `io enumerate` |
-| `spawn ... log stream` | `x86sim spawn log stream ...` (the runtime's `log`, live from the phone's diagnosticd; `spawn` takes a path in the runtime or a name in its PATH, as simctl); also `x86sim log stream --app\|--process` | same |
+| `io screenshot`, `io recordVideo` | same (`--codec h264\|hevc`); also `record start\|stop`, MCP `sim_record_video`. Recording encodes with ffmpeg: NVENC when a one-frame test encode works, else libx264 / libx265 (`X86SIM_RECORD_ENCODER=<ffmpeg encoder>` picks one) | close: no `io enumerate`; the default codec is h264 (Apple: hevc), and an existing file is overwritten without `--force` |
+| `spawn ... log stream` | `x86sim spawn log stream ...` (the runtime's `log`, live from the phone's diagnosticd; `spawn` takes a path in the runtime or a name in its PATH, as simctl); also `x86sim log stream\|show [--process NAME] [--match TEXT]` (the same `log`, its errors without the translator's lines) | same |
 | `runtime list / add / delete` | `x86sim runtime list\|fetch\|delete` (downloads from Apple's catalogue) | same |
 | `appinfo` | same name and arguments, MCP `sim_appinfo` | same: Apple's keys, values and Foundation's formatting (CFBundleName from the bundle's InfoPlist strings, IsDeveloperApp / IsRemovable for installed apps, SBAppTags, file URLs); paths are this computer's. Off device: 405, exit 149 |
 | `getenv` | same, MCP `sim_getenv` | same: launchd_sim's environment (the device's sim.env), booted or not; a name it lacks: `'X' not found` on stderr, exit 0 |

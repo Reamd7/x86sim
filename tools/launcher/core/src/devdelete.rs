@@ -88,32 +88,6 @@ fn launcher_removes_workdirs() -> bool {
     })
 }
 
-/// Removes a folder of this user's that has folders without permissions in it (overlayfs's work dir, made in the
-/// user's own namespace): each opened up (u+rwx) on the way down, then removed. Links are not followed; a folder of
-/// another user's in there fails it.
-fn remove_own_tree(p: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    fn open_up(p: &Path, uid: u32) -> std::io::Result<()> {
-        let m = p.symlink_metadata()?;
-        if !m.is_dir() {
-            return Ok(());
-        }
-        if m.uid() != uid {
-            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
-        }
-        if m.mode() & 0o700 != 0o700 {
-            std::fs::set_permissions(p, std::fs::Permissions::from_mode((m.mode() | 0o700) & 0o7777))?;
-        }
-        for e in std::fs::read_dir(p)? {
-            open_up(&e?.path(), uid)?;
-        }
-        Ok(())
-    }
-    // SAFETY: getuid has no preconditions
-    open_up(p, unsafe { libc::getuid() })?;
-    std::fs::remove_dir_all(p)
-}
-
 /// Removes the work folder as root through the setuid launcher. DPREFIX names the prefix the folder belongs to
 /// (gone already, or not: the launcher does not look at it).
 fn launcher_remove_workdir(w: &Path) -> Result<()> {
@@ -139,7 +113,7 @@ fn remove_workdir(w: &Path, privileged: bool) -> Result<()> {
     }
     anyhow::ensure!(safe_workdir(w), "refusing to remove {} as root: not a prefix work folder in {}", w.display(), scratch().display());
     // all of it the user's (an overlay of the user's own namespace): no root needed
-    if remove_own_tree(w).is_ok() || w.symlink_metadata().is_err() {
+    if instance::remove_own_tree(w).is_ok() || w.symlink_metadata().is_err() {
         return Ok(());
     }
     if launcher_removes_workdirs() {
@@ -207,7 +181,7 @@ pub fn delete(inst: &Instance, stop: bool, privileged: bool) -> Result<Deleted> 
     Ok(Deleted { phone: inst.name.clone(), stopped, removed, freed_bytes: freed, left, ..Default::default() })
 }
 
-/// `x86sim device prune --json`: the LaunchAngels folders of deleted devices
+/// `x86sim device prune --json`: the LaunchAngels folders and overlay work folders of deleted devices
 #[derive(Debug, Clone, Serialize, Default, schemars::JsonSchema)]
 pub struct Pruned {
     pub schema: crate::json::Schema<1>,
@@ -218,6 +192,9 @@ pub struct Pruned {
     /// listed)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stopped: Vec<PathBuf>,
+    /// prefix work folders whose prefix is gone ([`prune_workdirs`])
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workdirs: Vec<PathBuf>,
 }
 
 /// Stops the phones that run with no device (`instance::orphans`: a pool clone cut short, a folder removed under a
@@ -242,7 +219,7 @@ pub struct Angels {
 
 /// The device an angels folder belongs to: its plists' StandardOutPath is <device>/data/var/log/<label>.log as the
 /// phone sees it
-fn angels_owner(dir: &Path) -> Option<PathBuf> {
+pub(crate) fn angels_owner(dir: &Path) -> Option<PathBuf> {
     std::fs::read_dir(dir).ok()?.flatten().find_map(|e| {
         let v = plist::Value::from_file(e.path()).ok()?;
         let out = v.as_dictionary()?.get("StandardOutPath")?.as_string()?;
@@ -272,6 +249,8 @@ pub fn orphan_angels() -> Vec<Angels> {
                 (_, Some(x)) => (x, false),
                 _ => continue,
             };
+            // (after the device path's hash: crate::mksimdevice::angels_dir)
+            let name = name.split_once('-').filter(|(h, _)| h.len() == 8 && h.bytes().all(|b| b.is_ascii_hexdigit())).map_or(name, |(_, n)| n);
             let path = e.path();
             if name.is_empty() || name.contains('/') || !path.symlink_metadata().is_ok_and(|m| m.is_dir()) || live.contains(name) {
                 continue;
@@ -296,6 +275,18 @@ pub fn prune_angels(dry_run: bool) -> Result<Vec<Angels>> {
         for a in &v {
             std::fs::remove_dir_all(&a.path).with_context(|| format!("removing {}", a.path.display()))?;
         }
+    }
+    Ok(v)
+}
+
+/// Removes the overlay work folders in the scratch whose prefix is gone (`<scratch>/a64prefix-<name>.workdir`, a
+/// deleted device's: [`safe_workdir`]), root-owned ones through the launcher, never with a password prompt (#449); with
+/// `dry_run` only lists them
+pub fn prune_workdirs(dry_run: bool) -> Result<Vec<PathBuf>> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(scratch()).into_iter().flatten().flatten().map(|e| e.path()).filter(|w| safe_workdir(w) && w.with_extension("").symlink_metadata().is_err()).collect();
+    v.sort();
+    if !dry_run {
+        v.iter().try_for_each(|w| remove_workdir(w, false))?;
     }
     Ok(v)
 }
@@ -326,21 +317,6 @@ mod tests {
         assert!(!safe_workdir(&sc.join("jc-24B8117.workdir")));
         // a missing folder is not one either (nothing to run pkexec for)
         assert!(!safe_workdir(&sc.join("a64prefix-does-not-exist-zz.workdir")));
-    }
-
-    #[test]
-    fn own_tree_without_permissions_goes() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = std::env::temp_dir().join(format!("x86sim-workdir-{}", std::process::id()));
-        // overlayfs's: <workdir>/private/work/work, mode 000, with a folder in it
-        let w = d.join("private/work/work");
-        std::fs::create_dir_all(w.join("x/y")).unwrap();
-        std::os::unix::fs::symlink("/", w.join("x/root")).unwrap();
-        std::fs::set_permissions(w.join("x"), std::fs::Permissions::from_mode(0o000)).unwrap();
-        std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o000)).unwrap();
-        assert!(std::fs::remove_dir_all(&d).is_err());
-        remove_own_tree(&d).unwrap();
-        assert!(d.symlink_metadata().is_err());
     }
 
     #[test]
