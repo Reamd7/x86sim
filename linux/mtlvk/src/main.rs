@@ -63,6 +63,9 @@ pub fn open_device() -> Result<(Device, gpus::Gpu), String> {
     let gpu = all.swap_remove(pick);
     eprintln!("mtlvk: GPU {} ({}, {}, {}) id {} [asked: {want}]", gpu.name, gpu.kind, gpu.driver, gpu.pci(), gpu.uuid);
     let physical = physical.swap_remove(pick);
+    if let Ok(c) = physical.check() {
+        eprintln!("mtlvk: colour attachment reads ([[color(n)]]): {}", fetch_form(&c));
+    }
     let mut o = DeviceOptions::default();
     let dir = std::env::var_os("MTLVK_PIPELINE_CACHE").map(std::path::PathBuf::from).or_else(|| {
         let base = std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".cache")))?;
@@ -75,6 +78,20 @@ pub fn open_device() -> Result<(Device, gpus::Gpu), String> {
     let device = Device::new(&physical, o).map_err(|e| format!("device: {e}"))?;
     conn::grant_indices(&device)?;
     Ok((device, gpu))
+}
+
+/// How the runtime reads a fragment function's colour attachment on a device of capabilities `c`, the form its floor
+/// chose (metal2vulkan-runtime's README, Attachment reads), and whether it orders the fragments of one draw.
+fn fetch_form(c: &metal2vulkan_runtime::floor::Capabilities) -> &'static str {
+    match (c.tile_image_color_read, c.local_read, c.local_read_multisampled, c.feedback_loop) {
+        (true, ..) => "coherent tile images, ordered within a draw",
+        (_, true, true, _) => "local reads, in place; list draws drawn one primitive at a time, ordered",
+        (_, true, false, _) => {
+            "local reads, in place; list draws drawn one primitive at a time, ordered (multisampled passes: the feedback loop, unordered within a draw)"
+        }
+        (_, _, _, true) => "the feedback loop, unordered within a draw",
+        _ => "render pass objects, in place where the target allows; list draws drawn one primitive at a time, ordered",
+    }
 }
 
 /// x86Sim RAM 2/8/14: every MTLVK_TRIM_EVERY seconds (default 5; 0 = never), give back what this process holds and
