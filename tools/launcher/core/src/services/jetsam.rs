@@ -9,11 +9,11 @@
 //! - UI services (Spotlight, DockFolderViewService) showing nothing, after UISVC s;
 //! - idle-exit daemons (tracked, clean, CPU-idle) after IDLE s, HOT ones after IDLE_HOT s while an app is in front or
 //!   the phone was touched lately; DEMAND daemons and .xpc services likewise; DIRTY_OK ones even dirty after DIRTY_IDLE s.
-//!   After an XCTest runner, keep the foreground grace for IDLE s. A pool still in use at expiry can renew it up to
-//!   IDLE_HOT or MAX. The daemon's own idle clock keeps running throughout.
 //!
 //! Each quick relaunch after a kill doubles the grace (up to MAX s); a daemon back within INSTANT s twice is kept.
-//! TEST_SVC daemons are not reclaimed while an `x86sim test` run holds the device (then after IDLE s from its end).
+//! TEST_SVC daemons are not reclaimed while an `x86sim test` run holds the device (then after IDLE s from its end), and
+//! other clean daemons have IDLE_HOT's grace then, as with an app in front: a target's teardown, the uninstall and the
+//! next target's install do not reclaim (and relaunch) at once every daemon that went idle during the run.
 //! Inputs, from Darling's libsystem_kernel: private/var/run/x86sim-suspended/<pid> and x86sim-jetsam/<pid> ("<band>
 //! <dirty flags: 1 tracked, 2 idle exit, 4 dirty> <user data> <darwin bg> <role>"). The policy runs over a [`World`]:
 //! the phone ([`Live`]) or a recorded scenario (`--simulate`, tests/cli/jetsam-guards.py).
@@ -109,10 +109,6 @@ pub struct Front {
 pub trait World {
     fn now(&mut self) -> f64;
     fn procs(&mut self) -> Procs;
-    /// A leased or resetting pool member. Recorded sweeps never query the host queue.
-    fn pool_busy(&self) -> bool {
-        false
-    }
     /// the suspended (false) or jetsam (true) marks
     fn marks(&mut self, jetsam: bool) -> Marks;
     fn ask_front(&mut self, pids: &[i64]);
@@ -426,10 +422,6 @@ impl Live {
 }
 
 impl World for Live {
-    fn pool_busy(&self) -> bool {
-        self.cfg.data.parent().and_then(crate::queue::get).is_some_and(|h| !h.pool.is_empty() && h.slot(now()))
-    }
-
     fn now(&mut self) -> f64 {
         now()
     }
@@ -535,8 +527,6 @@ pub struct Jetsam {
     start: f64,
     warned: f64,
     front_asked: f64,
-    test_grace_until: f64,
-    test_grace_limit: f64,
     plists: HashMap<String, Option<plist::Dictionary>>,
     runner: HashMap<String, bool>,
     /// executable -> quick relaunches (each doubles its grace)
@@ -667,22 +657,6 @@ impl Jetsam {
         }
     }
 
-    // Clean services can already be past IDLE when a runner exits. Keep the
-    // foreground grace through teardown and a following pool install, without
-    // resetting idle times. Consult the queue only at an interval boundary.
-    fn test_grace(&mut self, now: f64, testing: bool, pool_busy: impl FnOnce() -> bool) {
-        let interval = self.cfg.k("IDLE");
-        if testing {
-            self.test_grace_limit = now + self.cfg.k("IDLE_HOT").min(self.cfg.k("MAX"));
-        } else if now < self.test_grace_until || now >= self.test_grace_limit || interval <= 0.0 {
-            return;
-        } else if !pool_busy() {
-            self.test_grace_limit = 0.0;
-            return;
-        }
-        self.test_grace_until = (now + interval).min(self.test_grace_limit);
-    }
-
     fn grace(&self, exe: &str, base: f64) -> f64 {
         self.cfg.k("MAX").min(base * 2f64.powi(self.kills.get(exe).copied().unwrap_or(0)))
     }
@@ -784,9 +758,6 @@ impl Jetsam {
         app_rows.retain(|i| !runners.contains(i));
         let testing = !runners.is_empty();
         let mut fg_app = testing;
-        if !status {
-            self.test_grace(now, testing, || w.pool_busy());
-        }
         if testing {
             app_rows.iter().for_each(|i| self.seen.get_mut(&rows[*i].key).unwrap().bg = None);
         }
@@ -905,10 +876,9 @@ impl Jetsam {
             }
             // clean since its last dirty flip and since it was seen idle
             let since = jm.0.max(*st.clean.get_or_insert(now));
-            let base = match (dirty & 4 != 0, fg_app || (self.cfg.hot.contains(name) && warm)) {
+            let base = match (dirty & 4 != 0, fg_app || tests_active || (self.cfg.hot.contains(name) && warm)) {
                 (true, _) => self.cfg.k("DIRTY_IDLE").max(if fg_app { self.cfg.k("IDLE_HOT") } else { 0.0 }),
                 (false, true) => self.cfg.k("IDLE_HOT"),
-                (false, false) if now < self.test_grace_until => self.cfg.k("IDLE_HOT").max(self.cfg.k("IDLE")),
                 (false, false) => self.cfg.k("IDLE"),
             };
             let g = self.grace(&r.exe, base);
@@ -1177,66 +1147,6 @@ mod tests {
     }
 
     #[test]
-    fn only_a_pool_busy_at_expiry_can_extend_test_grace() {
-        let mut cfg = Config { knobs: KNOBS.into_iter().collect(), ..Default::default() };
-        cfg.knobs.insert("IDLE", 20.0);
-        cfg.knobs.insert("MAX", 55.0);
-        let mut j = Jetsam::new(cfg, 0.0);
-        let no_lookup = || panic!("unexpected queue lookup");
-        j.test_grace(1000.0, false, no_lookup);
-        j.test_grace(1001.0, true, no_lookup);
-        j.test_grace(1020.0, false, no_lookup);
-        j.test_grace(1021.0, false, || true);
-        assert_eq!(j.test_grace_until, 1041.0);
-        j.test_grace(1040.0, false, no_lookup);
-        j.test_grace(1041.0, false, || true);
-        assert_eq!(j.test_grace_until, 1056.0);
-        j.test_grace(1056.0, false, no_lookup);
-        j.test_grace(1060.0, true, no_lookup);
-        j.test_grace(1080.0, false, || false);
-        j.test_grace(1081.0, false, no_lookup);
-        assert_eq!(j.test_grace_until, 1080.0);
-    }
-
-    #[test]
-    fn clean_daemons_keep_bounded_grace_across_runner_exit() {
-        let mut cfg = Config { knobs: KNOBS.into_iter().collect(), daemons: true, ..Default::default() };
-        cfg.knobs.insert("IDLE", 20.0);
-        cfg.knobs.insert("IDLE_HOT", 60.0);
-        let sweep = |j: &mut Jetsam, now, runner| {
-            let mut procs = vec![(1, 101, "/usr/libexec/exampled".into(), 1.0, 0.0)];
-            if runner {
-                procs.push((2, 102, "/Demo-Runner.app/Demo-Runner".into(), 2.0, 0.0));
-            }
-            let s = Sweep {
-                now, procs, jetsam: Some(vec![(1, 5.0, vec![0, 3])]), susp: Some(vec![]), front: None, fresh: None,
-                start_of: HashMap::new(), status: false, verbose: false,
-            };
-            j.sweep(&mut Simulated { cfg: cfg.clone(), s, killed: vec![] }, false, false)
-        };
-        for (runner, expected_exit) in [(false, vec![101]), (true, vec![])] {
-            let mut j = Jetsam::new(cfg.clone(), 0.0);
-            for t in [1000.0, 1010.0] {
-                assert!(sweep(&mut j, t, runner).is_empty());
-            }
-            if runner {
-                assert!(sweep(&mut j, 1032.0, true).is_empty());
-            }
-            assert_eq!(sweep(&mut j, 1034.0, false), expected_exit);
-            if runner {
-                assert!(sweep(&mut j, 1051.0, false).is_empty());
-                assert_eq!(sweep(&mut j, 1052.0, false), [101]);
-            }
-        }
-        // Back-to-back targets do not restart the idle clock.
-        let mut j = Jetsam::new(cfg.clone(), 0.0);
-        for t in [1000.0, 1010.0, 1040.0, 1070.0] {
-            assert!(sweep(&mut j, t, true).is_empty());
-        }
-        assert_eq!(sweep(&mut j, 1072.0, false), [101]);
-    }
-
-    #[test]
     fn names() {
         assert_eq!(name_of("/Volumes/SystemRoot/x/Foo.app/Foo"), "Foo");
         assert_eq!(name_of("/usr/libexec/trustd/"), "trustd");
@@ -1301,10 +1211,12 @@ mod tests {
         };
         assert!(sweep(&mut j, 1000.0, true).is_empty());
         assert!(sweep(&mut j, 1010.0, true).is_empty());
-        assert_eq!(sweep(&mut j, 1050.0, true), [105]);
+        // while the run holds the phone, other clean daemons have IDLE_HOT's grace (600 s), not IDLE's (30 s)
+        assert!(sweep(&mut j, 1050.0, true).is_empty());
+        assert_eq!(sweep(&mut j, 1611.0, true), [105]);
         drop(lock);
-        assert!(sweep(&mut j, 1052.0, false).is_empty());
-        assert_eq!(sweep(&mut j, 1084.0, false), [101, 102, 103, 104]);
+        assert!(sweep(&mut j, 1613.0, false).is_empty());
+        assert_eq!(sweep(&mut j, 1645.0, false), [101, 102, 103, 104]);
         std::fs::remove_dir_all(data).unwrap();
     }
 }
