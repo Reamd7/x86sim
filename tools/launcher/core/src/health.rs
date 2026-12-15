@@ -172,9 +172,14 @@ mod tests {
             }
             h.join().unwrap();
         }
-        // a socket file nobody listens on (indigohid gone)
+        // A concurrent test can have a copy of the listener between fork and exec.
+        // Stop accepting on the socket itself before checking the stale path.
+        use std::os::fd::AsRawFd;
+        // SAFETY: l owns this listening Unix socket throughout the call.
+        assert_eq!(unsafe { libc::shutdown(l.as_raw_fd(), libc::SHUT_RDWR) }, 0);
         drop(l);
-        assert!(matches!(probe_socket(&sock, Duration::from_millis(200)), InputState::Down(w) if w.contains("nothing listens")));
+        let st = probe_socket(&sock, Duration::from_millis(200));
+        assert!(matches!(&st, InputState::Down(w) if w.contains("nothing listens")), "{st:?}");
         // an older indigohid's log
         let log = t.join("x86sim-indigohid.log");
         std::fs::write(&log, "1 indigohid: iPhone (iOS)\n2 SimulatorHID registered (port 0x1)\n3 indigohid: iPhone (iOS)\n").unwrap();
