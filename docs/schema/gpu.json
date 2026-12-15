@@ -20,6 +20,14 @@
           "minimum": 0,
           "type": "integer"
         },
+        "missing": {
+          "default": [],
+          "description": "each item of the Metal translator's floor the device lacks, in the runtime's words; empty when usable (and\nfrom an older GPU helper, which did not name them). `x86sim gpu floor` lists them",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "name": {
           "type": "string"
         },
@@ -47,7 +55,8 @@
         "type",
         "driver",
         "usable",
-        "auto"
+        "auto",
+        "missing"
       ],
       "type": "object"
     }

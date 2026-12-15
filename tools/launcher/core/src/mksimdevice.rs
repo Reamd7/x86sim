@@ -909,6 +909,11 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
         child.put("X86SIM_MOTION_DYLIB", p);
         child.put("X86SIM_MOTION_DIR", dv(data.join("x86sim-motion")));
     }
+    // the virtual haptics device in third-party apps (libsimshim's simshim_haptics.c; x86sim haptics), with the device
+    // feature "haptics" (off by default: no haptics hardware, as in Apple's simulator)
+    if crate::features::load(&dev).enabled("haptics") {
+        child.put("X86SIM_HAPTICS_LOG", dv(data.join("x86sim-haptics.jsonl")));
+    }
     // simcam (the virtual camera in third-party apps that load CMCapture: x86sim camera), dlopened by libsimshim, and
     // the socket of the boot's frame server (x86sim ctl simcam), with the device feature "camera" (off by default: no
     // camera, as in Apple's simulator). iOS only
