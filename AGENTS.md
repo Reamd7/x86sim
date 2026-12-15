@@ -69,14 +69,26 @@ Do not "fix" these by building or committing them; each is deliberate.
   - Whoever puts the commit together adds the trailers: an orchestrating agent for the models it ran, a person for
     work carried over by hand.
   - A commit no AI model touched has none.
-- **End every pull request an AI model helped write with a line naming the models used.**
-- **Hold contributors' pull requests to the same rule.** One whose commits or description lack it gets the
-  `waiting: author` label and is not merged until the commits are amended (`git commit --amend` / `git rebase -i`,
-  adding the trailers), force-pushed, and the description updated. Reviewing it can go ahead meanwhile.
+- **Fill a pull request's "AI credit" section with the same `Co-Authored-By:` lines** as its commits, one per model,
+  and nothing else (no account of who did what).
+- **Don't hold or chase contributors' pull requests for it.** One without the credit is reviewed and merged as usual;
+  reviewers note it to the maintainer, not in the pull request.
 
-## 6. Reuse before you build
+## 6. Start from Apple's simulator
 
-- **Before adding a helper, type, knob or mechanism, search for the one that already does the job** (section 7 is the
+- **x86Sim aims to behave the way Apple's simulator does.** For every issue and pull request, the first question is:
+  what does Apple's simulator do here?
+  - **If Apple's simulator does it,** the goal is to match it, and the fix is measured against it
+    (`tests/apps/sdkcov/ref-mac.sh` runs the same check on a Mac).
+  - **If Apple's simulator doesn't,** say what the change is for and who it helps: something only Linux needs, a tool
+    for agents, a stand-in until the faithful path works. Record it in `docs/PARITY.md` as "better" or "differs", so
+    the difference is a choice rather than an accident.
+  Why: matching Apple keeps x86Sim predictable for the people who test their apps on it, and naming the purpose of
+  each difference keeps the project from growing features nobody asked for.
+
+## 7. Reuse before you build
+
+- **Before adding a helper, type, knob or mechanism, search for the one that already does the job** (section 8 is the
   map), and reuse or extend it. Name what you searched for in the pull request ("Fit" in the template).
   Why: most rejected code re-implemented something the codebase already had (five process-identity helpers, two
   cgroup readers, two device lookups) or put it in the wrong layer.
@@ -87,7 +99,7 @@ Do not "fix" these by building or committing them; each is deliberate.
 - **Fill in the pull request template** (`.github/pull_request_template.md`) completely: what and why, fit, tested,
   docs, AI credit.
 
-## 7. Where things live (read before adding code)
+## 8. Where things live (read before adding code)
 
 Most new code duplicates something already here, or lands in the wrong layer. Before writing a helper, grep for its
 job and check the tables below. If a helper is close but not quite right, extend it. Don't add a second one beside it.
@@ -194,15 +206,17 @@ Paths are relative to `tools/launcher/core/src` (written "core/") unless they st
 - **Reading a file as it grows (a log, a reply):** check `logs::complete_lines` (whole lines, a partial one kept) and
   `openurl::Answers` (a reply in the openurl log).
 
-## 8. Reviewing pull requests
+## 9. Reviewing pull requests
 
 When you review a pull request (yours or anyone's), in this order:
 
-1. **Fit first:** for each new function, type, knob, module or binary, find what already does that job and its
-   canonical home (section 7). Duplicates and wrong layers are findings; when salvaging, move or dedupe them.
-2. **Security:** process kills by pattern or the wrong PID namespace, privilege, `unsafe`, parsing of untrusted input,
+1. **Apple's simulator first:** does Apple's simulator behave this way? If so, does the change match it? If not, is
+   the purpose clear and worth it, and is it in `docs/PARITY.md` (section 6)?
+2. **Fit:** for each new function, type, knob, module or binary, find what already does that job and its
+   canonical home (section 8). Duplicates and wrong layers are findings; when salvaging, move or dedupe them.
+3. **Security:** process kills by pattern or the wrong PID namespace, privilege, `unsafe`, parsing of untrusted input,
    paths, downloads without pins, binaries not built by the project's scripts.
-3. **Test for real** with x86Sim's own tools, before and after (a phone, a build, `x86sim test`), not only CI.
-4. **Docs:** workarounds in `docs/WORKAROUNDS.md`, knobs documented, the user-facing docs updated.
-5. **Large or broad changes** (a new knob, module, service, committed binary or file format, a boot, jetsam or pool
+4. **Test for real** with x86Sim's own tools, before and after (a phone, a build, `x86sim test`), not only CI.
+5. **Docs:** workarounds in `docs/WORKAROUNDS.md`, knobs documented, the user-facing docs updated.
+6. **Large or broad changes** (a new knob, module, service, committed binary or file format, a boot, jetsam or pool
    behaviour change, anything every phone or build runs) go to the maintainer before merging.

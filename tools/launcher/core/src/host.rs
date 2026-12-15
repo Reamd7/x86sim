@@ -107,8 +107,8 @@ impl Catalogue {
 
 /// Apple's catalogue (network; `x86sim runtime list all --json`: every platform), cached in scratch
 pub fn catalogue(refresh: bool) -> Vec<Catalogue> {
-    // a new file name for each new shape, so an older cache (iOS only; no beta / alt_of) is not taken for this one
-    let cache = scratch().join("launcher-runtimes-all-2.json");
+    // a new file name for each new shape, so an older cache (27.x only) is not taken for this one
+    let cache = scratch().join("launcher-runtimes-all-3.json");
     if !refresh {
         if let Some(v) = std::fs::read(&cache).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
             return v;

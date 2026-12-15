@@ -8,6 +8,7 @@
 //! order, which MTLVK_DEVICE=<n> indexes, can change between boots.
 
 use metal2vulkan_runtime::PhysicalDevice;
+use std::io::Write;
 
 pub struct Gpu {
     pub index: usize,
@@ -20,6 +21,8 @@ pub struct Gpu {
     pub uuid: String,
     /// above metal2vulkan-runtime's floor
     pub usable: bool,
+    /// Each item of the floor the device lacks, in the runtime's words (`floor::Missing`'s Display); empty when usable
+    pub missing: Vec<String>,
 }
 
 impl Gpu {
@@ -32,7 +35,7 @@ impl Gpu {
     }
     fn json(&self, auto: bool) -> String {
         format!(
-            "{{\"index\":{},\"id\":{},\"uuid\":{},\"pci\":{},\"name\":{},\"type\":{},\"driver\":{},\"usable\":{},\"auto\":{}}}",
+            "{{\"index\":{},\"id\":{},\"uuid\":{},\"pci\":{},\"name\":{},\"type\":{},\"driver\":{},\"usable\":{},\"auto\":{},\"missing\":[{}]}}",
             self.index,
             json_str(&self.id()),
             json_str(&self.uuid),
@@ -41,7 +44,8 @@ impl Gpu {
             json_str(self.kind),
             json_str(&self.driver),
             self.usable,
-            auto
+            auto,
+            self.missing.iter().map(|m| json_str(m)).collect::<Vec<_>>().join(",")
         )
     }
 }
@@ -175,6 +179,10 @@ pub fn describe(instance: &ash::Instance, physical: &[PhysicalDevice]) -> Vec<Gp
             };
             let s = |c: Result<&std::ffi::CStr, _>| c.map(|c| c.to_string_lossy().into_owned()).unwrap_or_default();
             let (dn, di) = (s(driver.driver_name_as_c_str()), s(driver.driver_info_as_c_str()));
+            let missing: Vec<String> = match p.check() {
+                Ok(_) => Vec::new(),
+                Err(below) => below.missing.iter().map(ToString::to_string).collect(),
+            };
             Gpu {
                 index,
                 name: s(pr.device_name_as_c_str()),
@@ -183,7 +191,8 @@ pub fn describe(instance: &ash::Instance, physical: &[PhysicalDevice]) -> Vec<Gp
                 kind,
                 driver: if di.is_empty() || dn.contains(&di) { dn } else { format!("{dn} {di}") },
                 uuid: uuid_str(&id.device_uuid),
-                usable: p.check().is_ok(),
+                usable: missing.is_empty(),
+                missing,
             }
         })
         .collect()
@@ -231,14 +240,68 @@ pub fn pick(g: &[Gpu], want: &str) -> Option<(usize, Option<String>)> {
 
 /// `mtlvk --list-gpus`: every Vulkan device as a JSON array on stdout (no device is opened)
 pub fn list() -> Result<(), String> {
+    let mut out = own_stdout();
     prepare_loader(true);
     let instance = metal2vulkan_runtime::Instance::new(&[]).map_err(|e| format!("Vulkan instance: {e}"))?;
     let physical = instance.physical_devices().map_err(|e| format!("physical devices: {e}"))?;
     let g = describe(instance.raw().1, &physical);
     let a = auto(&g);
     let rows: Vec<String> = g.iter().map(|x| x.json(Some(x.index) == a)).collect();
-    println!("[{}]", rows.join(",\n "));
-    Ok(())
+    writeln!(out, "[{}]", rows.join(",\n ")).map_err(|e| format!("stdout: {e}"))
+}
+
+/// The process's stdout for mtlvk's own answer, with fd 1 sent to stderr from here on: a Vulkan driver loaded in this
+/// process may print to stdout (Intel's WDDM library under WSL 2's Dozen prints "dllPath = ..." lines while devices are
+/// listed), which would break `--list-gpus`'s JSON for the launcher (core gpu.rs parses all of stdout). Called before
+/// the loader or any driver loads; falls back to the plain stdout where the descriptors cannot be moved.
+fn own_stdout() -> Box<dyn std::io::Write> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: dup / dup2 of the process's standard descriptors, before any other thread starts (main's first steps);
+    // the duplicate is owned by the File alone
+    unsafe {
+        let saved = libc::dup(libc::STDOUT_FILENO);
+        if saved < 0 {
+            return Box::new(std::io::stdout());
+        }
+        if libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO) < 0 {
+            libc::close(saved);
+            return Box::new(std::io::stdout());
+        }
+        Box::new(std::fs::File::from_raw_fd(saved))
+    }
+}
+
+/// `mtlvk --floor`: every Vulkan device and, for one below metal2vulkan-runtime's floor, each item it lacks, one per
+/// line (no device is opened). The way to see how far a driver is from the floor (Mesa's Dozen on WSL 2: select it
+/// with VK_DRIVER_FILES=<dzn_icd json>, issue #362).
+pub fn floor() -> Result<(), String> {
+    let mut out = own_stdout();
+    prepare_loader(true);
+    let instance = metal2vulkan_runtime::Instance::new(&[]).map_err(|e| format!("Vulkan instance: {e}"))?;
+    let physical = instance.physical_devices().map_err(|e| format!("physical devices: {e}"))?;
+    let g = describe(instance.raw().1, &physical);
+    let report = if g.is_empty() { "no Vulkan device\n".to_string() } else { floor_report(&g) };
+    out.write_all(report.as_bytes()).map_err(|e| format!("stdout: {e}"))
+}
+
+fn floor_report(g: &[Gpu]) -> String {
+    let mut o = String::new();
+    for x in g {
+        o.push_str(&format!("{}: {} ({}, {}, {})
+", x.index, x.name, x.kind, x.driver, x.pci()));
+        if x.missing.is_empty() {
+            o.push_str("   above the floor
+");
+        } else {
+            let n = x.missing.len();
+            o.push_str(&format!("   below the floor: lacks {n} item{}
+", if n == 1 { "" } else { "s" }));
+            for m in &x.missing {
+                o.push_str(&format!("   - {m}\n"));
+            }
+        }
+    }
+    o
 }
 
 /// `<socket>.gpu` (mtlvk.sock -> mtlvk.gpu): the device this mtlvk serves on and what it was asked for, so a boot or
@@ -266,7 +329,27 @@ pub fn record(sock: &str, g: &Gpu) {
 mod tests {
     use super::*;
     fn g(index: usize, kind: &'static str, uuid: &str, v: u32, d: u32) -> Gpu {
-        Gpu { index, name: format!("g{index}"), vendor_id: v, device_id: d, kind, driver: String::new(), uuid: uuid.into(), usable: true }
+        Gpu { index, name: format!("g{index}"), vendor_id: v, device_id: d, kind, driver: String::new(), uuid: uuid.into(), usable: true, missing: Vec::new() }
+    }
+    #[test]
+    fn names_what_a_device_lacks() {
+        let mut dozen = g(1, "discrete", "00000000-0000-0000-0000-000000000001", 0x1002, 0x73df);
+        dozen.name = "Microsoft Direct3D12 (AMD Radeon RX 6750 XT)".into();
+        dozen.driver = "Dozen".into();
+        dozen.usable = false;
+        dozen.missing = vec!["Vulkan 1.2.0, below 1.3".into(), "VK_EXT_robustness2".into(), "VkPhysicalDeviceFeatures.logicOp".into()];
+        let l = vec![g(0, "cpu", "6d657361-3236-2e32-2e35-000000000000", 0x10005, 0), dozen];
+        assert_eq!(
+            floor_report(&l),
+            "0: g0 (cpu, , 10005:0000)\n   above the floor\n\
+             1: Microsoft Direct3D12 (AMD Radeon RX 6750 XT) (discrete, Dozen, 1002:73df)\n   below the floor: lacks 3 items\n\
+             \x20  - Vulkan 1.2.0, below 1.3\n   - VK_EXT_robustness2\n   - VkPhysicalDeviceFeatures.logicOp\n"
+        );
+        assert_eq!(
+            l[1].json(false),
+            "{\"index\":1,\"id\":\"00000000-0000-0000-0000-000000000001,1002:73df\",\"uuid\":\"00000000-0000-0000-0000-000000000001\",\"pci\":\"1002:73df\",\"name\":\"Microsoft Direct3D12 (AMD Radeon RX 6750 XT)\",\"type\":\"discrete\",\"driver\":\"Dozen\",\"usable\":false,\"auto\":false,\"missing\":[\"Vulkan 1.2.0, below 1.3\",\"VK_EXT_robustness2\",\"VkPhysicalDeviceFeatures.logicOp\"]}"
+        );
+        assert!(l[0].json(true).ends_with("\"auto\":true,\"missing\":[]}"));
     }
     #[test]
     fn picks() {
