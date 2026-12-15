@@ -479,14 +479,13 @@ fn older(m: &std::fs::Metadata, age: Duration) -> bool {
     m.modified().ok().and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|d| d > age)
 }
 
-fn rm(path: &Path, c: &mut Collected) {
-    if let Ok(m) = std::fs::symlink_metadata(path) {
-        let r = if m.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
-        if r.is_ok() {
-            c.freed += if m.is_dir() { dir_size(path).max(disk(&m)) } else { disk(&m) };
-            c.files += 1;
-        }
+fn rm(path: &Path, c: &mut Collected) -> bool {
+    let Ok(m) = std::fs::symlink_metadata(path) else { return false };
+    let r = if m.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+    if r.is_ok() {
+        c.files += 1;
     }
+    r.is_ok()
 }
 
 /// `dir`'s files named `*.tmp.*` older than TMP_AGE: what a writer that died between create and rename left (a
@@ -575,19 +574,7 @@ pub fn collect_with(p: &Paths, cfg: &Config, thorough: bool, now: &HashSet<Strin
     }
     // images of other keys: only once the current one exists (it is the one every process looks for)
     if p.jc.join(&cur_image).exists() {
-        let before = c.freed;
-        let sizes: u64 = std::fs::read_dir(&p.jc)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| {
-                let n = e.file_name().to_string_lossy().into_owned();
-                !n.starts_with(&cur_image) && !n.contains(".tmp.") && split_name(&n).is_some() && (n.ends_with(".aot") || n.contains(".aot."))
-            })
-            .filter_map(|e| e.metadata().ok().map(|m| disk(&m)))
-            .sum();
         aot::drop_other_images(p, &cur_image);
-        c.freed = before + sizes;
     }
     // the cache dir's own files
     let mut fold: BTreeMap<(String, String), Vec<PathBuf>> = BTreeMap::new(); // (exe, ext) -> old keys' files
@@ -673,12 +660,13 @@ pub fn collect_with(p: &Paths, cfg: &Config, thorough: bool, now: &HashSet<Strin
             rm(&path, &mut c);
         }
     }
+    // Count the current cache by its net shrinkage (a fold also writes new archives).
+    c.kept = dir_size(&p.jc);
+    c.freed = size0.saturating_sub(c.kept);
+    // Stale siblings are outside that measurement.
     if thorough {
         stale_dirs(p, &mut c);
     }
-    c.kept = dir_size(&p.jc);
-    // what the directory shrank by (the per-file sums count shared extents and the new archives twice)
-    c.freed = size0.saturating_sub(c.kept);
     Ok(c)
 }
 
@@ -734,9 +722,9 @@ fn stale_dirs(p: &Paths, c: &mut Collected) {
         }
         let newest = [d.clone(), d.join("aot")].iter().filter_map(|x| std::fs::read_dir(x).ok()).flatten().flatten().filter_map(|e| e.metadata().ok()?.modified().ok()).max();
         if newest.and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|age| age > STALE_DIR_AGE) {
-            let before = c.freed;
-            rm(&d, c);
-            if c.freed > before {
+            let size = if e.file_type().is_ok_and(|t| t.is_dir()) { dir_size(&d) } else { 0 };
+            if rm(&d, c) {
+                c.freed += size;
                 c.dirs.push(n);
             }
         }
@@ -785,6 +773,30 @@ mod tests {
         assert_eq!(c.files, 1);
         assert!(!d.join("hot.tmp.1.ab").exists() && d.join("hot.bin").exists() && d.join("hot.tmp.2.cd").exists());
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn stale_cache_bytes_add_to_the_current_cache_savings() {
+        let root = std::env::temp_dir().join(format!("x86sim-stale-gc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let p = Paths::new(&root.join("jc-current"));
+        let old = root.join("jc-oldtest");
+        let fresh = root.join("jc-freshtest");
+        for d in [&p.jc, &old, &fresh] {
+            std::fs::create_dir_all(d.join("aot")).unwrap();
+            std::fs::write(d.join("aot/image"), [1u8; 8192]).unwrap();
+        }
+        let time = SystemTime::now() - STALE_DIR_AGE - Duration::from_secs(60);
+        for path in [old.join("aot/image"), old.join("aot")] {
+            std::fs::File::open(path).unwrap().set_modified(time).unwrap();
+        }
+        let bytes = disk(&std::fs::metadata(old.join("aot/image")).unwrap());
+        let mut c = Collected { freed: 123, ..Collected::default() };
+        stale_dirs(&p, &mut c);
+        assert_eq!(c.freed, 123 + bytes);
+        assert_eq!(c.dirs, ["jc-oldtest"]);
+        assert!(!old.exists() && fresh.exists() && p.jc.exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
