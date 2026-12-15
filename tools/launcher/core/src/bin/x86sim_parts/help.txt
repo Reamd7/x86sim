@@ -301,7 +301,8 @@ Apps (as xcrun simctl install/uninstall/launch)
                        run a simulator binary in the device (as simctl spawn): its output, its exit status. PROGRAM:
                        a file here (run in place through /Volumes/SystemRoot: the dylibs next to it load), or the
                        runtime's (a path in it, or a name in its PATH: spawn log stream). Host-path arguments (not
-                       in the runtime) go through /Volumes/SystemRoot too
+                       in the runtime) go through /Volumes/SystemRoot too. Past --timeout (default 120 s) it is ended
+                       and the exit status is 1
   appinfo DEVICE BUNDLEID
                        the installed app's information as simctl prints it (bundle, containers, names, versions, type)
   install_app_data DEVICE PATH.xcappdata

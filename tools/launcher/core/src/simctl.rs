@@ -983,7 +983,7 @@ pub fn runtime_program(root: &str, prog: &str) -> Option<String> {
 }
 
 /// Runs a program in the device (InDevice), its stdout + stderr passed to `out` as they come. Its wait status; None
-/// when it outlived `timeout` (a line on `err`; it is left running, as before).
+/// when it outlived `timeout` (then ended as by Ctrl-C, SIGKILL if it stays, and a line on `err`; #572).
 pub fn run_in_device(dev: &Dev, path: &str, args: &[String], env: &Map<String, Value>, timeout: f64, out: &mut dyn FnMut(&[u8]), err: &mut dyn FnMut(&str)) -> Result<Option<i32>> {
     let mut p = InDevice::start(dev, path, args, env, false)?;
     let end = Instant::now() + Duration::from_secs_f64(timeout.max(0.0));
@@ -992,6 +992,7 @@ pub fn run_in_device(dev: &Dev, path: &str, args: &[String], env: &Map<String, V
             return Ok(Some(st));
         }
         if Instant::now() > end {
+            p.interrupt(dev, Duration::from_secs(3), out, err);
             err(&format!("x86sim spawn: still running after {} s (pid {})", timeout as i64, p.pid));
             return Ok(None);
         }
