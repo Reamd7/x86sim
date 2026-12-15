@@ -91,6 +91,7 @@ x86sim get_app_container com.example.myapp data
 x86sim openurl https://example.com
 x86sim push com.example.myapp payload.json    # simulated remote notification
 x86sim privacy grant alarmkit com.example.myapp   # as simctl privacy; alarmkit also (Apple's simctl has no such service)
+x86sim privacy grant passes com.apple.mobilesafari   # Wallet passes from Safari's .pkpass links (Apple's simulator refuses passd's prompt)
 x86sim location set 48.8584,2.2945            # also: routes and scenarios
 x86sim addmedia photo.jpg clip.mov
 x86sim camera set clip.mp4                    # the virtual camera (device feature "camera"): an image, a looped video

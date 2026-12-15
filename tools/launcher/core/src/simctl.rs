@@ -552,7 +552,7 @@ pub fn location_cmd(dev: &Dev, a: &[String], stdin: &mut dyn Read) -> Result<Opt
 
 /// simctl privacy's services
 pub const PRIVACY_SERVICES: &[&str] =
-    &["all", "location", "location-always", "calendar", "contacts", "contacts-limited", "photos", "photos-add", "media-library", "microphone", "motion", "reminders", "siri", "camera", "homekit", "alarmkit"];
+    &["all", "location", "location-always", "calendar", "contacts", "contacts-limited", "photos", "photos-add", "media-library", "microphone", "motion", "reminders", "siri", "camera", "homekit", "alarmkit", "passes"];
 
 /// `x86sim privacy grant|revoke|reset SERVICE [BUNDLEID]` (as simctl privacy), its arguments checked
 pub fn privacy_cmd(dev: &Dev, a: &[String]) -> Result<()> {
