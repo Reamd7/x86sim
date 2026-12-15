@@ -35,7 +35,7 @@ for t in curl tar patch "$CC" "$CXX" strip; do
 	command -v "$t" >/dev/null || { echo "dsc-builder: $t is needed (see the top of build/dsc-builder.sh)" >&2; exit 1; }
 done
 
-PATCH_SHA=$(find "$X/linux/dsc-builder" -type f ! -path '*/target/*' | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-16)
+PATCH_SHA=$(find "$X/linux/dsc-builder" -type f ! -path '*/target/*' ! -path '*/dscbuilder-build/*' | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-16)
 WANT="dyld $DYLD_TAG + $DYLD1323_TAG, patch $PATCH_SHA"
 if [ -f "$DEST/VERSION" ] && [ "$(cat "$DEST/VERSION")" = "$WANT" ] && [ -x "$DEST/x86sim-dsc-builder" ] && [ -x "$DEST/x86sim-dsc-builder-1323" ]; then
 	echo "  dsc-builder $WANT (already there: $DEST)"
