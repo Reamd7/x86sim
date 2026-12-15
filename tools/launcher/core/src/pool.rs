@@ -381,19 +381,56 @@ fn recycle_hung(st: &mut State, lv: &BTreeMap<String, instance::Summary>) {
 
 /// Bundle ids of the apps installed on a phone (its Containers/Bundle/Application/*/*.app), read from the files
 pub fn installed_apps(dev: &Path) -> Vec<String> {
+    app_inventory(dev).0
+}
+
+/// Preserve the best-effort member list, but also report an unreadable path. A partial
+/// template list cannot tell a reset which apps it is safe to remove.
+fn app_inventory(dev: &Path) -> (Vec<String>, Option<PathBuf>) {
     let root = dev.join("data/Containers/Bundle/Application");
-    let mut plists = vec![];
-    for c in std::fs::read_dir(&root).into_iter().flatten().flatten() {
-        for a in std::fs::read_dir(c.path()).into_iter().flatten().flatten() {
-            if a.path().extension().is_some_and(|e| e == "app") {
-                plists.push(a.path().join("Info.plist"));
+    let mut failed = None;
+    let mut ids = vec![];
+    let entries = |dir: &Path, failed: &mut Option<PathBuf>| {
+        let mut v = vec![];
+        match std::fs::read_dir(dir) {
+            Ok(it) => {
+                for e in it {
+                    match e {
+                        Ok(e) => v.push(e.path()),
+                        Err(_) => *failed = Some(dir.to_owned()),
+                    }
+                }
+            }
+            // A fresh template may never have had any user apps.
+            Err(e) if dir == root && e.kind() == std::io::ErrorKind::NotFound && dev.join("data").is_dir() => {}
+            Err(_) => *failed = Some(dir.to_owned()),
+        }
+        v
+    };
+    for c in entries(&root, &mut failed) {
+        if c.is_file() {
+            continue;
+        }
+        for a in entries(&c, &mut failed) {
+            if a.extension().is_some_and(|e| e == "app") {
+                match crate::apps::bundle_id(&a).filter(|id| !id.trim().is_empty()) {
+                    Some(id) => ids.push(id),
+                    None => failed = Some(a.join("Info.plist")),
+                }
             }
         }
     }
-    let mut v: Vec<String> = plists.iter().filter_map(|p| plist::Value::from_file(p).ok()?.into_dictionary()?.get("CFBundleIdentifier")?.as_string().map(String::from)).collect();
-    v.sort();
-    v.dedup();
-    v
+    ids.sort();
+    ids.dedup();
+    (ids, failed)
+}
+
+fn template_apps(dev: &Path) -> Result<Vec<String>> {
+    let (ids, failed) = app_inventory(dev);
+    if let Some(path) = failed {
+        bail!("cannot read the template's apps at {}", path.display());
+    }
+    Ok(ids)
 }
 
 /// Starts the background reset of a member (marks it resetting). Called under the lock.
@@ -1588,13 +1625,21 @@ fn reset_member(pool: &str, id: &str, mode: &str, apps_at_take: &[String], watch
         clone_into(&t, d.id.strip_prefix("device-a64-").context("not a pool device folder")?, true).map(|_| ())
     };
     let template = instance::find(&format!("device-a64-{}", template_name(pool)));
-    // what a reset keeps on a phone: its template's apps (installed_apps, the same reader). Keeping the apps that were
-    // there when the lease began (apps_at_take) kept an app that an earlier lease had left for good, still running on a
-    // free member (issue #595); those are kept only when the template is gone
-    let keep = |tpl: &str, at_take: &[String]| -> Vec<String> { instance::find(&format!("device-a64-{tpl}")).map(|t| installed_apps(&t.dir)).unwrap_or_else(|| at_take.to_vec()) };
-    let phone_keep = keep(template_name(pool).as_str(), apps_at_take);
-    let watch_keep = keep(watch_template_name(pool).as_str(), watch_apps_at_take);
-    // the apps installed on a device during the lease go (it is running)
+    // Use the template's apps (#595), falling back to the lease only when the template is gone.
+    // Check both inventories before touching either device, including a clean reset's re-clone.
+    let keep = |tpl: Option<&Instance>, at_take: &[String]| -> Result<Vec<String>> {
+        match tpl {
+            Some(t) if matches!(mode, "apps" | "clean") => template_apps(&t.dir),
+            _ => Ok(at_take.to_vec()),
+        }
+    };
+    let phone_keep = keep(template.as_ref(), apps_at_take)?;
+    let watch_keep = if watch.is_some() {
+        keep(instance::find(&format!("device-a64-{}", watch_template_name(pool))).as_ref(), watch_apps_at_take)?
+    } else {
+        vec![]
+    };
+    // Remove apps outside the baseline on a running device.
     let uninstall_new = |d: &Instance, before: &[String]| {
         let now_apps = installed_apps(&d.dir);
         let gone: Vec<String> = now_apps.iter().filter(|a| !before.contains(a)).cloned().collect();
@@ -2093,6 +2138,30 @@ mod tests {
         assert_eq!(ino, std::fs::metadata(&p).unwrap().ino(), "the waiter holds the file at the path, not the removed one");
         drop(waiter.join().unwrap());
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn an_incomplete_template_is_not_an_empty_app_list() {
+        let t = std::env::temp_dir().join(format!("x86sim-pool-inventory-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(t.join("data")).unwrap();
+        assert!(template_apps(&t).unwrap().is_empty());
+        let root = t.join("data/Containers/Bundle/Application");
+        let good = root.join("A/Keep.app");
+        let bad = root.join("B/AlsoKeep.app");
+        std::fs::create_dir_all(&good).unwrap();
+        let mut plist = plist::Dictionary::new();
+        plist.insert("CFBundleIdentifier".into(), "org.example.keep".into());
+        plist::to_file_binary(good.join("Info.plist"), &plist).unwrap();
+        assert_eq!(template_apps(&t).unwrap(), ["org.example.keep"]);
+        std::fs::create_dir_all(&bad).unwrap();
+        assert!(template_apps(&t).is_err());
+        std::fs::write(bad.join("Info.plist"), "bad plist").unwrap();
+        assert!(template_apps(&t).unwrap_err().to_string().contains("AlsoKeep.app/Info.plist"));
+        assert_eq!(installed_apps(&t), ["org.example.keep"]);
+        plist::to_file_xml(bad.join("Info.plist"), &plist).unwrap();
+        assert_eq!(template_apps(&t).unwrap(), ["org.example.keep"]);
+        std::fs::remove_dir_all(t).unwrap();
     }
 
     /// #234: a take that waits on a pool with no devices fails at once (nothing could ever serve it), and leaves no
