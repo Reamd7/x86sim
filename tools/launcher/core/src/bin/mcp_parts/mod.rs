@@ -508,7 +508,13 @@ fn call_json(name: &str, a: &Value) -> anyhow::Result<Answer> {
                          "runtimes": sim::runtimes().into_iter().map(|r| r.0).collect::<Vec<_>>()})));
     }
     if name == "sim_add_device" {
-        let want = a["ios"].as_str().unwrap_or("27.2");
+        // without ios, the runtime `device create` picks (x86sim_core::devices): the model's own build, else the
+        // default iOS runtime when it is installed, else the newest that takes the model (issue #598)
+        let Some(want) = a["ios"].as_str().filter(|v| !v.is_empty()) else {
+            let name = a["name"].as_str().map(str::trim).filter(|n| !n.is_empty());
+            let dev = x86sim_core::devices::create(a["model"].as_str().unwrap_or(""), None, name, &mut std::io::sink())?;
+            return Ok(Answer::Json(json!({ "device": dev })));
+        };
         // Models 2: a runtime limited to some models (iOS 27.2 24B91016s: iPhone Duo only) is taken for those models
         // first and never for others
         let model = a["model"].as_str().unwrap_or("");

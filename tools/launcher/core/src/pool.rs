@@ -871,7 +871,7 @@ pub fn prepare_template(tpl: &Instance, wait_s: u64, log: &mut dyn FnMut(&str)) 
 #[derive(Debug, Clone, Default)]
 pub struct UpOpts {
     pub model: String,
-    /// iOS version / build (as sim_add_device), default 27.2
+    /// iOS version / build (as sim_add_device); empty: the runtime `device create` picks (crate::devices)
     pub os: String,
     pub preset: Option<String>,
     pub reserve_mb: f64,
@@ -943,8 +943,15 @@ pub fn up(pool: &str, n: usize, o: &UpOpts, log: &mut dyn FnMut(&str)) -> Result
         Some(t) => t,
         None => {
             log(&format!("creating {tname} ({model})"));
-            let rt = pick_runtime(&model, if o.os.is_empty() { "27.2" } else { &o.os })?;
-            let d = crate::sim::create_device(&model, &tname, &rt)?;
+            // without --os, the runtime `device create` picks (crate::devices): the model's own build, else the default
+            // iOS runtime when it is installed, else the newest that takes the model; a fixed 27.2 made no pool on a
+            // host that only has a newer runtime (issue #598)
+            let d = if o.os.is_empty() {
+                crate::devices::create(&model, None, Some(tname.as_str()), &mut std::io::sink())?
+            } else {
+                let rt = pick_runtime(&model, &o.os)?;
+                crate::sim::create_device(&model, &tname, &rt)?
+            };
             // only ever a phone dir of ours under var/ (never a path made of a script's report)
             anyhow::ensure!(d == member_dir(&tname), "device create made {} (expected {})", d.display(), member_dir(&tname).display());
             if let Some(p) = &o.preset {
