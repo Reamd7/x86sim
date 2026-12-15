@@ -559,8 +559,11 @@ if (!only || only.some((p) => p.startsWith("viewer"))) {
 // and the page area scrolled into its end leave the window's own scroll at 0 and the app pinned to it; the shell's
 // scroll areas don't bounce or hand the scroll on (overscroll-behavior none)
 {
-  // as the owner again (the viewer checks above came from elsewhere)
+  // as the owner again (the viewer checks above came from elsewhere, and left their link's token in a cookie and
+  // this tab's storage)
   await cdp("Network.setExtraHTTPHeaders", { headers: {} });
+  await cdp("Network.clearBrowserCookies");
+  await ev("sessionStorage.removeItem('x86sim_t')");
   const wheel = (x, y, dy) => cdp("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY: dy });
   const still = "(() => { const r = document.getElementById('main').getBoundingClientRect(); const se = document.scrollingElement; return window.scrollX === 0 && window.scrollY === 0 && se.scrollTop === 0 && se.scrollLeft === 0 && r.top === 0 && r.left === 0 && se.scrollHeight <= se.clientHeight + 1; })()";
   for (const [w, h] of [[1280, 860], [390, 844]]) {
@@ -576,6 +579,35 @@ if (!only || only.some((p) => p.startsWith("viewer"))) {
       await sleep(200);
       ok(await ev(still), `shell-${w}-${p}: the window never scrolls (wheels on the sidebar and past the ends, Tab, scrollIntoView)`, await ev("JSON.stringify({ x: window.scrollX, y: window.scrollY, top: document.getElementById('main').getBoundingClientRect().top })"));
       ok(await ev("['html', 'body', 'main'].every((q) => getComputedStyle(document.querySelector(q)).overscrollBehaviorY === 'none') && (!document.getElementById('pages') || getComputedStyle(document.getElementById('pages')).overscrollBehaviorY === 'none')"), `shell-${w}-${p}: no bounce or scroll hand-off from the shell's scroll areas`);
+      if (p === "phone" && w >= 1024) {
+        // beside the screen the panels are the only thing that scrolls: in a window short enough that they need
+        // their scrollbar (the tools beside the screen still fit), every fold open, the page area has nothing to
+        // scroll (the panels hold their own sr-only text)
+        await vp(w, 560);
+        await ev(`(async () => { for (const b of document.querySelectorAll('#dv-side button[aria-expanded="false"]')) { b.click(); await new Promise((r) => setTimeout(r, 60)); } })()`);
+        await sleep(400);
+        const sz = await ev("(() => { const m = document.querySelector('main'), a = document.getElementById('dv-side'); return { page: [m.clientHeight, m.scrollHeight], panels: [a.clientHeight, a.scrollHeight] }; })()");
+        ok(sz.panels[1] > sz.panels[0] && sz.page[1] <= sz.page[0] + 1, `shell-${w}-${p}: only the panels scroll beside the screen, not the page area too`, JSON.stringify(sz));
+        await vp(w, h);
+      }
+      if (p === "phone" && w < 1024) {
+        // stacked under the screen, the device's panels scroll with the page: a wheel over them moves the page area
+        await ev("document.querySelector('main').scrollTo(0, 1e6)");
+        await sleep(100);
+        const y = await ev(`Math.round(Math.min(${h} - 10, Math.max(document.getElementById('dv-side').getBoundingClientRect().top + 10, 60)))`);
+        const over = await ev(`!!document.elementFromPoint(${w / 2}, ${y})?.closest('#dv-side')`), from = await ev("document.querySelector('main').scrollTop");
+        await wheel(w / 2, y, -300);
+        await sleep(200);
+        const to = await ev("document.querySelector('main').scrollTop");
+        ok(over && from > 0 && to < from, `shell-${w}-${p}: a wheel over the panels under the screen scrolls the page`, JSON.stringify({ y, over, from, to }));
+      }
+      if (p === "phone") {
+        // every fold open, nothing scrolls sideways (the folds' sr-only text sits past truncated cells)
+        await ev(`(async () => { for (const b of document.querySelectorAll('#dv-side button[aria-expanded="false"]')) { b.click(); await new Promise((r) => setTimeout(r, 60)); } })()`);
+        await sleep(400);
+        const side = await ev("JSON.stringify([document.scrollingElement, document.querySelector('main'), document.getElementById('dv-side')].map((e) => { e.scrollLeft = 1e6; const x = e.scrollLeft; e.scrollLeft = 0; return x; }))");
+        ok(side === "[0,0,0]", `shell-${w}-${p}: with every fold open, neither the page nor the panels scroll sideways`, side);
+      }
     }
   }
   await vp(1280, 860);

@@ -4,6 +4,7 @@ use anyhow::{bail, Result};
 use x86sim_core::{gpu, instance};
 
 pub const USAGE: &str = "  gpu [list] [--json]                  the host's GPUs (name, type, driver, id) and the device's GPU
+  gpu floor                            each Vulkan device below the GPU helper's floor, with every item it lacks
   gpu set auto|cpu|NAME|ID|INDEX       the device's GPU, at its next start: auto (the GPU helper's pick), cpu (no
                                        GPU: lavapipe, everything on the CPU), or a GPU by part of its name (nvidia,
                                        amd, 5090), id or list index; devices on the same GPU share one helper";
@@ -26,11 +27,35 @@ pub fn run(phone: Option<instance::Instance>, mut args: Vec<String>) -> Result<(
                 let id = if g.kind == "cpu" { "cpu".to_string() } else { g.id.clone() };
                 println!(" {mark} {}  {:<10}  {}{}\n      {}  ({})", g.index, g.kind, gpu::short_name(&g.name), if g.auto { "  [auto]" } else { "" }, id, g.driver);
             }
+            for g in l.iter().filter(|g| !g.usable) {
+                let n = g.missing.len();
+                let why = if n == 0 { String::new() } else { format!(": lacks {n} item{} (x86sim gpu floor names them)", if n == 1 { "" } else { "s" }) };
+                println!("   ({} {}: below the translator's floor{why})", g.kind, gpu::short_name(&g.name));
+            }
             if !l.iter().any(|g| g.usable && g.kind == "cpu") {
                 println!("   (cpu: {})", gpu::NO_CPU_DEVICE);
             }
             if let (Some(i), Some(s)) = (&phone, &setting) {
                 println!("{}: {}{}", i.name, gpu::setting_label(s, &l), now.map(|n| format!(", renders on {n} now")).unwrap_or_default());
+            }
+            Ok(())
+        }
+        Some("floor") => {
+            if json {
+                return x86sim_core::json::print(&gpu::info(None, false)?);
+            }
+            for g in &l {
+                println!("   {}  {:<10}  {}  ({})", g.index, g.kind, gpu::short_name(&g.name), g.driver);
+                if g.usable {
+                    println!("      above the floor");
+                } else if g.missing.is_empty() {
+                    println!("      below the floor (this GPU helper does not name the items)");
+                } else {
+                    println!("      below the floor: lacks {} item{}", g.missing.len(), if g.missing.len() == 1 { "" } else { "s" });
+                    for m in &g.missing {
+                        println!("      - {m}");
+                    }
+                }
             }
             Ok(())
         }
@@ -52,6 +77,6 @@ pub fn run(phone: Option<instance::Instance>, mut args: Vec<String>) -> Result<(
             println!("{}: GPU {}{tail}", inst.name, gpu::setting_label(&v, &l));
             Ok(())
         }
-        Some(c) => bail!("gpu {c}: list or set\n{USAGE}"),
+        Some(c) => bail!("gpu {c}: list, floor or set\n{USAGE}"),
     }
 }

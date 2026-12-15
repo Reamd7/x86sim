@@ -39,6 +39,13 @@
       "description": "the layout version of this JSON",
       "type": "integer"
     },
+    "sockets": {
+      "description": "phones' sockets in the run dir whose UDID is no device's ([`prune_sockets`])",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "stopped": {
       "description": "phones that ran with no device (their folder is gone or half made: instance::orphans), stopped (--dry-run:\nlisted)",
       "items": {

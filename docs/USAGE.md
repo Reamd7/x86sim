@@ -77,7 +77,7 @@ x86sim device create --model "iPhone 17 Pro" work
 x86sim runtime list all                       # runtimes in Apple's catalogue
 x86sim runtime delete 24K150 --dry-run        # what deleting a version frees (--all: its caches too)
 x86sim device delete work --stop              # the device's folder, state, prefix and frame ring
-x86sim device prune --dry-run                 # LaunchAngels and work folders left by devices deleted by hand
+x86sim device prune --dry-run                 # LaunchAngels, work folders and run-dir sockets of deleted devices
 x86sim gpu work list                          # the host's GPUs and the one this device renders on
 x86sim gpu work set amd                       # auto | cpu | a GPU by name, id or list index; at the next start
 
@@ -91,8 +91,10 @@ x86sim get_app_container com.example.myapp data
 x86sim openurl https://example.com
 x86sim push com.example.myapp payload.json    # simulated remote notification
 x86sim privacy grant alarmkit com.example.myapp   # as simctl privacy; alarmkit also (Apple's simctl has no such service)
+x86sim privacy grant passes com.apple.mobilesafari   # Wallet passes from Safari's .pkpass links (Apple's simulator refuses passd's prompt)
 x86sim location set 48.8584,2.2945            # also: routes and scenarios
 x86sim addmedia photo.jpg clip.mov
+x86sim camera set clip.mp4                    # the virtual camera (device feature "camera"): an image, a looped video
 x86sim log stream --process mobiletimerd --match AlarmKit   # any process's os_log, live (the phone's own log stream)
 x86sim log show --process SpringBoard --last 5m             # what logd stored; --app BUNDLEID, --level debug, --style
 x86sim log stream --app com.example.myapp                   # the app relaunched with its os_log formatted into a file
@@ -121,10 +123,16 @@ x86sim audio record start out.wav             # in the background; audio record 
 x86sim bluetooth add heart.json               # a virtual Bluetooth LE peripheral apps can scan, connect to and read
 x86sim bluetooth notify HeartSim 2A37 0050    # a notification to the apps subscribed to that characteristic
 x86sim motion set landscapeleft               # what apps' CMMotionManager reads: held in an attitude, or play a recording
+x86sim haptics on                             # apps get a virtual haptics device; haptics log shows what they played
+x86sim bgtask com.example.app com.example.app.refresh   # run an app's BGAppRefreshTask / BGProcessingTask now
+x86sim arkit on                               # apps' ARKit world tracking, the camera turned by x86sim motion
+x86sim nfc tap tag.json                       # a virtual NFC tag held to the phone: the app's reader session reads it
 x86sim account status                         # the Apple Account sign-in (Xcode downloads, signing)
 ```
 
-`x86sim help` lists every command; `--phone NAME` (a name, folder or path) before a command picks the device, and
+`x86sim help` lists every command. `--help` or `-h` anywhere in a command's arguments (before a `--`) prints that
+command's usage and runs nothing (`x86sim account logout --help`); after the program or app of `spawn`, `launch`,
+`xcresulttool`, `debug` and `dev`'s commands it is that program's. `--phone NAME` (a name, folder or path) before a command picks the device, and
 most simctl-style commands also take it as their first argument. `x86sim aot`
 (`./x86sim-*.AppImage aot`) starts and stops devices (`x86sim aot --device work sim start|stop|restart`, `sim status`
 lists them), edits feature sets and builds the pre-translated image from a terminal.
@@ -186,6 +194,69 @@ features, `x86sim aot features set motion on`). `x86sim motion [PHONE] set ORIEN
 `play FILE.csv|FILE.json [--rate R] [--loop] [--wait]` plays a recording at its timestamps, `stop` goes back to lying
 face up, `status` says what apps read. Third-party apps only (system processes keep Apple's behaviour); iOS only. The
 recording format and how it works: [protocols/MOTION.md](protocols/MOTION.md).
+
+### Haptics
+
+Apple's simulators have no haptics hardware: `CHHapticEngine.capabilitiesForHardware().supportsHaptics` is false and
+UIKit's feedback generators do nothing; nor has a device here until its `haptics` feature is on (off by default; the
+hub's features, `x86sim aot features set haptics on`). `x86sim haptics [PHONE] on` turns it on (`off` turns it off;
+from the device's next start): third-party apps then see haptics hardware, as on an iPhone, and every Core Haptics
+pattern an app starts (its AHAP: events, parameters, curves) and every UIKit impact, notification and selection
+feedback is logged. `x86sim haptics log [--follow] [--json]` prints it (one line each, or the JSON lines as written),
+`clear` empties it. Nothing is felt or heard: there is no haptics server, the app gets a stand-in engine and player
+that report success.
+
+### Camera
+
+Apple's simulator has no camera (no `AVCaptureDevice`), and neither has a device here until its `camera` feature is on
+(off by default; the hub's features, `x86sim aot features set camera on`) and it has a source: `x86sim camera [PHONE]
+set FILE` (an image, shown whole, or a video, looped and filling the frame; `--fit` / `--fill` choose) or `x86sim
+camera webcam [/dev/videoN] [--size WxH]` (the host's V4L2 camera) turns the feature on (from the device's next start)
+and sets the source. Third-party apps then see a back and a front camera with the source in view, as a phone held
+upright sees it: preview layers, video data outputs, photos (JPEG) and QR codes (`AVCaptureMetadataOutput`) work as on
+a phone, and the camera permission is the usual prompt (`x86sim privacy grant camera` skips it). `off` takes the
+source away (no camera for apps that look after it; a running session gets black frames), `status` shows the source,
+what streams to the phone and the QR codes in view (at most 4 streams at once). A new source applies to running capture sessions within a second;
+apps list cameras once, so an app started while there was no source needs a relaunch. The frames come from ffmpeg on
+the host (install it). `x86sim launch --env X86SIM_CAMERA_LOG=1 BUNDLEID` logs what the camera does in the app on its
+stderr. iOS only. How it works: [protocols/CAMERA.md](protocols/CAMERA.md).
+
+### Background tasks
+
+Apple's simulators never run an app's `BGTaskScheduler` tasks (`submit` fails with "BGTaskScheduler is not available
+on this platform", and Xcode's `_simulateLaunchForTaskWithIdentifier:` LLDB command only works on a device) and hand it
+no content-available push, and neither does a device here until its `bgtask` feature is on (off by default; the hub's
+features, `x86sim aot features set bgtask on`). `x86sim bgtask [PHONE] BUNDLEID IDENTIFIER` turns it on (from the
+device's next start) and runs the app's pending `BGAppRefreshTask` or `BGProcessingTask` now, as Xcode's command does on
+a device: the app is launched in the background first when it is not running, and a suspended one is resumed. `--expire`
+calls the running task's expiration handler; `x86sim bgtask BUNDLEID` lists the app's pending requests and its last
+background events (submissions, runs, completions with their success, expirations, pushes). With the feature on,
+`x86sim push` (and MCP `sim_push`) with `aps.content-available` 1 also calls the app delegate's
+`application(_:didReceiveRemoteNotification:fetchCompletionHandler:)`, as a device does. Tasks run only when asked:
+nothing schedules them by itself, and a task gets UIKit's 30 s of background time. Third-party apps only; iOS only. How
+it works: [protocols/BGTASK.md](protocols/BGTASK.md).
+
+### ARKit
+
+Apple's simulators have no ARKit tracking (`ARWorldTrackingConfiguration.isSupported` is false and a session fails with
+`ARError.unsupportedConfiguration`), and neither has a device here until its `arkit` feature is on (off by default;
+`x86sim arkit [PHONE] on`, `off`, the hub's features, MCP `feature_set`; from the device's next start). Then
+third-party apps get world, orientation and positional tracking: a session delivers 30 frames a second, its camera at
+the origin turned with the device's attitude, which `x86sim motion set` / `play` drive (without the `motion` feature
+the phone lies face up, the camera looking down). The camera image is grey; there is no position, planes, anchors or
+raycasts, and the runtime's `ARSCNView` (a stub too) does not follow the camera: apps that draw from the frames
+themselves do. iOS only; libsimshim's `simshim_arkit.c`.
+
+### NFC
+
+Apple's simulators have no NFC (`NFCNDEFReaderSession.readingAvailable` and `NFCTagReaderSession.readingAvailable` are
+false and a session never begins), and neither has a device here until its `nfc` feature is on (off by default; the
+hub's features, `x86sim aot features set nfc on`). `x86sim nfc [PHONE] on` turns it on (from the device's next start):
+apps' reader sessions then begin and become active. `tap FILE` holds a tag with FILE's NDEF message to the phone for
+5 seconds: JSON records (`uri`, `text`, `mime`) and the tag's kind. The app whose session is reading gets `readerSession(_:didDetectNDEFs:)`, or a tag it connects to, asks the NDEF status of, reads and writes;
+`tap` says which app read it, or exits 1 when none did. `log [--follow]` prints what apps did (JSON lines), `clear`
+empties it, `off` turns the feature off. Third-party apps only (system processes keep
+Apple's behaviour); no scan sheet; iOS only. The tap format and how it works: [protocols/NFC.md](protocols/NFC.md).
 
 ### Apple TV screen size
 
@@ -306,7 +377,7 @@ pool tools.
   | Feature | full | lean | minimal | Off means |
   |---|---|---|---|---|
   | Wallpaper (PosterBoard, MercuryPoster) | off | off | off | a still snapshot of the wallpaper |
-  | Widgets (chronod) | off | off | off | no widgets (home screen, Lock Screen, the gallery lists none of an app's) and no Live Activities (`Activity.request` succeeds, nothing draws it); `x86sim install` says so for an app with a WidgetKit extension |
+  | Widgets (chronod) | off | off | off | no widgets (home screen, Lock Screen, the gallery lists none of an app's) and no Live Activities (`Activity.request` succeeds, nothing draws it; AlarmKit's alerts still show); `x86sim install` says so for an app with a WidgetKit extension |
   | Search (the Spotlight UI; its index, searchd and corespotlightservice, stays while Files is on: off only in minimal) | on | off | off | search shows nothing |
   | Siri (Campo, Siri's daemons; not assistantd) | on | off | off | Siri doesn't open |
   | Home (homed) | on | off | off | HMHomeManager never reports its homes |
@@ -405,7 +476,8 @@ x86Sim runs on Windows inside WSL 2, as on any other Linux. Two things differ:
 - **Open the hub in a Windows browser.** The hub is a web page: start its server with `x86sim serve --bg` and open
   `http://127.0.0.1:7380` in Windows (WSL 2 passes localhost through).
 - **Devices render on the CPU**, with the lavapipe that comes with x86Sim. The default GPU setting, `auto`, picks it
-  by itself.
+  by itself. WSL 2's own Vulkan driver, Mesa's Dozen (on Windows' Direct3D 12), is below what x86Sim's GPU helper
+  needs; `x86sim gpu floor` lists what each Vulkan device lacks.
 
 ## NixOS and containers
 

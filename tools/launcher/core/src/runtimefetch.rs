@@ -10,7 +10,7 @@ use anyhow::{bail, Context, Result};
 use base64::Engine;
 use plist::Value;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -62,7 +62,7 @@ fn platform(key: &str) -> Option<&'static (&'static str, &'static str, &'static 
     PLATFORMS.iter().find(|p| p.0 == key)
 }
 
-fn curl(args: &[&str]) -> Result<Vec<u8>> {
+pub(crate) fn curl(args: &[&str]) -> Result<Vec<u8>> {
     let out = Command::new("curl").args(["-fsSL", "--connect-timeout", "30"]).args(args).stdin(Stdio::null()).output().context("curl")?;
     if !out.status.success() {
         bail!("curl {}: {}", args.last().unwrap_or(&""), String::from_utf8_lossy(&out.stderr).trim());
@@ -109,11 +109,14 @@ pub fn catalogue(idx: &plist::Dictionary, platforms: &[&str]) -> Vec<Row> {
         .filter(|m| s(m, "affinity") != "preferred")
         .filter_map(|m| preferred.get(&group(m)).filter(|p| **p != s(m, "simulatorBuildUpdate")).map(|p| (s(m, "simulatorBuildUpdate"), p.clone())))
         .collect();
-    idx.get("downloadables")
-        .and_then(Value::as_array)
+    let downloads: Vec<&plist::Dictionary> = idx.get("downloadables").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_dictionary).collect();
+    // Apple lists most 26.x builds twice, arm64 only and universal (arm64 + x86_64): the arm64 one, where there is one
+    let universal = |x: &plist::Dictionary| x.get("architectures").and_then(Value::as_array).is_some_and(|a| a.iter().any(|v| v.as_string() != Some("arm64")));
+    let build_of = |x: &plist::Dictionary| x.get("simulatorVersion").and_then(Value::as_dictionary).map(|v| s(v, "buildUpdate")).unwrap_or_default();
+    let arm64: HashSet<String> = downloads.iter().filter(|x| !universal(x)).map(|x| build_of(x)).collect();
+    downloads
         .into_iter()
-        .flatten()
-        .filter_map(Value::as_dictionary)
+        .filter(|x| !(universal(x) && arm64.contains(&build_of(x))))
         .filter_map(|x| {
             let v = x.get("simulatorVersion").and_then(Value::as_dictionary)?;
             let key = PLATFORMS.iter().find(|p| platforms.contains(&p.0) && s(x, "platform") == p.1)?.0;
@@ -464,13 +467,25 @@ mod tests {
             Value::Array(vec![
                 row("com.apple.platform.iphoneos", "18.5", "22F77"),
                 row("com.apple.platform.iphoneos", "26.5", "23F77"),
+                // the same build again, universal: listed once
+                {
+                    let mut d = row("com.apple.platform.iphoneos", "26.5", "23F77").into_dictionary().unwrap();
+                    d.insert("architectures".into(), Value::Array(vec![Value::String("arm64".into()), Value::String("x86_64".into())]));
+                    Value::Dictionary(d)
+                },
+                // a build only universal: kept
+                {
+                    let mut d = row("com.apple.platform.iphoneos", "26.0", "23A5260l").into_dictionary().unwrap();
+                    d.insert("architectures".into(), Value::Array(vec![Value::String("arm64".into()), Value::String("x86_64".into())]));
+                    Value::Dictionary(d)
+                },
                 row("com.apple.platform.iphoneos", "27.2", "24B8117"),
                 row("com.apple.platform.appletvos", "26.5", "23L77"),
                 row("com.apple.platform.appletvos", "27.2", "24K150"),
             ]),
         );
         let builds: Vec<String> = super::catalogue(&idx, &["ios", "tvos"]).into_iter().map(|r| r.build).collect();
-        assert_eq!(builds, vec!["23F77", "24B8117", "24K150"]);
+        assert_eq!(builds, vec!["23F77", "23A5260l", "24B8117", "24K150"]);
     }
 
     #[test]
