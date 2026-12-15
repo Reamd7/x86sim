@@ -601,6 +601,13 @@ if (!only || only.some((p) => p.startsWith("viewer"))) {
         const to = await ev("document.querySelector('main').scrollTop");
         ok(over && from > 0 && to < from, `shell-${w}-${p}: a wheel over the panels under the screen scrolls the page`, JSON.stringify({ y, over, from, to }));
       }
+      if (p === "phone") {
+        // every fold open, nothing scrolls sideways (the folds' sr-only text sits past truncated cells)
+        await ev(`(async () => { for (const b of document.querySelectorAll('#dv-side button[aria-expanded="false"]')) { b.click(); await new Promise((r) => setTimeout(r, 60)); } })()`);
+        await sleep(400);
+        const side = await ev("JSON.stringify([document.scrollingElement, document.querySelector('main'), document.getElementById('dv-side')].map((e) => { e.scrollLeft = 1e6; const x = e.scrollLeft; e.scrollLeft = 0; return x; }))");
+        ok(side === "[0,0,0]", `shell-${w}-${p}: with every fold open, neither the page nor the panels scroll sideways`, side);
+      }
     }
   }
   await vp(1280, 860);
