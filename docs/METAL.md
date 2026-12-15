@@ -183,7 +183,11 @@ auto|cpu|NAME|ID`, MCP `sim_gpu`, or the device page's GPU section in the hub; `
 and the one a running device renders on.
 
 - **Naming a GPU** (`linux/mtlvk/src/gpus.rs`): `mtlvk --list-gpus` prints every Vulkan device as JSON (index, name,
-  type discrete / integrated / virtual / cpu, driver, whether it is usable, and its id). The id is
+  type discrete / integrated / virtual / cpu, driver, whether it is usable, each item of metal2vulkan-runtime's floor
+  it lacks, and its id); `mtlvk --floor` (and `x86sim gpu floor`) prints the same devices in words, one missing item a
+  line. A Vulkan 1.2 device is named by its version and everything else it lacks (the runtime reads its Vulkan 1.3
+  features through the extensions 1.3 promoted), which is how far a driver such as Mesa's Dozen on WSL 2 is from the
+  floor (issue #362). The id is
   `<deviceUUID>,<vendor>:<device>`: the Vulkan deviceUUID stays the same across processes, reboots and driver
   versions, and the PCI vendor:device takes over when it changed (RADV derives its UUID from the PCI address, so a
   card moved to another slot gets a new one). The loader's index is never stored: its order can change between boots.
@@ -257,6 +261,7 @@ make mtlvk                                                # cd linux/mtlvk && ca
 linux/mtlvk/target/release/mtlvk selftest                 # memfd import, clear, blits, events on this GPU
 linux/mtlvk/target/release/mtlvk selftest-compute         # stage 4 handlers: the probe library's kernels
 linux/mtlvk/target/release/mtlvk --list-gpus              # the Vulkan devices and their ids
+linux/mtlvk/target/release/mtlvk --floor                  # each device below the runtime's floor, with what it lacks
 # translator survey: which functions of metallibs compile (function constants get zero values)
 linux/mtlvk/target/release/survey <profile.json> <lib.metallib>...
 # shaders, on Linux: Apple's Metal toolchain under Darling (x86sim dev setup metal, build/linux-metal.sh),
