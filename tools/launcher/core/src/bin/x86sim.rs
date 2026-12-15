@@ -196,6 +196,7 @@ fn leading(c: &str, a: &[String]) -> bool {
         "bluetooth" => not(&["add", "remove", "rm", "list", "ls", "notify", "on", "off", "log", "clear"]),
         "audio" => not(&["record"]),
         "haptics" => not(&["on", "off", "log", "clear"]),
+        "camera" => not(&["set", "webcam", "off", "status"]),
         "arkit" => not(&["on", "off"]),
         "nfc" => not(&["on", "off", "tap", "log", "clear"]),
         "test" | "xctest" => n >= 2 && not(&["fetch-platform"]) && !f.ends_with(".xctestrun"),
@@ -352,6 +353,7 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
         "bluetooth" => ctl(ctl::bluetooth::main, a),
         "audio" => ctl(ctl::audiorec::main, a),
         "haptics" => ctl(ctl::haptics::main, a),
+        "camera" => ctl(ctl::camera::main, a),
         "arkit" => ctl(ctl::arkit::main, a),
         "nfc" => ctl(ctl::nfc::main, a),
         c if SIMCTL.contains(&c) => ctl(ctl::simctl::main, with(c, a)),
@@ -550,6 +552,7 @@ mod tests {
         assert!(l("bluetooth", &["qa", "list"]) && !l("bluetooth", &["list"]) && !l("bluetooth", &["notify", "HR", "2A37", "01"]) && !l("bluetooth", &[]));
         assert!(l("audio", &["qa", "record", "o.wav"]) && !l("audio", &["record", "o.wav"]));
         assert!(l("haptics", &["qa", "log"]) && !l("haptics", &["log"]) && !l("haptics", &["on"]));
+        assert!(l("camera", &["qa", "set", "clip.mp4"]) && !l("camera", &["set", "clip.mp4"]) && !l("camera", &["status"]));
         assert!(l("arkit", &["qa", "on"]) && !l("arkit", &["on"]));
         assert!(l("nfc", &["qa", "tap", "t.json"]) && !l("nfc", &["tap", "t.json"]) && !l("nfc", &["on"]) && !l("nfc", &[]));
         assert!(!l("compare", &["base.png", "--json"]) && l("compare", &["qa", "base.png"]));

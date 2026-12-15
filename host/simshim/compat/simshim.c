@@ -1686,12 +1686,16 @@ __attribute__((constructor)) static void shim_ax_init(void)
 //   - libsimbg (X86SIM_BG_DYLIB, feature "bgtask", with UIKit; apps, not their extensions, which BackgroundTasks
 //     refuses): BGTaskScheduler tasks and content-available pushes on demand (`x86sim bgtask`, `x86sim push`,
 //     host/simbg, docs/protocols/BGTASK.md), which Apple's simulator never delivers (simbg.m says why).
+//   - libsimcam (X86SIM_CAMERA_DYLIB, feature "camera", with CMCapture, which AVFoundation's capture classes load; apps
+//     and their extensions): a virtual camera (`x86sim camera`, host/simcam). Apple's simulator CMCapture lists no
+//     capture device and its capture session never runs (simcam.m says why).
 static struct shim_applib {
 	const char *env, *image, *name;
 	int no_extensions, wanted, loaded;
 } shim_applibs[] = {
 	{ "X86SIM_MOTION_DYLIB", "/CoreMotion.framework/CoreMotion", "simmotion", 0, -1, 0 },
 	{ "X86SIM_BG_DYLIB", "/UIKitCore", "simbg", 1, -1, 0 },
+	{ "X86SIM_CAMERA_DYLIB", "/CMCapture", "simcam", 0, -1, 0 },
 };
 
 static int shim_has_image(const char* suffix)

@@ -170,6 +170,9 @@ ARKit has no MCP tool of its own: `feature_set` or `x86sim arkit on` turns on th
 Bluetooth LE peripherals have no MCP tool: `x86sim bluetooth` ([USAGE.md](USAGE.md#bluetooth)) adds them, sends
 notifications and logs what apps did as JSON lines.
 
+The camera has no MCP tool: `x86sim camera` ([USAGE.md](USAGE.md#camera)) gives a phone's apps a back and a front
+camera showing an image, a looped video or the host's webcam; `status` shows what streams and the QR codes in view.
+
 NFC tags have no MCP tool: `x86sim nfc tap FILE` ([USAGE.md](USAGE.md#nfc)) holds a virtual tag to the phone, says which
 app's reader session read it, and `x86sim nfc log` prints what apps did as JSON lines.
 

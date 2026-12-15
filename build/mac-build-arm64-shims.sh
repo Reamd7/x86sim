@@ -4,7 +4,7 @@
 # x86Sim's own SimulatorHID (simhid),
 # metalhostd (+vkmtl), iosurfaced, mtlprobe, openurl, simbridge, netconfig, fpsim2host, nisimhost, bluetoothsim, fseventsd, mmhost, pairsimhost. Output under host/<name>/arm64/ (mksimdevice picks
 # them up).
-# Usage: build/mac-build-arm64-shims.sh [simshim simax simnet simmotion simbg simaudio simfb indigohid simhid metalhostd iosurfaced mtlprobe openurl netconfig fpsim2host nisimhost bluetoothsim fseventsd mmhost pairsimhost simswt xcrt ideagent coremlc simbridge]
+# Usage: build/mac-build-arm64-shims.sh [simshim simax simnet simmotion simcam simbg simaudio simfb indigohid simhid metalhostd iosurfaced mtlprobe openurl netconfig fpsim2host nisimhost bluetoothsim fseventsd mmhost pairsimhost simswt xcrt ideagent coremlc simbridge]
 # Platforms 1: X86SIM_PLATFORM=tvos|watchos builds the same for the tvOS / watchOS simulator (dyld_sim takes only
 # Mach-Os of its own platform) into host/<name>/arm64-tvos|arm64-watchos (default ios: host/<name>/arm64).
 set -e
@@ -57,6 +57,14 @@ simmotion)
 	[ -z "$SUF" ] || { echo "simmotion: iOS only" >&2; exit 1; }
 	tar cf - -C "$X/host/simmotion" simmotion.m | build a64motion "$X/host/simmotion/arm64/libsimmotion.dylib" "$CC \
 		-O1 -Wall -fobjc-arc -dynamiclib -framework Foundation -framework CoreMotion -o libsimmotion.dylib simmotion.m" ;;
+simcam)
+	# the virtual camera (x86sim camera; docs/protocols/CAMERA.md): libsimshim dlopens it into a third-party app that
+	# loads CMCapture, with the device feature "camera"; frames from the host's x86sim ctl simcam. iOS only, as simmotion
+	[ -z "$SUF" ] || { echo "simcam: iOS only" >&2; exit 1; }
+	tar cf - -C "$X/host/simcam" simcam.m | build a64cam "$X/host/simcam/arm64/libsimcam.dylib" "$CC \
+		-O1 -Wall -fobjc-arc -dynamiclib \
+		-framework Foundation -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework IOSurface \
+		-framework QuartzCore -framework ImageIO -framework VideoToolbox -o libsimcam.dylib simcam.m" ;;
 simbg)
 	# background work for apps (x86sim bgtask; x86sim push's content-available; docs/protocols/BGTASK.md): libsimshim
 	# dlopens it into third-party apps with UIKit. BackgroundTasks and UIKit are looked up at run time. iOS only

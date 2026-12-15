@@ -43,7 +43,7 @@ fn now() -> f64 {
 }
 
 /// Writes a file whole (a temporary file renamed over it: the app never reads half of it)
-fn write_atomic(p: &Path, data: &[u8]) -> Result<()> {
+pub(crate) fn write_atomic(p: &Path, data: &[u8]) -> Result<()> {
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d)?;
     }

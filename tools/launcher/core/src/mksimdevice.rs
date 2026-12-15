@@ -914,6 +914,13 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     if crate::features::load(&dev).enabled("haptics") {
         child.put("X86SIM_HAPTICS_LOG", dv(data.join("x86sim-haptics.jsonl")));
     }
+    // simcam (the virtual camera in third-party apps that load CMCapture: x86sim camera), dlopened by libsimshim, and
+    // the socket of the boot's frame server (x86sim ctl simcam), with the device feature "camera" (off by default: no
+    // camera, as in Apple's simulator). iOS only
+    if let Some(p) = host("host/simcam/libsimcam.dylib").filter(|_| crate::features::load(&dev).enabled("camera")) {
+        child.put("X86SIM_CAMERA_DYLIB", p);
+        child.put("X86SIM_CAMERA_SOCKET", dv(crate::camera::socket(&state)));
+    }
     // simbg (third-party apps' BGTaskScheduler tasks and content-available pushes on demand, its files in
     // data/x86sim-bg: x86sim bgtask / push), dlopened by libsimshim, with the device feature "bgtask" (off by default:
     // none, as in Apple's simulator). iOS only
