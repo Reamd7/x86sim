@@ -111,7 +111,7 @@ fn transact(p: &Paths, cfg: &Config, job: Job, only: Vec<String>, workers: usize
     }
     let sp = Paths::staged(&p.jc, &stage);
     // #318: if the slab guard dropped all requested app chunks under scope=hot, leave placement and image untouched
-    if is_install && !only.is_empty() {
+    let (name, first) = if is_install && !only.is_empty() {
         let planned = aot::plan(&sp, cfg)?;
         let kept = planned
             .chunks
@@ -121,10 +121,12 @@ fn transact(p: &Paths, cfg: &Config, job: Job, only: Vec<String>, workers: usize
             let _ = std::fs::remove_dir_all(&stage);
             bail!("app tier does not fit beside the system hot set; placement and image unchanged: the app runs live");
         }
-    }
-    let name = image_for(cfg, &staged)?;
+        (planned.image_name.clone(), Some(planned))
+    } else {
+        (image_for(cfg, &staged)?, None)
+    };
     let opts = BuildOpts { workers, only: Some(only), ..Default::default() };
-    let r = aot::build_locked(&sp, cfg, &opts, &mut progress_printer());
+    let r = aot::build_with_plan(&sp, cfg, &opts, first, &mut progress_printer());
     let ok = matches!(&r, Ok(r) if r.state == "done") && p.jc.join(&name).exists();
     if !ok {
         let why = match r {
@@ -434,7 +436,7 @@ pub fn maintain(p: &Paths, cfg: &Config) -> Result<String> {
         let apps: Vec<String> = st.chunks.iter().filter(|c| c.kind == crate::discover::Kind::App && !matches!(c.state.as_str(), "up-to-date" | "failed")).map(|c| c.name.clone()).collect();
         if !apps.is_empty() {
             let opts = BuildOpts { workers: 1, only: Some(apps.clone()), ..Default::default() };
-            match aot::build_locked(p, cfg, &opts, &mut progress_printer()) {
+            match aot::build_with_plan(p, cfg, &opts, Some(plan), &mut progress_printer()) {
                 Ok(r) => out.push(format!("app chunks ({}): {}: {}", apps.len(), r.state, r.message)),
                 Err(e) => out.push(format!("app chunks: {e:#}")),
             }
