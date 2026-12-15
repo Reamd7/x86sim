@@ -1,0 +1,7 @@
+#pragma once
+#define VM_FLAGS_FIXED 0x0000
+#define VM_FLAGS_ANYWHERE 0x0001
+#define VM_FLAGS_PURGABLE 0x0002
+#define VM_MAKE_TAG(t) ((t) << 24)
+#define VM_MEMORY_DYLD 62
+#define VM_MEMORY_SHARED_PMAP 32

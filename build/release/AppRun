@@ -165,7 +165,7 @@ case "$cmd" in
 open | launcher | gui) [ $# -gt 0 ] && shift; exec "$B/x86sim" open "$@" ;;
 aot | mcp | dev | serve) exec "$B/x86sim" "$@" ;;
 x86sim) shift; exec "$B/x86sim" "$@" ;;
-install-desktop | uninstall-desktop) exec "$B/x86sim" serve "$cmd" ;;
+install-desktop | uninstall-desktop) exec "$B/x86sim" serve "$@" ;;
 shell) shift; cd "$DATA"; exec "${SHELL:-/bin/sh}" "$@" ;;
 version | --version | -V) echo "x86Sim $VER (Darling $X86SIM_DARLING_ID, $mode mode)"; echo "data $DATA"; echo "cache $CACHE" ;;
 *) exec "$B/x86sim" _apprun "$@" ;;

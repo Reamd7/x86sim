@@ -90,6 +90,7 @@ x86sim get_app_container com.example.myapp data
 
 x86sim openurl https://example.com
 x86sim push com.example.myapp payload.json    # simulated remote notification
+x86sim privacy grant alarmkit com.example.myapp   # as simctl privacy; alarmkit also (Apple's simctl has no such service)
 x86sim location set 48.8584,2.2945            # also: routes and scenarios
 x86sim addmedia photo.jpg clip.mov
 x86sim log stream --process mobiletimerd --match AlarmKit   # any process's os_log, live (the phone's own log stream)
@@ -120,10 +121,13 @@ x86sim audio record start out.wav             # in the background; audio record 
 x86sim bluetooth add heart.json               # a virtual Bluetooth LE peripheral apps can scan, connect to and read
 x86sim bluetooth notify HeartSim 2A37 0050    # a notification to the apps subscribed to that characteristic
 x86sim motion set landscapeleft               # what apps' CMMotionManager reads: held in an attitude, or play a recording
+x86sim haptics on                             # apps get a virtual haptics device; haptics log shows what they played
 x86sim account status                         # the Apple Account sign-in (Xcode downloads, signing)
 ```
 
-`x86sim help` lists every command; `--phone NAME` (a name, folder or path) before a command picks the device, and
+`x86sim help` lists every command. `--help` or `-h` anywhere in a command's arguments (before a `--`) prints that
+command's usage and runs nothing (`x86sim account logout --help`); after the program or app of `spawn`, `launch`,
+`xcresulttool`, `debug` and `dev`'s commands it is that program's. `--phone NAME` (a name, folder or path) before a command picks the device, and
 most simctl-style commands also take it as their first argument. `x86sim aot`
 (`./x86sim-*.AppImage aot`) starts and stops devices (`x86sim aot --device work sim start|stop|restart`, `sim status`
 lists them), edits feature sets and builds the pre-translated image from a terminal.
@@ -185,6 +189,17 @@ features, `x86sim aot features set motion on`). `x86sim motion [PHONE] set ORIEN
 `play FILE.csv|FILE.json [--rate R] [--loop] [--wait]` plays a recording at its timestamps, `stop` goes back to lying
 face up, `status` says what apps read. Third-party apps only (system processes keep Apple's behaviour); iOS only. The
 recording format and how it works: [protocols/MOTION.md](protocols/MOTION.md).
+
+### Haptics
+
+Apple's simulators have no haptics hardware: `CHHapticEngine.capabilitiesForHardware().supportsHaptics` is false and
+UIKit's feedback generators do nothing; nor has a device here until its `haptics` feature is on (off by default; the
+hub's features, `x86sim aot features set haptics on`). `x86sim haptics [PHONE] on` turns it on (`off` turns it off;
+from the device's next start): third-party apps then see haptics hardware, as on an iPhone, and every Core Haptics
+pattern an app starts (its AHAP: events, parameters, curves) and every UIKit impact, notification and selection
+feedback is logged. `x86sim haptics log [--follow] [--json]` prints it (one line each, or the JSON lines as written),
+`clear` empties it. Nothing is felt or heard: there is no haptics server, the app gets a stand-in engine and player
+that report success.
 
 ### Apple TV screen size
 
@@ -305,7 +320,7 @@ pool tools.
   | Feature | full | lean | minimal | Off means |
   |---|---|---|---|---|
   | Wallpaper (PosterBoard, MercuryPoster) | off | off | off | a still snapshot of the wallpaper |
-  | Widgets (chronod) | off | off | off | no widgets (home screen, Lock Screen, the gallery lists none of an app's) and no Live Activities (`Activity.request` succeeds, nothing draws it); `x86sim install` says so for an app with a WidgetKit extension |
+  | Widgets (chronod) | off | off | off | no widgets (home screen, Lock Screen, the gallery lists none of an app's) and no Live Activities (`Activity.request` succeeds, nothing draws it; AlarmKit's alerts still show); `x86sim install` says so for an app with a WidgetKit extension |
   | Search (the Spotlight UI; its index, searchd and corespotlightservice, stays while Files is on: off only in minimal) | on | off | off | search shows nothing |
   | Siri (Campo, Siri's daemons; not assistantd) | on | off | off | Siri doesn't open |
   | Home (homed) | on | off | off | HMHomeManager never reports its homes |
@@ -404,7 +419,8 @@ x86Sim runs on Windows inside WSL 2, as on any other Linux. Two things differ:
 - **Open the hub in a Windows browser.** The hub is a web page: start its server with `x86sim serve --bg` and open
   `http://127.0.0.1:7380` in Windows (WSL 2 passes localhost through).
 - **Devices render on the CPU**, with the lavapipe that comes with x86Sim. The default GPU setting, `auto`, picks it
-  by itself.
+  by itself. WSL 2's own Vulkan driver, Mesa's Dozen (on Windows' Direct3D 12), is below what x86Sim's GPU helper
+  needs; `x86sim gpu floor` lists what each Vulkan device lacks.
 
 ## NixOS and containers
 
