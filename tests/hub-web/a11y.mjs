@@ -559,8 +559,11 @@ if (!only || only.some((p) => p.startsWith("viewer"))) {
 // and the page area scrolled into its end leave the window's own scroll at 0 and the app pinned to it; the shell's
 // scroll areas don't bounce or hand the scroll on (overscroll-behavior none)
 {
-  // as the owner again (the viewer checks above came from elsewhere)
+  // as the owner again (the viewer checks above came from elsewhere, and left their link's token in a cookie and
+  // this tab's storage)
   await cdp("Network.setExtraHTTPHeaders", { headers: {} });
+  await cdp("Network.clearBrowserCookies");
+  await ev("sessionStorage.removeItem('x86sim_t')");
   const wheel = (x, y, dy) => cdp("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY: dy });
   const still = "(() => { const r = document.getElementById('main').getBoundingClientRect(); const se = document.scrollingElement; return window.scrollX === 0 && window.scrollY === 0 && se.scrollTop === 0 && se.scrollLeft === 0 && r.top === 0 && r.left === 0 && se.scrollHeight <= se.clientHeight + 1; })()";
   for (const [w, h] of [[1280, 860], [390, 844]]) {
