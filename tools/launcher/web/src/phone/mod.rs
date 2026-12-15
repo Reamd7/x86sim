@@ -497,9 +497,10 @@ pub fn PhoneView(id: String) -> Element {
             div { class: "shrink-0 border-b px-2 py-1 sm:hidden", ToolColumn { vertical: false } }
             // a scroller of its own only beside the screen: stacked under it the page scrolls, and a pane with nothing
             // to scroll that still counted as one would swallow the finger or wheel (#dv-side hands no scroll on).
-            // Positioned, so its sr-only text's absolute boxes scroll with it instead of making the page area taller
+            // Positioned, so its sr-only text's absolute boxes scroll with it instead of making the page area taller,
+            // and clipped sideways, so those past a truncated cell don't make it (or the panels) scroll sideways
             aside { id: "dv-side", "aria-label": "Device panels", tabindex: "-1",
-                class: "relative w-full shrink-0 border-l bg-white outline-none lg:w-88 lg:overflow-y-auto dark:bg-zinc-950",
+                class: "relative w-full shrink-0 overflow-x-clip border-l bg-white outline-none lg:w-88 lg:overflow-y-auto dark:bg-zinc-950",
                 onmounted: move |e| side.set(Some(e.data())),
                 panels::SidePanels {}
             }
