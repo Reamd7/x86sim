@@ -74,7 +74,7 @@ phone) from the hub's Setup page; see [docs/RELEASE.md](RELEASE.md). From source
    ```
    Then **get the iOS 27.2 runtime** straight from Apple (about 8 GB download, ~30 GB unpacked):
    ```sh
-   cli/x86sim runtime list            # iOS 27.x runtimes in Apple's catalogue
+   cli/x86sim runtime list            # iOS 26.x and 27.x runtimes in Apple's catalogue
    cli/x86sim runtime fetch 24B8117   # iOS 27.2 -> runtimes/ios-27.2-24B8117-arm64/
    echo ios-27.2-24B8117-arm64 > var/device-a64/runtime
    ```

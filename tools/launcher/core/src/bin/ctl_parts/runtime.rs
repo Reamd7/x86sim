@@ -6,7 +6,7 @@ use x86sim_core::{aar, runtimefetch as rf};
 
 #[derive(Parser)]
 enum Cmd {
-    /// 27.x runtimes in Apple's catalogue (default ios)
+    /// Apple's 27.x runtimes and iOS 26.x runtimes (default ios)
     List {
         #[arg(default_value = "ios", value_parser = ["ios", "tvos", "watchos", "xros", "all"])]
         platform: String,
