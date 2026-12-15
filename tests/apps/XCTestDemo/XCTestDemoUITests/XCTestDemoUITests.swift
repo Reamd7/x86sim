@@ -40,7 +40,10 @@ final class XCTestDemoUITests: XCTestCase {
         field.tap()
         #endif
         field.typeText("Ada")
-        XCTAssertEqual(app.staticTexts["greetingLabel"].label, "Hello, Ada!")
+        // The field can already contain "Ada" while SwiftUI still shows "Hello, Ad!".
+        let greeting = app.staticTexts["greetingLabel"]
+        let expected = "Hello, Ada!"
+        XCTAssertTrue(greeting.wait(for: \.label, toEqual: expected, timeout: 5), "Expected \(expected), got \(greeting.label)")
     }
 
     func testDeliberateUIFailure() {
