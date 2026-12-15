@@ -671,7 +671,8 @@ fn whole_lines(part: &mut Vec<u8>, all: bool, out: &mut dyn FnMut(&str)) {
 pub struct LogQuery {
     /// a process name (`process ==`) or pid (`processID ==`)
     pub process: Option<String>,
-    /// text the messages contain (`eventMessage CONTAINS`: the composed message, case as given)
+    /// text the messages contain (`eventMessage CONTAINS`: the composed message, case as given; with an `==` beside it,
+    /// as the runtime's log reads a predicate without one as search words, #587)
     pub matching: Option<String>,
     /// the lowest message type shown: default, info or debug
     pub level: Option<String>,
@@ -690,7 +691,8 @@ impl LogQuery {
             p.push(if n.bytes().all(|b| b.is_ascii_digit()) { format!("processID == {n}") } else { format!("process == {}", quoted(n)) });
         }
         if let Some(m) = self.matching.as_deref().filter(|m| !m.is_empty()) {
-            p.push(format!("eventMessage CONTAINS {}", quoted(m)));
+            let q = quoted(m);
+            p.push(if p.is_empty() { format!("eventMessage == {q} OR eventMessage CONTAINS {q}") } else { format!("(eventMessage == {q} OR eventMessage CONTAINS {q})") });
         }
         (!p.is_empty()).then(|| p.join(" AND "))
     }
@@ -1411,7 +1413,9 @@ mod tests {
     #[test]
     fn log_query_args() {
         let q = LogQuery { process: Some("mobiletimerd".into()), matching: Some(r#"say "hi" \ there"#.into()), ..Default::default() };
-        assert_eq!(q.predicate().as_deref(), Some(r#"process == "mobiletimerd" AND eventMessage CONTAINS "say \"hi\" \\ there""#));
+        assert_eq!(q.predicate().as_deref(), Some(r#"process == "mobiletimerd" AND (eventMessage == "say \"hi\" \\ there" OR eventMessage CONTAINS "say \"hi\" \\ there")"#));
+        let q = LogQuery { matching: Some("hi".into()), ..Default::default() };
+        assert_eq!(q.predicate().as_deref(), Some(r#"eventMessage == "hi" OR eventMessage CONTAINS "hi""#));
         assert_eq!(q.args(false), ["stream", "--predicate", q.predicate().unwrap().as_str()]);
         // a pid, and nothing asked: no predicate
         assert_eq!(LogQuery { process: Some("412".into()), ..Default::default() }.predicate().as_deref(), Some("processID == 412"));
