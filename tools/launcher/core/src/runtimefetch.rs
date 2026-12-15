@@ -231,6 +231,13 @@ fn fix_links(links: &[(String, String)], out: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The image's `<name> *.simruntime`: a point release's bundle can be named after the release before it (iOS 26.3.1's
+/// is "iOS 26.3.simruntime")
+fn simruntime(runtimes: &Path, name: &str) -> Option<String> {
+    let prefix = format!("{name} ");
+    std::fs::read_dir(runtimes).ok()?.flatten().filter_map(|e| e.file_name().into_string().ok()).find(|n| n.starts_with(&prefix) && n.ends_with(".simruntime"))
+}
+
 fn files_named(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();
@@ -394,7 +401,8 @@ pub fn fetch(build: &str) -> Result<PathBuf> {
     let dmg = dmgs.into_iter().max_by_key(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).with_context(|| format!("no disk image in {}", out.display()))?;
     let extracted = dst.join("extracted");
     let _ = Command::new("7z").args(["x", "-snld", "-y"]).arg(format!("-o{}", extracted.display())).arg(&dmg).stdout(Stdio::null()).status();
-    let rr = Path::new("extracted/Library/Developer/CoreSimulator/Profiles/Runtimes").join(format!("{name} {version}.simruntime")).join("Contents/Resources/RuntimeRoot");
+    let rts = Path::new("extracted/Library/Developer/CoreSimulator/Profiles/Runtimes");
+    let rr = rts.join(simruntime(&dst.join(rts), name).unwrap_or_else(|| format!("{name} {version}.simruntime"))).join("Contents/Resources/RuntimeRoot");
     if !dst.join(&rr).is_dir() {
         bail!("no {} after unpacking", rr.display());
     }
@@ -478,6 +486,15 @@ mod tests {
         );
         let builds: Vec<String> = super::catalogue(&idx, &["ios", "tvos"]).into_iter().map(|r| r.build).collect();
         assert_eq!(builds, vec!["23F77", "23A5260l", "24B8117", "24K150"]);
+    }
+
+    #[test]
+    fn simruntime_is_the_one_in_the_image() {
+        let dir = std::env::temp_dir().join(format!("x86sim-simruntime-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("iOS 26.3.simruntime")).unwrap();
+        assert_eq!(super::simruntime(&dir, "iOS").as_deref(), Some("iOS 26.3.simruntime"));
+        assert_eq!(super::simruntime(&dir, "tvOS"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
