@@ -45,7 +45,7 @@ echo "== payload (version $VERSION)"
 # our files, as committed (no gitignored Apple data can come along)
 git -C "$X" ls-files -z -- cli host linux tools/debug tools/dev tests/arm64 docs/RELEASE.md README.md LICENSE* \
 	| (cd "$X" && xargs -0 cp -P --parents -t "$P" 2>/dev/null) || true
-rm -rf "$P/linux/mtlvk/src"
+rm -rf "$P/linux/mtlvk/src" "$P/linux/dsc-builder"
 # build outputs at the paths the scripts and the launcher expect (repo-relative)
 mkdir -p "$P/linux/mtlvk/target/release" "$P/tools/launcher/target/release"
 cp "$OUT/cargo-mtlvk/release/mtlvk" "$P/linux/mtlvk/target/release/"
@@ -84,6 +84,9 @@ mkdir -p "$OUT/tmp-rcs" && tar xzf "$DL/rcodesign.tar.gz" -C "$OUT/tmp-rcs" && c
 rm -rf "$OUT/tmp-rcs"
 # x86sim runtime fetch runs `7z`
 ln -s 7zz "$S/bin/7z"
+# x86sim-dsc-builder: builds dyld_sim_shared_cache_arm64 on Linux for iOS 26.x runtimes (issue #363)
+[ -x "$OUT/dscbuilder/x86sim-dsc-builder" ] || DSCBUILDER_DL=$OUT/dscbuilder-build "$X/build/dsc-builder.sh" "$OUT/dscbuilder"
+cp "$OUT/dscbuilder/x86sim-dsc-builder" "$S/bin/x86sim-dsc-builder"
 # x86sim inspect's frontend (share/inspect.rs), so the AppImage needs no WebKitGTK; AppRun copies it next to the payload
 WEBINSPECTOR_DL=$DL "$X/build/webinspector.sh" "$OUT/webinspector"
 cp -a "$OUT/webinspector" "$S/webinspector"
@@ -108,6 +111,7 @@ cp "$X/LICENSE" "$S/licenses/x86sim-LICENSE"
 cp "$X/tools/dev/LICENSE" "$S/licenses/omarchy-apple-dev-LICENSE"
 cp "$S/webinspector/LICENSE" "$S/licenses/webinspector-LICENSE"
 cp "$P/linux/mtlvk/target/lavapipe/LICENSE" "$S/licenses/lavapipe-LICENSE"
+cp "$OUT/dscbuilder/LICENSE" "$S/licenses/dscbuilder-LICENSE"
 cp "$X/NOTICE" "$S/NOTICE"
 
 echo "== Apple content check"

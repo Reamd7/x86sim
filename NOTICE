@@ -26,6 +26,9 @@ frontend             Esprima BSD-2-Clause, three.js MIT, CSS    (Source/WebInspe
 (WebInspectorUI)     documentation MIT)                        built webkit2gtk-4.1 2.54.3-1 package)
 lavapipe             MIT and others (Mesa); LLVM linked in:      https://archive.mesa3d.org/mesa-26.2.5.tar.xz
 (libvulkan_lvp.so)   Apache-2.0 WITH LLVM-exception             (built by build/lavapipe.sh; licenses/lavapipe-LICENSE)
+x86sim-dsc-builder   APSL-2.0 (Apple dyld, XNU, cctools);        https://github.com/apple-oss-distributions/dyld (dyld-1378)
+                     Apache-2.0 WITH LLVM-exception (LLVM);      (built by build/dsc-builder.sh;
+                     Apache-2.0 (BlocksRuntime)                  licenses/dscbuilder-LICENSE)
 libdrm, Vulkan       MIT; Apache-2.0                           beside lavapipe: Ubuntu 24.04's libdrm2 and libvulkan1
 loader
 omarchy-apple-dev    MIT                                       https://github.com/joshuaswarren/omarchy-apple-dev

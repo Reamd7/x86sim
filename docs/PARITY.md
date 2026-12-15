@@ -70,7 +70,7 @@ performance metrics); repetitions, retries, time limits, test plan configuration
 | Face ID / Touch ID / Optic ID | `biometric enroll\|unenroll\|match\|nomatch`, MCP `sim_biometric` | same | inputs.sh |
 | Location (point, route, scenarios) | `x86sim location`, as `simctl location`; MCP `sim_location` | same | sdkcov location checks |
 | Push notifications | `x86sim push`, MCP `sim_push` | same | inputs.sh push |
-| Privacy grants | `x86sim privacy`, MCP `sim_privacy` | same | |
+| Privacy grants | `x86sim privacy`, MCP `sim_privacy` | same; plus `alarmkit` (AlarmKit's own store in mobiletimerd), which `simctl privacy` lacks: on both simulators an app's `requestAuthorization()` is refused without a prompt, and the grant is how to test its alarms | alarmkit: grant, revoke, reset on an iPhone 17 Pro, iOS 27.2 (2026-12-14) |
 | Game controller | `x86sim gamepad`, MCP `sim_gamepad` | same | inputs.sh |
 | iPad pointer and trackpad | `pointer`, `trackpad on\|off`, MCP `sim_pointer`, `sim_system` | close: trackpad gestures are not simulated (as Apple's "Simulate Trackpad"; pinch / pan2 instead) | GCMouse input unreachable on Apple's side too |
 | Digital Crown, watch side button, hand gestures | `crown`, `button side`, `gesture doubletap\|wristflick` | same | |
@@ -86,6 +86,8 @@ performance metrics); repetitions, retries, time limits, test plan configuration
 | Recording what a device plays | `x86sim audio record [start\|stop\|status]`, MCP `sim_record_audio`: a WAV of every output stream mixed, with peak / RMS and where there was sound | better: Apple's simulator has no audio recording (`simctl io` records video only) | an app's 1 s 440 Hz AVAudioEngine tone on iOS 27.2, recorded with the CLI and MCP (blocking, and start / tap / stop): the WAV's levels and frequency checked with ffmpeg (2026-12-14) |
 | Microphone | simaudio's microphone | same, or better than a Mac without an input device | sdkcov P12 |
 | Cameras | none | same (Apple's simulator has none) | sdkcov |
+| Motion sensors (`CMMotionManager`) | off by default, as Apple's (no sensor available); with the device feature `motion`, accelerometer, gyro, magnetometer and device motion in third-party apps from `x86sim motion set` / `play` (host/simmotion) | better: Apple's simulator has none | off: sdkcov CoreMotion (= Apple); on: a probe app reading every sensor by push and pull |
+| Haptics (Core Haptics, UIKit feedback generators) | off by default, as Apple's (`supportsHaptics` false, feedback does nothing); with the device feature `haptics`, third-party apps see haptics hardware and what they play is logged (`x86sim haptics log`; libsimshim's simshim_haptics.c), nothing is felt | better: Apple's simulator has no haptics | off: no haptics log, supportsHaptics false; on: a CoreHaptics pattern and UIKit feedback shown in `x86sim haptics log` |
 | Bluetooth LE | off by default, as Apple's (`CBManager` `.unsupported`); with the device feature `bluetooth`, virtual peripherals from JSON (`x86sim bluetooth`, host/bluetoothsim): scan, connect, GATT reads, writes, notifications, and apps' `CBPeripheralManager` (iOS) | better: Apple's simulator has no Bluetooth | off: sdkcov CoreBluetooth (= Apple); on: a probe app scanning, connecting, reading and getting notifications |
 | Accelerometer, gyroscope, Apple Pencil input | none | gap for Pencil input (unverified on Apple's side); motion sensors: unverified on Apple's side | PencilKit canvas checked with a finger stroke |
 | External displays, CarPlay | one built-in display | gap (Simulator.app: I/O > External Displays) | |

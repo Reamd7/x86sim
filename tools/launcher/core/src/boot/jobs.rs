@@ -14,9 +14,9 @@ const MIN: &str = "com.apple.cfprefsd.xpc.daemon com.apple.cfprefsd.xpc.daemon.s
 // A64_JOBS=slim drops usernotificationsd (~400-450 MB RSS under the JIT); home + one app does not need it. It keeps
 // sleepd (~20-45 MB RSS measured 2026-11-25): without it SpringBoard retried its lookup without pause, ~0.6 core of
 // SpringBoard + ~0.35 of darlingserver at rest on the home screen (with it: 0.02 + 0.01). A64_SLIM=1 (default)
-// parks Spotlight / WidgetRenderer before dyld (X86SIM_A64_SLIM_PARK). Without cloudd+diagnosticd
-// in the job set, securityd busy-retries those Mach lookups (~1.9 cores idle). Those two stay
-// runnable (not parked): a parked MachServices daemon accepts the lookup then hangs clients forever.
+// parks Spotlight / the widget renderers but WidgetRenderer_Activities before dyld (X86SIM_A64_SLIM_PARK).
+// Without cloudd+diagnosticd in the job set, securityd busy-retries those Mach lookups (~1.9 cores idle). Those two
+// stay runnable (not parked): a parked MachServices daemon accepts the lookup then hangs clients forever.
 // nsurlsessiond: without it cloudd busy-retries getActiveSessionIdentifiers (~70% of a core + huge log).
 // logd + logd_helper (on demand): the log store (data/var/db/diagnostics, uuidtext); diagnosticd: the live stream. Every
 // process logs into its firehose buffer as on Apple's simulator (X86SIM_OS_LOG=off: only installed apps) and reads it
@@ -195,6 +195,9 @@ const MIN: &str = "com.apple.cfprefsd.xpc.daemon com.apple.cfprefsd.xpc.daemon.s
 // shortcut starts (WFUIPresenterLaunchAngelConnection), and without the job the endpoint was nil: the runner aborted
 // ("This process cannot connect to the view service endpoint.") and an App Shortcut tapped in Shortcuts or Spotlight never
 // ran its intent's perform() ("There was a problem running the shortcut", or nothing at all).
+// ClockAngel (iOS; angel, on demand, as in Apple's simulator): the alarm and timer alert UI, which liveactivitiesd names
+// as an alarm's content source. Without it an AlarmKit alarm reached "alerting" and its notification was delivered, but
+// no alert appeared.
 const UI: &str = "com.apple.installcoordinationd com.apple.mobiletimerd com.apple.backboardd com.apple.SpringBoard
     com.apple.sleepd com.apple.TextInput.kbd com.apple.FileCoordination com.apple.usernotificationsd
     com.apple.InputUI com.apple.assistantd com.apple.assetsd com.apple.geod com.apple.navd com.apple.Maps.mapssyncd
@@ -216,7 +219,7 @@ const UI: &str = "com.apple.installcoordinationd com.apple.mobiletimerd com.appl
     com.apple.ScreenTimeAgent com.apple.dmd com.apple.videosubscriptionsd com.apple.managedappdistributiond
     com.apple.shazamd com.apple.backgroundassets.user com.apple.merchantd com.apple.itunescloudd
     com.apple.sensorkitd com.apple.biomed com.apple.WebBookmarks.webbookmarksd com.apple.intelligencecontextd
-    com.apple.akd com.apple.appstored com.apple.eligibilityd com.apple.ShortcutsUI";
+    com.apple.akd com.apple.appstored com.apple.eligibilityd com.apple.ShortcutsUI com.apple.ClockAngel";
 // eligibilityd (iOS since xctest-parity, as visionOS below): runs at boot until it has written
 // /var/db/eligibilityd/eligibility.plist (KeepAlive PathState), then exits, as in Apple's simulators. Without the file
 // every app's (and hosted test's) os_eligibility read logged "[library] load_eligibility_plist: Failed to open

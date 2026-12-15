@@ -11,7 +11,9 @@
 //!   the phone was touched lately; DEMAND daemons and .xpc services likewise; DIRTY_OK ones even dirty after DIRTY_IDLE s.
 //!
 //! Each quick relaunch after a kill doubles the grace (up to MAX s); a daemon back within INSTANT s twice is kept.
-//! TEST_SVC daemons are not reclaimed while an `x86sim test` run holds the device (then after IDLE s from its end).
+//! TEST_SVC daemons are not reclaimed while an `x86sim test` run holds the device (then after IDLE s from its end), and
+//! other clean daemons have IDLE_HOT's grace then, as with an app in front: a target's teardown, the uninstall and the
+//! next target's install do not reclaim (and relaunch) at once every daemon that went idle during the run.
 //! Inputs, from Darling's libsystem_kernel: private/var/run/x86sim-suspended/<pid> and x86sim-jetsam/<pid> ("<band>
 //! <dirty flags: 1 tracked, 2 idle exit, 4 dirty> <user data> <darwin bg> <role>"). The policy runs over a [`World`]:
 //! the phone ([`Live`]) or a recorded scenario (`--simulate`, tests/cli/jetsam-guards.py).
@@ -874,7 +876,7 @@ impl Jetsam {
             }
             // clean since its last dirty flip and since it was seen idle
             let since = jm.0.max(*st.clean.get_or_insert(now));
-            let base = match (dirty & 4 != 0, fg_app || (self.cfg.hot.contains(name) && warm)) {
+            let base = match (dirty & 4 != 0, fg_app || tests_active || (self.cfg.hot.contains(name) && warm)) {
                 (true, _) => self.cfg.k("DIRTY_IDLE").max(if fg_app { self.cfg.k("IDLE_HOT") } else { 0.0 }),
                 (false, true) => self.cfg.k("IDLE_HOT"),
                 (false, false) => self.cfg.k("IDLE"),
@@ -1209,10 +1211,12 @@ mod tests {
         };
         assert!(sweep(&mut j, 1000.0, true).is_empty());
         assert!(sweep(&mut j, 1010.0, true).is_empty());
-        assert_eq!(sweep(&mut j, 1050.0, true), [105]);
+        // while the run holds the phone, other clean daemons have IDLE_HOT's grace (600 s), not IDLE's (30 s)
+        assert!(sweep(&mut j, 1050.0, true).is_empty());
+        assert_eq!(sweep(&mut j, 1611.0, true), [105]);
         drop(lock);
-        assert!(sweep(&mut j, 1052.0, false).is_empty());
-        assert_eq!(sweep(&mut j, 1084.0, false), [101, 102, 103, 104]);
+        assert!(sweep(&mut j, 1613.0, false).is_empty());
+        assert_eq!(sweep(&mut j, 1645.0, false), [101, 102, 103, 104]);
         std::fs::remove_dir_all(data).unwrap();
     }
 }
