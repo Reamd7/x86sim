@@ -6,7 +6,7 @@
 //!   each). One drainer per cache dir (`x86sim aot app drain`, niced, started by the install) waits until no job came
 //!   for a few seconds, then runs the jobs it found as one transaction per phone: an app and its test runner, a reset's
 //!   uninstall and the next install, go in together; the same app queued on several phones at once is translated for
-//!   the phone that installed it last (the others run it live); an app uninstalled before its turn is skipped.
+//!   the phone with the newest remaining install (the others run it live); an app uninstalled before its turn is skipped.
 //!   `X86SIM_APP_AOT=sync` runs the transaction in the install as before, `0` never. Each transaction
 //!   (`x86sim aot app install|prune`) runs under the cache dir's lock. crate::placement edits a *staged* copy of the placement table (stale app rows pruned, the new app
 //!   in the first free gap, least recently used apps evicted when the window is full; system rows never move), the
@@ -312,22 +312,15 @@ struct Batch {
 
 fn batch(jobs: &[Queued]) -> Batch {
     let mut b = Batch::default();
-    // the newest install of each app (its .app name), over every phone
-    let mut newest: BTreeMap<std::ffi::OsString, (usize, &Queued)> = BTreeMap::new();
-    for (i, j) in jobs.iter().enumerate() {
+    // Pick the newest copy still installed on any phone. A queued install can disappear
+    // during the settle window, and must not displace another phone's copy.
+    let mut newest = BTreeMap::new();
+    let mut picked = Vec::new();
+    for j in jobs.iter().rev() {
         if j.kind != "install" {
             continue;
         }
         let Some(name) = j.path.file_name() else { continue };
-        if let Some((_, old)) = newest.insert(name.to_os_string(), (i, j)) {
-            if old.device != j.device {
-                b.notes.push(format!("{}: {}: translated for {} instead (installed there later); runs live here", short(&old.device), short(&old.path), short(&j.device)));
-            }
-        }
-    }
-    let mut picked: Vec<&(usize, &Queued)> = newest.values().collect();
-    picked.sort_by_key(|x| x.0);
-    for (_, j) in picked {
         if !j.path.exists() {
             b.notes.push(format!("{}: {}: uninstalled meanwhile, skipped", short(&j.device), short(&j.path)));
             continue;
@@ -336,10 +329,17 @@ fn batch(jobs: &[Queued]) -> Batch {
             b.notes.push(format!("{}: the device is gone, {} skipped", short(&j.device), short(&j.path)));
             continue;
         }
-        let v = b.installs.entry(j.device.clone()).or_default();
-        if !v.contains(&j.path) {
-            v.push(j.path.clone());
+        let chosen = newest.entry(name).or_insert_with(|| {
+            picked.push(j);
+            j
+        });
+        if chosen.device != j.device {
+            b.notes.push(format!("{}: {}: translated for {} instead (installed there later); runs live here", short(&j.device), short(&j.path), short(&chosen.device)));
         }
+    }
+    // Place the selected apps in their original queue order.
+    for j in picked.into_iter().rev() {
+        b.installs.entry(j.device.clone()).or_default().push(j.path.clone());
     }
     let prunes: Vec<&Queued> = jobs.iter().filter(|j| j.kind == "prune" && j.device.is_dir()).collect();
     b.prunes = prunes.len();
@@ -821,6 +821,13 @@ mod tests {
         assert_eq!(bt.installs.get(&b), Some(&vec![x_b.clone()]));
         assert_eq!((bt.prune.as_ref(), bt.prunes), (None, 1));
         assert!(bt.notes.iter().any(|n| n.contains("X.app") && n.contains("translated for device-a64-b")), "{:?}", bt.notes);
+        // The last install vanished during the wait. Keep the other phone's app and runner, in order.
+        std::fs::remove_dir_all(&x_b).unwrap();
+        let bt = batch(&jobs);
+        assert_eq!(bt.installs, BTreeMap::from([(a.clone(), vec![x_a.clone(), r_a.clone()])]));
+        assert_eq!((bt.prune.as_ref(), bt.prunes), (None, 1));
+        assert_eq!(bt.notes.len(), 1);
+        assert!(bt.notes[0].contains("uninstalled meanwhile"), "{bt:?}");
         // an app uninstalled before its turn is skipped; uninstalls alone run one prune
         std::fs::remove_dir_all(&r_a).unwrap();
         let bt = batch(&[job("install", &a, &r_a), job("prune", &a, &a.join("data")), job("prune", &b, &b.join("data"))]);

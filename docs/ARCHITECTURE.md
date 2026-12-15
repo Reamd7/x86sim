@@ -171,8 +171,9 @@ Apps go into the image too (core `appcache.rs`): an install or uninstall (`x86si
 `app_install`, a pool's `apps` reset, `x86sim erase`) queues a job in the cache dir (`aot/queue/`) and returns; one
 drainer per cache dir (`x86sim aot app drain`, nice 19, idle IO, log `aot/queue.log`) waits until no job came for
 15 s (at most 90 s), then places each phone's new apps and builds their chunks in one transaction under the cache
-dir's lock, so an app and its test runner, or a reset's uninstall and the next install, cost one new image. Every
-such transaction writes a whole new image (a new placement is a new key), so before the queue (#294) installs on
+dir's lock, so an app and its test runner, or a reset's uninstall and the next install, cost one new image.
+For each `.app` name the drainer picks the newest copy still installed when it runs. The other copies run live.
+Each transaction writes a whole new image (a new placement is a new key), so before the queue (#294) installs on
 every phone of a version ran one at a time behind it. `X86SIM_APP_AOT=sync` does the transaction in the install
 again, `0` never (apps run on the JIT; the system's image stays). Until its turn an app runs live, as one that does
 not fit the app window does. A boot's `x86sim aot maintain` never waits for the lock (it skips: "busy") and starts a
