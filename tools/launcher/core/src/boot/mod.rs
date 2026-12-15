@@ -348,9 +348,13 @@ pub fn stop(dev: &Path, st: &Path, prefix: &Path, keep_mtlvk: bool) -> Result<()
     if !keep_mtlvk {
         mtlvk::stop_all(&st, Some(prefix));
     }
-    let ring = sim_var(&sim_env(&dev), "SIMFB_RING");
+    let env = sim_env(&dev);
+    let ring = sim_var(&env, "SIMFB_RING");
     if let Some(r) = ring.strip_prefix(DV).filter(|r| !r.is_empty()) {
         let _ = std::fs::remove_file(r);
+        if let Some(d) = Path::new(r).parent() {
+            crate::mksimdevice::remove_sockets(d, &sim_var(&env, "SIMULATOR_UDID"));
+        }
         let base = r.strip_suffix(".ring").unwrap_or(r);
         (0..10).for_each(|i| drop(std::fs::remove_file(format!("{base}-{i}.ring"))));
     }
