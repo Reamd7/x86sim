@@ -100,7 +100,8 @@ x86sim log show --process SpringBoard --last 5m             # what logd stored; 
 x86sim log stream --app com.example.myapp                   # the app relaunched with its os_log formatted into a file
 x86sim logs com.example.myapp                 # its os_log and last crash report, symbolicated
 x86sim logs com.example.myapp --translator 200 --grep suspend:   # and its translator log's matching lines
-x86sim app-state com.example.myapp            # running? foreground / background / suspended, memory, last exit
+x86sim app-state com.example.myapp            # running? foreground / background / suspended, memory, CPU, last exit
+x86sim ps --sort cpu                         # both commands sample the same PID and start time twice. 100% is one core
 x86sim net work capture com.example.myapp on --relaunch   # its network requests: net log, net show ID, net mock
 
 x86sim ui appearance dark                     # also: content_size, increase_contrast, reduce_motion, ...
