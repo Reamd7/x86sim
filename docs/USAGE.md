@@ -316,7 +316,9 @@ x86sim pool down --delete
 ```
 
 `X86SIM_POOL` names the pool when `--pool` is not given (default `pool`), for the `x86sim pool` commands and the MCP
-pool tools.
+pool tools. Without `--os`, `pool up` gives the template the runtime `x86sim device create` picks: the model's own
+build, else iOS 27.2 when it is installed, else the newest that takes the model (MCP `sim_add_device` without `ios`
+does the same).
 
 - **Leases** end at their TTL (`--ttl`, default 30 min; `pool renew`) or when the holder process exits (`--pid`,
   `--hold-parent`; the MCP server holds with its own process, so a session that ends frees its devices). Any pool
