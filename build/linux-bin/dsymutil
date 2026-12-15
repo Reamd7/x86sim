@@ -1,0 +1,24 @@
+#!/bin/sh
+# x86Sim: dsymutil for the Linux build (build/linux-env.sh): the one on PATH, else LLVM's versioned one. Debian's and
+# Ubuntu's llvm-<N> packages install it as dsymutil-<N> (the plain name comes with their llvm package only); the one of
+# clang's version is taken, else the newest.
+here=$(cd "$(dirname "$0")" && pwd)
+IFS=:
+for d in $PATH; do
+	[ -z "$d" ] || [ "$d" = "$here" ] && continue
+	[ -x "$d/dsymutil" ] && exec "$d/dsymutil" "$@"
+done
+cv=$(clang --version 2>/dev/null | sed -n 's/.*clang version \([0-9][0-9]*\).*/\1/p' | head -n 1)
+best='' bestv=0
+for d in $PATH; do
+	for f in "$d"/dsymutil-[0-9]*; do
+		[ -x "$f" ] || continue
+		v=${f##*-}
+		case $v in *[!0-9]*) continue ;; esac
+		[ "$v" = "$cv" ] && exec "$f" "$@"
+		[ "$v" -gt "$bestv" ] && best=$f bestv=$v
+	done
+done
+[ -n "$best" ] && exec "$best" "$@"
+echo "dsymutil (linux): none on PATH (LLVM's llvm package, or llvm-<N>'s dsymutil-<N>)" >&2
+exit 127
