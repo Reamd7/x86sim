@@ -1377,13 +1377,14 @@ pub fn verify_xip(p: &Path, say: &mut dyn FnMut(&str)) -> Result<()> {
     let (_, ck) = tag(&toc, 0, "checksum").context("no checksum in the .xip's table of contents")?;
     let (off, len) = (num(ck, "offset").unwrap_or(0), num(ck, "size").unwrap_or(0));
     let stored = read_heap(&mut f, off, len)?;
-    let (digest, md) = match alg {
-        1 => (sha1_smol::Sha1::from(&tocz).digest().bytes().to_vec(), "sha1"),
-        2 => (sha256(&[&tocz]).to_vec(), "sha256"),
+    // the digest and its DigestInfo prefix (RFC 8017 9.2, note 1): what Apple's RSA PKCS#1 v1.5 signature signs
+    let (digest, prefix): (Vec<u8>, &[u8]) = match alg {
+        1 => (sha1_smol::Sha1::from(&tocz).digest().bytes().to_vec(), &[0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14]),
+        2 => (sha256(&[&tocz]).to_vec(), &[0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20]),
         _ => {
             let mut hh = sha2::Sha512::new();
             hh.update(&tocz);
-            (hh.finalize().to_vec(), "sha512")
+            (hh.finalize().to_vec(), &[0x30, 0x51, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03, 0x05, 0x00, 0x04, 0x40])
         }
     };
     anyhow::ensure!(stored == digest, "{}: the table of contents doesn't match its checksum (damaged download)", p.display());
@@ -1404,7 +1405,6 @@ pub fn verify_xip(p: &Path, say: &mut dyn FnMut(&str)) -> Result<()> {
     std::fs::write(tmp.join("leaf.pem"), pem(&certs[0]))?;
     std::fs::write(tmp.join("root.pem"), pem(&certs[root]))?;
     std::fs::write(tmp.join("chain.pem"), certs.iter().enumerate().filter(|(i, _)| *i != 0 && *i != root).map(|(_, c)| pem(c)).collect::<String>())?;
-    std::fs::write(tmp.join("digest"), &digest)?;
     std::fs::write(tmp.join("sig"), &sig_bytes)?;
     let run = |args: &[&str]| -> Result<String> {
         let o = Command::new("openssl").args(args).current_dir(&tmp).stdin(Stdio::null()).output().context("running openssl (needed to check Apple's signature)")?;
@@ -1417,8 +1417,14 @@ pub fn verify_xip(p: &Path, say: &mut dyn FnMut(&str)) -> Result<()> {
         // an old Xcode's leaf certificate may have expired since: the chain is checked without the time
         run(&["verify", "-no_check_time", "-CAfile", "root.pem", "-untrusted", "chain.pem", "leaf.pem"]).context("the .xip's certificate chain doesn't check out")?;
         run(&["x509", "-in", "leaf.pem", "-pubkey", "-noout", "-out", "leaf.pub"])?;
-        run(&["pkeyutl", "-verify", "-pubin", "-inkey", "leaf.pub", "-in", "digest", "-sigfile", "sig", "-pkeyopt", &format!("digest:{md}")])
+        // what the signature signs, recovered with the public key and compared whole with what it must be (RFC 8017
+        // 8.2.2's encode-and-compare). `pkeyutl -verify -pkeyopt digest:sha1` does the same, but distributions that
+        // refuse SHA-1 signatures (Fedora's and RHEL's crypto policy: "rsa_setup_md: digest not allowed") refuse it
+        // for the SHA-1 Xcode releases are signed with; recovering takes no digest, so no policy applies to it
+        run(&["pkeyutl", "-verifyrecover", "-pubin", "-inkey", "leaf.pub", "-in", "sig", "-pkeyopt", "rsa_padding_mode:pkcs1", "-out", "signed"])
             .context("Apple's signature over the .xip doesn't match")?;
+        let signed = std::fs::read(tmp.join("signed"))?;
+        anyhow::ensure!(signed == [prefix, &digest[..]].concat(), "Apple's signature over the .xip doesn't match");
         let subj = run(&["x509", "-in", "leaf.pem", "-noout", "-subject"])?;
         say(&format!("signature: ok ({})", subj.trim()));
         Ok(())
