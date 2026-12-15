@@ -19,8 +19,9 @@ design, see [ARCHITECTURE.md](ARCHITECTURE.md), which also has the map of all do
 - **Python 3** with `PIL` (Pillow) for the build tools and the tests (phones, their setup and the CLI run no Python; `x86sim dev` builds still do). `x86sim io recordVideo` needs `ffmpeg`, and `x86sim dismiss` needs `tesseract`.
 - **Apple's simulator runtimes**, not included: `x86sim runtime fetch` downloads them straight from Apple's catalogue
   (no Mac, no Apple ID). It needs [`ipsw`](https://github.com/blacktop/ipsw) and 7-Zip. An iOS 26.x runtime also needs
-  `x86sim-dsc-builder` (`build/dsc-builder.sh`) to build its dyld shared cache; fetch looks for it in `bin/`,
-  `linux/dsc-builder/target/` and `PATH`, or at the path in `X86SIM_DSC_BUILDER`.
+  `x86sim-dsc-builder` (`build/dsc-builder.sh`) to build its dyld shared cache, and iOS 26.0-26.3 (whose dyld_sim is
+  older than dyld-1376) `x86sim-dsc-builder-1323`, which the same script builds; fetch looks for them in `bin/`,
+  `linux/dsc-builder/target/` and `PATH`, or at the path in `X86SIM_DSC_BUILDER` (`X86SIM_DSC_BUILDER_1323` for the second).
 - **No Mac.** Everything builds on Linux (AGENTS.md, [LINUX-BUILD.md](LINUX-BUILD.md)). The simulator-side binaries in
   `host/` and `tests/` are committed, and rebuilding them works here: `make sdks` sets up the SDKs without an Apple ID
   (see *Simulator-side binaries*), and Metal shaders compile with Apple's Metal toolchain, a public download, run
@@ -286,6 +287,8 @@ does. Setting one by hand breaks what sets it or does nothing useful. User setti
   (netconfig's job), `X86SIM_RWI_SOCKET` (webinspectord's listener path, bound by libsimshim), `X86SIM_HAPTICS_LOG`
   (mksimdevice, with the device feature `haptics`: the log libsimshim's virtual haptics device writes; `x86sim haptics`),
   `X86SIM_ARKIT` (mksimdevice, with the device feature `arkit`: libsimshim's ARKit tracking in third-party apps).
+- **Set by x86sim-dsc-builder for itself**: `X86SIM_DSC_HOST_LIBS_DIR` (its `-host_libs_dir`: the Darling libsystem
+  dylibs whose exports `linux/dsc-builder/hostdylib.cpp` adds).
 - **Set by the CLI for itself**: `X86SIM_PHONE_GIVEN` (`x86sim --phone` was given), `X86SIM_OSLOG_DIR`
   (`x86sim launch --oslog`).
 - **Set by `x86sim test` in a test process or the app it drives**: `X86SIM_XCTEST_ATTACHMENTS`,

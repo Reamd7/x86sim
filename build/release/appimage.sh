@@ -85,8 +85,10 @@ rm -rf "$OUT/tmp-rcs"
 # x86sim runtime fetch runs `7z`
 ln -s 7zz "$S/bin/7z"
 # x86sim-dsc-builder: builds dyld_sim_shared_cache_arm64 on Linux for iOS 26.x runtimes (issue #363)
-[ -x "$OUT/dscbuilder/x86sim-dsc-builder" ] || DSCBUILDER_DL=$OUT/dscbuilder-build "$X/build/dsc-builder.sh" "$OUT/dscbuilder"
+# (and x86sim-dsc-builder-1323 for iOS 26.0-26.3, whose dyld_sim is dyld-1323 to 1340)
+[ -x "$OUT/dscbuilder/x86sim-dsc-builder" ] && [ -x "$OUT/dscbuilder/x86sim-dsc-builder-1323" ] || DSCBUILDER_DL=$OUT/dscbuilder-build "$X/build/dsc-builder.sh" "$OUT/dscbuilder"
 cp "$OUT/dscbuilder/x86sim-dsc-builder" "$S/bin/x86sim-dsc-builder"
+cp "$OUT/dscbuilder/x86sim-dsc-builder-1323" "$S/bin/x86sim-dsc-builder-1323"
 # x86sim inspect's frontend (share/inspect.rs), so the AppImage needs no WebKitGTK; AppRun copies it next to the payload
 WEBINSPECTOR_DL=$DL "$X/build/webinspector.sh" "$OUT/webinspector"
 cp -a "$OUT/webinspector" "$S/webinspector"

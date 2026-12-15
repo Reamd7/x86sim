@@ -722,6 +722,11 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     let dev = realpath(dev);
     let (runtime, state) = env.config()?;
     runtime_root_shape(&runtime);
+    // a dyld cache built on Linux that no longer matches the runtime's files (moved since, iOS 26.0-26.3) is built
+    // again first; a runtime that ships its cache, or one that still matches, costs a header read
+    if let Err(e) = crate::runtimefetch::ensure_shared_cache(&runtime) {
+        tracing::warn!("dyld shared cache of {}: {e:#}", runtime.display());
+    }
     // once per runtime (a boot reads the marker): executables for the frameworks whose XPC services must resolve (#279)
     crate::cachefw::ensure_or_warn(&runtime, &crate::aot::scratch());
     let platform = Platform::of_runtime(&runtime);

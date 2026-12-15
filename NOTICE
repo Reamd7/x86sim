@@ -4,7 +4,9 @@ Copyright (C) 2025-2026 the x86Sim authors
 x86Sim's own code (everything in this repository outside external/ and third_party/ directories, unless a file says
 otherwise) is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License
 as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
-See LICENSE. Exceptions: linux/mtlvk is GPL-2.0-or-later OR LGPL-3.0-or-later, as metal2vulkan, which it links.
+See LICENSE. Exceptions: linux/mtlvk is GPL-2.0-or-later OR LGPL-3.0-or-later, as metal2vulkan, which it links;
+linux/dsc-builder's dyld-*-linux.patch files contain and change Apple's dyld sources (APSL-2.0), and its hostdylib.cpp
+holds export lists from Apple's dyld-1378 (APSL-2.0) beside x86Sim's GPL-3.0-or-later code (its header says which).
 
 x86Sim includes or bundles the following components under their own licenses. Release AppImages carry each license
 text in licenses/ (and bin/ for the pinned tools); sources are at the links given.
@@ -26,7 +28,8 @@ frontend             Esprima BSD-2-Clause, three.js MIT, CSS    (Source/WebInspe
 (WebInspectorUI)     documentation MIT)                        built webkit2gtk-4.1 2.54.3-1 package)
 lavapipe             MIT and others (Mesa); LLVM linked in:      https://archive.mesa3d.org/mesa-26.2.5.tar.xz
 (libvulkan_lvp.so)   Apache-2.0 WITH LLVM-exception             (built by build/lavapipe.sh; licenses/lavapipe-LICENSE)
-x86sim-dsc-builder   APSL-2.0 (Apple dyld, XNU, cctools);        https://github.com/apple-oss-distributions/dyld (dyld-1378)
+x86sim-dsc-builder   APSL-2.0 (Apple dyld, XNU, cctools);        https://github.com/apple-oss-distributions/dyld (dyld-1378;
+(and -1323)          GPL-3.0-or-later (linux/dsc-builder);       -1323: dyld-1323.3)
                      Apache-2.0 WITH LLVM-exception (LLVM);      (built by build/dsc-builder.sh;
                      Apache-2.0 (BlocksRuntime)                  licenses/dscbuilder-LICENSE)
 libdrm, Vulkan       MIT; Apache-2.0                           beside lavapipe: Ubuntu 24.04's libdrm2 and libvulkan1

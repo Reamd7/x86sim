@@ -2,7 +2,9 @@
 # x86sim-dsc-builder: builds an iOS simulator dyld shared cache (dyld_sim_shared_cache_arm64) on Linux from a
 # RuntimeRoot's on-disk dylibs (iOS 26.x runtimes ship without a prebuilt shared cache; issue #363).
 # Port of Apple's open-source dyld (dyld-1378, APSL-2.0) update_dyld_sim_shared_cache + mrm_shared_cache_builder,
-# using the POSIX compatibility shims and patch in linux/dsc-builder/.
+# using the POSIX compatibility shims and patch in linux/dsc-builder/. A second builder, x86sim-dsc-builder-1323, is
+# the same port of dyld-1323.3 (dyld-1323-linux.patch): iOS 26.0-26.3's dyld_sim (dyld-1323) cannot use a dyld-1378
+# cache, and has no support for caches whose dylibs are removed from disk (runtimefetch.rs picks the builder).
 #
 #   build/dsc-builder.sh [dest]   dest default linux/dsc-builder/target (release AppImages copy x86sim-dsc-builder
 #                                 into bin/ beside ipsw, 7zz and rcodesign)
@@ -11,7 +13,7 @@
 #   JOBS                          parallel compile jobs (default: nproc)
 #
 # Needs curl, tar, patch, and clang / clang++ (C++20 + -fblocks); no external crypto or SQLite libraries.
-# The result: dest/x86sim-dsc-builder, dest/LICENSE, dest/VERSION.
+# The result: dest/x86sim-dsc-builder, dest/x86sim-dsc-builder-1323, dest/LICENSE, dest/VERSION.
 set -e
 X=$(cd "$(dirname "$0")/.." && pwd)
 DEST=${1:-$X/linux/dsc-builder/target}
@@ -22,6 +24,8 @@ JOBS=${JOBS:-$(nproc)}
 
 DYLD_TAG=dyld-1378
 DYLD_SHA=509c8b081153a7b9ff08d6ddf0a681c0ab5190e1e336ef2e9748b801bdb9c59e
+DYLD1323_TAG=dyld-1323.3
+DYLD1323_SHA=9696c72b4800da6941adc51f26cc40629ccb9f965e78c1324bebaf219c43be75
 XNU_TAG=xnu-12377.121.6
 CCTOOLS_TAG=cctools-1035.1.102
 LLVM_TAG=llvmorg-20.1.0
@@ -32,8 +36,8 @@ for t in curl tar patch "$CC" "$CXX" strip; do
 done
 
 PATCH_SHA=$(find "$X/linux/dsc-builder" -type f ! -path '*/target/*' ! -path '*/dscbuilder-build/*' | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-16)
-WANT="dyld $DYLD_TAG, patch $PATCH_SHA"
-if [ -f "$DEST/VERSION" ] && [ "$(cat "$DEST/VERSION")" = "$WANT" ] && [ -x "$DEST/x86sim-dsc-builder" ]; then
+WANT="dyld $DYLD_TAG + $DYLD1323_TAG, patch $PATCH_SHA"
+if [ -f "$DEST/VERSION" ] && [ "$(cat "$DEST/VERSION")" = "$WANT" ] && [ -x "$DEST/x86sim-dsc-builder" ] && [ -x "$DEST/x86sim-dsc-builder-1323" ]; then
 	echo "  dsc-builder $WANT (already there: $DEST)"
 	exit 0
 fi
@@ -54,6 +58,7 @@ CCT="https://raw.githubusercontent.com/apple-oss-distributions/cctools/$CCTOOLS_
 BLK="https://raw.githubusercontent.com/swiftlang/swift-corelibs-libdispatch/$DISPATCH_TAG"
 
 fetch "https://github.com/apple-oss-distributions/dyld/archive/refs/tags/$DYLD_TAG.tar.gz" "$DYLD_TAG.tar.gz" "$DYLD_SHA"
+fetch "https://github.com/apple-oss-distributions/dyld/archive/refs/tags/$DYLD1323_TAG.tar.gz" "$DYLD1323_TAG.tar.gz" "$DYLD1323_SHA"
 fetch "$XNU/osfmk/mach/kern_return.h"            kern_return.h     2d4b89f7cf91cf7bffafe457cdba8884c3f2e5596a9ef7d5e4a9ea4b239558d8
 fetch "$XNU/osfmk/mach/machine.h"                machine.h         75117a186aa6a2683690b487c1ce19b52b3151340dd5301877d46bbe832a11c5
 fetch "$XNU/osfmk/mach/vm_prot.h"                vm_prot.h         9bd46e36981064d2bf7230d455284e5ffc0d810c3d5fa4b9a99dafe238cb13ef
@@ -84,6 +89,9 @@ mkdir -p "$WORK" "$INC/mach" "$INC/mach-o/arm64" "$INC/mach-o/x86_64" "$BLKDIR" 
 
 tar -xzf "$DLD/$DYLD_TAG.tar.gz" -C "$WORK"
 patch -d "$SRC" -p1 -s < "$X/linux/dsc-builder/dyld-1378-linux.patch"
+SRC1323=$WORK/dyld-$DYLD1323_TAG
+tar -xzf "$DLD/$DYLD1323_TAG.tar.gz" -C "$WORK"
+patch -d "$SRC1323" -p1 -s < "$X/linux/dsc-builder/dyld-1323-linux.patch"
 
 cp -a "$X/linux/dsc-builder/shim-inc/." "$INC/"
 cp "$DLD/kern_return.h" "$DLD/machine.h" "$DLD/vm_prot.h" "$DLD/shared_region.h" "$INC/mach/"
@@ -194,37 +202,50 @@ other-tools/FileUtils.cpp
 other-tools/MiscFileUtils.cpp
 "
 
-CXXFLAGS="-std=c++20 -O2 -fblocks -ffunction-sections -fdata-sections -w \
+# build_dyld <dyld source dir> <output binary> [extra translation units]: SRCS that exist in that dyld (dyld-1323 has
+# no PerfectHashWriter, CRC32c, LazyLoadDylib(Writer) or UnsafeHeader(Writer); its Header / HeaderWriter / Cksum)
+build_dyld() {
+	S=$1; OUT=$2; shift 2
+	O=$OBJ/$(basename "$S")
+	mkdir -p "$O"
+	CXXFLAGS="-std=c++20 -O2 -fblocks -ffunction-sections -fdata-sections -w \
 	-DBUILDING_CACHE_BUILDER=1 -DBUILDING_SIM_CACHE_BUILDER=1 -DBUILDING_MACHO_WRITER=1 \
 	-DTARGET_OS_MAC=1 -DTARGET_OS_OSX=1 \
 	-include $INC/linux_compat.h \
 	-I$INC -I$BLKDIR \
-	-I$SRC/include -I$SRC/include/mach-o \
-	-I$SRC/common -I$SRC/dyld -I$SRC/lsl \
-	-I$SRC/mach_o -I$SRC/mach_o_writer -I$SRC/other-tools \
-	-I$SRC/libdyld -I$SRC/framework -I$SRC/cache_builder"
+	-I$S/include -I$S/include/mach-o \
+	-I$S/common -I$S/dyld -I$S/lsl \
+	-I$S/mach_o -I$S/mach_o_writer -I$S/other-tools \
+	-I$S/libdyld -I$S/framework -I$S/cache_builder"
+	UNITS=$(for s in $SRCS "$@"; do [ -f "$S/$s" ] && echo "$s"; done)
 
-# Compile in parallel
-"$CXX" $CXXFLAGS -c "$X/linux/dsc-builder/linux_support.cpp" -o "$OBJ/linux_support.o"
-printf '%s\n' $SRCS | xargs -P "$JOBS" -I {} sh -c '
-	s="$1"; o="$2/$(printf "%s" "$s" | tr "/" "_").o"
-	exec "$3" $4 -c "$5/$s" -o "$o"
-' _ {} "$OBJ" "$CXX" "$CXXFLAGS" "$SRC"
+	# Compile in parallel
+	for f in linux_support hostdylib; do "$CXX" $CXXFLAGS -c "$X/linux/dsc-builder/$f.cpp" -o "$O/$f.o"; done
+	printf '%s\n' $UNITS | xargs -P "$JOBS" -I {} sh -c '
+		s="$1"; o="$2/$(printf "%s" "$s" | tr "/" "_").o"
+		exec "$3" $4 -c "$5/$s" -o "$o"
+	' _ {} "$O" "$CXX" "$CXXFLAGS" "$S"
 
-"$CXX" -Wl,--gc-sections -static-libstdc++ -static-libgcc \
-	-o "$WORK/x86sim-dsc-builder" "$OBJ"/*.o -lpthread -ldl -lm
+	"$CXX" -Wl,--gc-sections -static-libstdc++ -static-libgcc \
+		-o "$WORK/$OUT" "$OBJ"/*.o "$O"/*.o -lpthread -ldl -lm
+}
+build_dyld "$SRC" x86sim-dsc-builder
+build_dyld "$SRC1323" x86sim-dsc-builder-1323 \
+	mach_o/Header.cpp mach_o_writer/HeaderWriter.cpp common/Cksum.cpp
 
 T=$DEST.tmp$$
 rm -rf "$T"
 mkdir -p "$T"
 strip --strip-unneeded -o "$T/x86sim-dsc-builder" "$WORK/x86sim-dsc-builder"
+strip --strip-unneeded -o "$T/x86sim-dsc-builder-1323" "$WORK/x86sim-dsc-builder-1323"
 
 {
 	echo "x86sim-dsc-builder: built by build/dsc-builder.sh from:"
-	echo "  - Apple dyld ($DYLD_TAG), Apple XNU ($XNU_TAG) and cctools ($CCTOOLS_TAG) headers: APSL-2.0"
+	echo "  - Apple dyld ($DYLD_TAG and $DYLD1323_TAG), Apple XNU ($XNU_TAG) and cctools ($CCTOOLS_TAG) headers: APSL-2.0"
 	echo "  - LLVM libunwind compact_unwind_encoding.h ($LLVM_TAG): Apache-2.0 WITH LLVM-exception"
 	echo "  - swift-corelibs-libdispatch BlocksRuntime ($DISPATCH_TAG): Apache-2.0"
-	echo "  - Linux compatibility shims and SHA-1/256/384 (linux/dsc-builder/): GPL-3.0-or-later"
+	echo "  - Linux compatibility shims, SHA-1/256/384 and host-dylib placeholders (linux/dsc-builder/): GPL-3.0-or-later,"
+	echo "    except hostdylib.cpp's export lists, from Apple's dyld-1378: APSL-2.0"
 	echo
 	echo "==== dyld ($DYLD_TAG): APPLE_LICENSE"
 	cat "$SRC/APPLE_LICENSE"

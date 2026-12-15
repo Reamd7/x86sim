@@ -254,20 +254,59 @@ fn is_exec_file(p: &Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
 }
 
-fn find_dsc_builder() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("X86SIM_DSC_BUILDER").map(PathBuf::from).filter(|p| is_exec_file(p)) {
+/// The builder for a dyld_sim that needs the on-disk style (`wants_on_disk_cache`): x86sim-dsc-builder-1323, else
+/// x86sim-dsc-builder (dyld-1378); build/dsc-builder.sh builds both
+fn dsc_builder_name(on_disk: bool) -> &'static str {
+    if on_disk { "x86sim-dsc-builder-1323" } else { "x86sim-dsc-builder" }
+}
+
+/// X86SIM_DSC_BUILDER (x86sim-dsc-builder) or X86SIM_DSC_BUILDER_1323 (x86sim-dsc-builder-1323) overrides the search
+fn find_dsc_builder(name: &str) -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os(name.to_uppercase().replace('-', "_")).map(PathBuf::from).filter(|p| is_exec_file(p)) {
         return Some(p);
     }
     let root = repo_root();
-    for cand in [root.join("bin/x86sim-dsc-builder"), root.join("linux/dsc-builder/target/x86sim-dsc-builder")] {
+    for cand in [root.join("bin").join(name), root.join("linux/dsc-builder/target").join(name)] {
         if is_exec_file(&cand) {
             return Some(cand);
         }
     }
-    std::env::var_os("PATH").and_then(|paths| {
-        std::env::split_paths(&paths)
-            .map(|d| d.join("x86sim-dsc-builder"))
-            .find(|p| is_exec_file(p))
+    std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(name)).find(|p| is_exec_file(p)))
+}
+
+/// The dyld version of a runtime's dyld_sim ("PROJECT:dyld-1323.3" -> 1323)
+fn dyld_sim_project(runtime_root: &Path) -> Option<u32> {
+    let b = std::fs::read(runtime_root.join("usr/lib/dyld_sim")).ok()?;
+    let key = b"PROJECT:dyld-";
+    let at = b.windows(key.len()).position(|w| w == key)? + key.len();
+    // the digits only: what follows in the binary is not text
+    let digits = b[at..].iter().take_while(|c| c.is_ascii_digit()).count();
+    std::str::from_utf8(&b[at..at + digits]).ok()?.parse().ok()
+}
+
+/// dyld before 1376 (iOS 26.0-26.3: dyld-1323 to 1340) has no support for simulator caches built without their dylibs
+/// on disk (`dylibsExpectedOnDisk = 0`): it never looks a DYLD_ROOT_PATH path up in such a cache. Those runtimes get a
+/// cache built by dyld-1323's builder that keeps the dylibs on disk and records their inode/mtime, which dyld_sim
+/// checks before using the cached copy (and arm64jit then leaves the files visible to it).
+fn wants_on_disk_cache(dyld: Option<u32>) -> bool {
+    dyld.is_some_and(|v| v < 1376)
+}
+
+/// Whether the runtime's dyld cache, which is there, must be built again: a dyld_sim before 1376 needs the on-disk
+/// style, and an earlier build made the other one (`-dylibs_removed_in_mastering`, which it cannot use); or the on-disk
+/// style no longer matches the runtime's files because they were moved or copied (a new inode: another disk, a
+/// restore): dyld_sim then takes every cached image for a root, loads it from disk beside the cache's code and
+/// launchd_sim crashes. A cache that records no (inode, mtime) on a newer dyld (Apple's iOS 27 caches) never is.
+fn cache_is_stale(runtime_root: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(cache) = crate::dyldcache::Cache::open(runtime_root) else { return false };
+    let recorded: Vec<_> = cache.images.iter().filter(|i| i.inode != 0).collect();
+    if recorded.is_empty() {
+        return wants_on_disk_cache(dyld_sim_project(runtime_root));
+    }
+    recorded.iter().any(|i| {
+        std::fs::metadata(runtime_root.join(i.path.trim_start_matches('/')))
+            .is_ok_and(|m| m.ino() != i.inode || m.mtime() as u64 != i.mtime)
     })
 }
 
@@ -281,8 +320,10 @@ fn find_darling_system_libs() -> Option<PathBuf> {
     .find(|d| d.join("libsystem_kernel.dylib").is_file())
 }
 
-const NO_DSC_BUILDER: &str = "this runtime does not include a prebuilt dyld_sim_shared_cache_arm64 and x86sim-dsc-builder \
-     was not found (build it with `make dsc-builder` or set X86SIM_DSC_BUILDER)";
+fn no_dsc_builder(name: &str) -> String {
+    let var = name.to_uppercase().replace('-', "_");
+    format!("this runtime does not include a prebuilt dyld_sim_shared_cache_arm64 and {name} was not found (build it with `make dsc-builder` or set {var})")
+}
 
 /// iOS 26.x runtimes ship no dyld shared cache: fetch builds one (ensure_shared_cache)
 fn needs_own_cache(key: &str, version: &str) -> bool {
@@ -293,20 +334,35 @@ fn needs_own_cache(key: &str, version: &str) -> bool {
 ///
 /// iOS 27.x runtimes ship with a prebuilt cache; iOS 26.x runtimes do not, so x86sim-dsc-builder (a Linux port of
 /// Apple's open-source dyld shared-cache builder, `build/dsc-builder.sh`) builds it locally from the runtime's
-/// on-disk dylibs with `-dylibs_removed_in_mastering` (`dylibsExpectedOnDisk = 0`).
+/// on-disk dylibs with `-dylibs_removed_in_mastering` (`dylibsExpectedOnDisk = 0`), or for a dyld_sim before 1376
+/// with dyld-1323's builder and the dylibs kept on disk (`wants_on_disk_cache`).
 pub fn ensure_shared_cache(runtime_root: &Path) -> Result<()> {
     let cache_dir = crate::dyldcache::Cache::cache_dir(runtime_root);
-    if cache_dir.join(crate::dyldcache::CACHE_NAME).is_file() {
+    let ready = || cache_dir.join(crate::dyldcache::CACHE_NAME).is_file() && !cache_is_stale(runtime_root);
+    if ready() {
         return Ok(());
     }
-    let builder = find_dsc_builder().context(NO_DSC_BUILDER)?;
+    // a boot (mksimdevice) and a fetch may get here at once: one builds, the other then finds it ready
+    let _lock = crate::cachefw::ExtractLock::take(runtime_root);
+    if ready() {
+        return Ok(());
+    }
+    if cache_dir.join(crate::dyldcache::CACHE_NAME).is_file() {
+        println!("The runtime's dyld shared cache does not fit its dyld_sim or its files (moved?): building it again...");
+    }
+    let on_disk = wants_on_disk_cache(dyld_sim_project(runtime_root));
+    let name = dsc_builder_name(on_disk);
+    let builder = find_dsc_builder(name).with_context(|| no_dsc_builder(name))?;
     let canonical_root = runtime_root.canonicalize().unwrap_or_else(|_| runtime_root.to_path_buf());
     let stage = cache_dir.with_file_name("com.apple.dyld.building");
     let _ = std::fs::remove_dir_all(&stage);
     std::fs::create_dir_all(&stage)?;
     println!("Building arm64 dyld shared cache on Linux (once per runtime)...");
     let mut cmd = Command::new(&builder);
-    cmd.args(["-arch", "arm64", "-dylibs_removed_in_mastering"]);
+    cmd.args(["-arch", "arm64"]);
+    if !on_disk {
+        cmd.arg("-dylibs_removed_in_mastering");
+    }
     if let Some(host_libs) = find_darling_system_libs() {
         cmd.arg("-host_libs_dir").arg(host_libs);
     }
@@ -346,8 +402,11 @@ pub fn ensure_shared_cache(runtime_root: &Path) -> Result<()> {
 pub fn fetch(build: &str) -> Result<PathBuf> {
     let (version, a, key) = asset(build)?;
     // before the 8 GB download: without the builder the runtime could not be used
-    if needs_own_cache(key, &version) && find_dsc_builder().is_none() {
-        bail!("{NO_DSC_BUILDER}");
+    // (dyld_sim is not here yet: iOS 26.0-26.3 ship dyld-1323 to 1340, `wants_on_disk_cache`)
+    let older = version.split('.').nth(1).and_then(|m| m.parse::<u32>().ok()).is_some_and(|m| m < 4);
+    let builder = dsc_builder_name(older);
+    if needs_own_cache(key, &version) && find_dsc_builder(builder).is_none() {
+        bail!("{}", no_dsc_builder(builder));
     }
     let name = platform(key).map_or("iOS", |p| p.3);
     let dst = repo_root().join(format!("runtimes/{key}-{version}-{build}-arm64"));
@@ -504,6 +563,58 @@ mod tests {
         std::fs::create_dir_all(&cd).unwrap();
         std::fs::write(cd.join(crate::dyldcache::CACHE_NAME), b"dyld_v1").unwrap();
         assert!(super::ensure_shared_cache(&dir).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn moved_files_make_an_on_disk_cache_stale() {
+        use std::os::unix::fs::MetadataExt;
+        let root = std::env::temp_dir().join(format!("x86sim-dsc-stale-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("usr/lib")).unwrap();
+        std::fs::write(root.join("usr/lib/libx.dylib"), b"x").unwrap();
+        let m = std::fs::metadata(root.join("usr/lib/libx.dylib")).unwrap();
+        // a dyld cache header with one dyld_cache_image_info (imagesOffset/imagesCount at 0x1c0), no mappings
+        let write = |mtime: u64, inode: u64| {
+            let mut h = vec![0u8; 0x260];
+            h[..7].copy_from_slice(b"dyld_v1");
+            h[0x10..0x14].copy_from_slice(&0x200u32.to_le_bytes());
+            h[0x1c0..0x1c4].copy_from_slice(&0x200u32.to_le_bytes());
+            h[0x1c4..0x1c8].copy_from_slice(&1u32.to_le_bytes());
+            h[0x208..0x210].copy_from_slice(&mtime.to_le_bytes());
+            h[0x210..0x218].copy_from_slice(&inode.to_le_bytes());
+            h[0x218..0x21c].copy_from_slice(&0x220u32.to_le_bytes());
+            h[0x220..0x233].copy_from_slice(b"/usr/lib/libx.dylib");
+            let cd = crate::dyldcache::Cache::cache_dir(&root);
+            std::fs::create_dir_all(&cd).unwrap();
+            std::fs::write(cd.join(crate::dyldcache::CACHE_NAME), h).unwrap();
+        };
+        write(m.mtime() as u64, m.ino());
+        assert!(!super::cache_is_stale(&root));
+        write(m.mtime() as u64, m.ino() + 1);
+        assert!(super::cache_is_stale(&root));
+        write(0, 0);
+        assert!(!super::cache_is_stale(&root));
+        // none recorded is the wrong style for a dyld_sim before 1376
+        std::fs::write(root.join("usr/lib/dyld_sim"), b"\xcf\xfa\xed\xfe@(#)PROGRAM:dyld_sim  PROJECT:dyld-1323.3\n\0\xff").unwrap();
+        assert!(super::cache_is_stale(&root));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dyld_version_picks_cache_style() {
+        let dir = std::env::temp_dir().join(format!("x86sim-dsc-dyld-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("usr/lib")).unwrap();
+        for (bytes, want, on_disk) in [
+            // as in the binary: machine code (not UTF-8) around the version string
+            (&b"\xcf\xfa\xed\xfe@(#)PROGRAM:dyld_sim  PROJECT:dyld-1323.3\n\0\xff\xfe\x80"[..], Some(1323), true),
+            (&b"\xcf\xfa\xed\xfe@(#)PROGRAM:dyld_sim  PROJECT:dyld-1378\n\0\xff\xfe\x80"[..], Some(1378), false),
+            (&b"no version here"[..], None, false),
+        ] {
+            std::fs::write(dir.join("usr/lib/dyld_sim"), bytes).unwrap();
+            let v = super::dyld_sim_project(&dir);
+            assert_eq!(v, want);
+            assert_eq!(super::wants_on_disk_cache(v), on_disk);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
