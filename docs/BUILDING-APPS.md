@@ -228,8 +228,9 @@ Notes per toolchain:
   `metal-prefix-rootless` inside Swift Build's namespace).
 - **Updating x86Sim.** Those files name the x86sim that wrote them; an install made before the toolchain moved into
   x86Sim (or from another checkout) has them pointing elsewhere: `x86sim dev status` shows **Tool files** to update,
-  and `x86sim dev setup repair` (the Develop page's Update) rewrites them all and re-registers the SDK. It downloads
-  nothing: Swift, xtool, the SDK, Swift Build, CocoaPods and the rest stay where they were installed.
+  and `x86sim dev setup repair` (the Develop page's Update) rewrites them all and re-registers the SDK. If the
+  actool build cache is gone, repair reuses an SDK copy whose `actool.stamp` matches the sources and Swift runtime.
+  A missing or old stamp means a rebuild, which can fetch Swift packages missing from the local cache.
 - **Switching Swift toolchains.** actool and xtool link the runtime of the Swift toolchain that built them. After
   `x86sim dev setup swift` installs another one, `x86sim dev status` shows **actool** stale and xtool as built with
   another toolchain: `x86sim dev setup repair` rebuilds actool and `x86sim dev setup toolchain` rebuilds xtool (also

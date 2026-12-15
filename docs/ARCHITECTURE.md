@@ -158,7 +158,8 @@ while apps install, and the idle check alone landed the upkeep there. That wait 
 1800 s by default for all of a boot's commands, `0` none), and once it runs out the upkeep still starts at the next
 quiet moment, not at once; the update after the check waits the same way if the phone is taken then. A phone only held (the hub's Start and MCP `sim_start` hold it for 30
 min, used or not; docs/LIMITS.md) is not put off. A boot whose phone stopped meanwhile (its launchd_sim, by pid and
-start time) leaves the upkeep to the next boot. Only stale chunks are rebuilt, each
+start time) leaves the upkeep to the next boot, and `x86sim stop` ends a command it runs (it gets SIGTERM when the
+boot ends: an update then stops its builders and keeps what they finished, which the next boot's resumes). Only stale chunks are rebuilt, each
 into its own slot; a library chunk that finds no room (colder than every chunk in the slab, such as one evicted before a
 codegen bump) is recorded evicted under its new key, as a full build's trim records it, so the image reads current
 and a later update re-admits it when room frees. Run by hand, `x86sim aot` with neither `--jc` nor `--device` works on
@@ -171,8 +172,9 @@ Apps go into the image too (core `appcache.rs`): an install or uninstall (`x86si
 `app_install`, a pool's `apps` reset, `x86sim erase`) queues a job in the cache dir (`aot/queue/`) and returns; one
 drainer per cache dir (`x86sim aot app drain`, nice 19, idle IO, log `aot/queue.log`) waits until no job came for
 15 s (at most 90 s), then places each phone's new apps and builds their chunks in one transaction under the cache
-dir's lock, so an app and its test runner, or a reset's uninstall and the next install, cost one new image. Every
-such transaction writes a whole new image (a new placement is a new key), so before the queue (#294) installs on
+dir's lock, so an app and its test runner, or a reset's uninstall and the next install, cost one new image.
+For each `.app` name the drainer picks the newest copy still installed when it runs. The other copies run live.
+Each transaction writes a whole new image (a new placement is a new key), so before the queue (#294) installs on
 every phone of a version ran one at a time behind it. `X86SIM_APP_AOT=sync` does the transaction in the install
 again, `0` never (apps run on the JIT; the system's image stays). Until its turn an app runs live, as one that does
 not fit the app window does. A boot's `x86sim aot maintain` never waits for the lock (it skips: "busy") and starts a
@@ -207,8 +209,9 @@ every change to what a key holds.
 5. watches the phone: it restarts its mtlvk if it goes, checks the AOT image once the phone is idle, records the
    page-cache ranges for the next boot's prefetch (core `services/prefetch.rs`: the next boot reads the early ones in
    first-touch order, less what is in the page cache already), and restarts a boot that stalls before home (core
-   bootwatch.rs; on a loaded host, or while the phone waits on its scope's disk cap (its `io.pressure`), its clocks
-   run at a tenth, so a boot waiting on disk or CPU is not a stall).
+   bootwatch.rs). On a loaded host, or while the phone waits on its scope's disk cap (its `io.pressure`), its clocks
+   run at a tenth, so a boot waiting on disk or CPU is not a stall; the pool and hub leave first-boot retries to that
+   watchdog then.
 
 Darling's own macOS launchd jobs that the simulator never needs at load start on demand (usernoted, the macOS
 locationd, launchservicesd, securityd, aslmanager, diskarbitrationd) or not at all (eventmonitor, settingsd);

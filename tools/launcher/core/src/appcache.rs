@@ -6,7 +6,7 @@
 //!   each). One drainer per cache dir (`x86sim aot app drain`, niced, started by the install) waits until no job came
 //!   for a few seconds, then runs the jobs it found as one transaction per phone: an app and its test runner, a reset's
 //!   uninstall and the next install, go in together; the same app queued on several phones at once is translated for
-//!   the phone that installed it last (the others run it live); an app uninstalled before its turn is skipped.
+//!   the phone with the newest remaining install (the others run it live); an app uninstalled before its turn is skipped.
 //!   `X86SIM_APP_AOT=sync` runs the transaction in the install as before, `0` never. Each transaction
 //!   (`x86sim aot app install|prune`) runs under the cache dir's lock. crate::placement edits a *staged* copy of the placement table (stale app rows pruned, the new app
 //!   in the first free gap, least recently used apps evicted when the window is full; system rows never move), the
@@ -111,7 +111,7 @@ fn transact(p: &Paths, cfg: &Config, job: Job, only: Vec<String>, workers: usize
     }
     let sp = Paths::staged(&p.jc, &stage);
     // #318: if the slab guard dropped all requested app chunks under scope=hot, leave placement and image untouched
-    if is_install && !only.is_empty() {
+    let (name, first) = if is_install && !only.is_empty() {
         let planned = aot::plan(&sp, cfg)?;
         let kept = planned
             .chunks
@@ -121,10 +121,12 @@ fn transact(p: &Paths, cfg: &Config, job: Job, only: Vec<String>, workers: usize
             let _ = std::fs::remove_dir_all(&stage);
             bail!("app tier does not fit beside the system hot set; placement and image unchanged: the app runs live");
         }
-    }
-    let name = image_for(cfg, &staged)?;
+        (planned.image_name.clone(), Some(planned))
+    } else {
+        (image_for(cfg, &staged)?, None)
+    };
     let opts = BuildOpts { workers, only: Some(only), ..Default::default() };
-    let r = aot::build_locked(&sp, cfg, &opts, &mut progress_printer());
+    let r = aot::build_with_plan(&sp, cfg, &opts, first, &mut progress_printer());
     let ok = matches!(&r, Ok(r) if r.state == "done") && p.jc.join(&name).exists();
     if !ok {
         let why = match r {
@@ -312,22 +314,15 @@ struct Batch {
 
 fn batch(jobs: &[Queued]) -> Batch {
     let mut b = Batch::default();
-    // the newest install of each app (its .app name), over every phone
-    let mut newest: BTreeMap<std::ffi::OsString, (usize, &Queued)> = BTreeMap::new();
-    for (i, j) in jobs.iter().enumerate() {
+    // Pick the newest copy still installed on any phone. A queued install can disappear
+    // during the settle window, and must not displace another phone's copy.
+    let mut newest = BTreeMap::new();
+    let mut picked = Vec::new();
+    for j in jobs.iter().rev() {
         if j.kind != "install" {
             continue;
         }
         let Some(name) = j.path.file_name() else { continue };
-        if let Some((_, old)) = newest.insert(name.to_os_string(), (i, j)) {
-            if old.device != j.device {
-                b.notes.push(format!("{}: {}: translated for {} instead (installed there later); runs live here", short(&old.device), short(&old.path), short(&j.device)));
-            }
-        }
-    }
-    let mut picked: Vec<&(usize, &Queued)> = newest.values().collect();
-    picked.sort_by_key(|x| x.0);
-    for (_, j) in picked {
         if !j.path.exists() {
             b.notes.push(format!("{}: {}: uninstalled meanwhile, skipped", short(&j.device), short(&j.path)));
             continue;
@@ -336,10 +331,17 @@ fn batch(jobs: &[Queued]) -> Batch {
             b.notes.push(format!("{}: the device is gone, {} skipped", short(&j.device), short(&j.path)));
             continue;
         }
-        let v = b.installs.entry(j.device.clone()).or_default();
-        if !v.contains(&j.path) {
-            v.push(j.path.clone());
+        let chosen = newest.entry(name).or_insert_with(|| {
+            picked.push(j);
+            j
+        });
+        if chosen.device != j.device {
+            b.notes.push(format!("{}: {}: translated for {} instead (installed there later); runs live here", short(&j.device), short(&j.path), short(&chosen.device)));
         }
+    }
+    // Place the selected apps in their original queue order.
+    for j in picked.into_iter().rev() {
+        b.installs.entry(j.device.clone()).or_default().push(j.path.clone());
     }
     let prunes: Vec<&Queued> = jobs.iter().filter(|j| j.kind == "prune" && j.device.is_dir()).collect();
     b.prunes = prunes.len();
@@ -434,7 +436,7 @@ pub fn maintain(p: &Paths, cfg: &Config) -> Result<String> {
         let apps: Vec<String> = st.chunks.iter().filter(|c| c.kind == crate::discover::Kind::App && !matches!(c.state.as_str(), "up-to-date" | "failed")).map(|c| c.name.clone()).collect();
         if !apps.is_empty() {
             let opts = BuildOpts { workers: 1, only: Some(apps.clone()), ..Default::default() };
-            match aot::build_locked(p, cfg, &opts, &mut progress_printer()) {
+            match aot::build_with_plan(p, cfg, &opts, Some(plan), &mut progress_printer()) {
                 Ok(r) => out.push(format!("app chunks ({}): {}: {}", apps.len(), r.state, r.message)),
                 Err(e) => out.push(format!("app chunks: {e:#}")),
             }
@@ -479,14 +481,13 @@ fn older(m: &std::fs::Metadata, age: Duration) -> bool {
     m.modified().ok().and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|d| d > age)
 }
 
-fn rm(path: &Path, c: &mut Collected) {
-    if let Ok(m) = std::fs::symlink_metadata(path) {
-        let r = if m.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
-        if r.is_ok() {
-            c.freed += if m.is_dir() { dir_size(path).max(disk(&m)) } else { disk(&m) };
-            c.files += 1;
-        }
+fn rm(path: &Path, c: &mut Collected) -> bool {
+    let Ok(m) = std::fs::symlink_metadata(path) else { return false };
+    let r = if m.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+    if r.is_ok() {
+        c.files += 1;
     }
+    r.is_ok()
 }
 
 /// `dir`'s files named `*.tmp.*` older than TMP_AGE: what a writer that died between create and rename left (a
@@ -575,21 +576,10 @@ pub fn collect_with(p: &Paths, cfg: &Config, thorough: bool, now: &HashSet<Strin
     }
     // images of other keys: only once the current one exists (it is the one every process looks for)
     if p.jc.join(&cur_image).exists() {
-        let before = c.freed;
-        let sizes: u64 = std::fs::read_dir(&p.jc)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| {
-                let n = e.file_name().to_string_lossy().into_owned();
-                !n.starts_with(&cur_image) && !n.contains(".tmp.") && split_name(&n).is_some() && (n.ends_with(".aot") || n.contains(".aot."))
-            })
-            .filter_map(|e| e.metadata().ok().map(|m| disk(&m)))
-            .sum();
         aot::drop_other_images(p, &cur_image);
-        c.freed = before + sizes;
     }
     // the cache dir's own files
+    let mut old_layouts = BTreeMap::new();
     let mut fold: BTreeMap<(String, String), Vec<PathBuf>> = BTreeMap::new(); // (exe, ext) -> old keys' files
     let mut keys_left: HashSet<String> = HashSet::new();
     let mut stubs: Vec<(PathBuf, String, std::fs::Metadata)> = vec![];
@@ -611,8 +601,13 @@ pub fn collect_with(p: &Paths, cfg: &Config, thorough: bool, now: &HashSet<Strin
         }
         let Some((u, k, rest)) = split_name(&n) else { continue };
         if u != uuid {
-            // another dyld cache (a replaced runtime): nothing of it is read again
-            if older(&m, GRACE) {
+            // Do not unlink a layout that drop_other_images left for a publisher.
+            // Without a current image, keep the grace period for all parts of the layout.
+            if let Some(map) = aot::layout_map(&n) {
+                if !p.jc.join(&cur_image).exists() {
+                    *old_layouts.entry(map.to_owned()).or_insert(true) &= older(&m, GRACE);
+                }
+            } else if older(&m, GRACE) {
                 rm(&e.path(), &mut c);
             }
             continue;
@@ -632,6 +627,11 @@ pub fn collect_with(p: &Paths, cfg: &Config, thorough: bool, now: &HashSet<Strin
             continue;
         }
         fold.entry((exe, ext.to_string())).or_default().push(e.path());
+    }
+    for (map, expired) in old_layouts {
+        if expired {
+            aot::remove_layout(&p.jc.join(map));
+        }
     }
     if !fold.is_empty() {
         // the placed system files' slots by start, each with the furthest end up to it: a pc is in one of them when the
@@ -673,12 +673,13 @@ pub fn collect_with(p: &Paths, cfg: &Config, thorough: bool, now: &HashSet<Strin
             rm(&path, &mut c);
         }
     }
+    // Count the current cache by its net shrinkage (a fold also writes new archives).
+    c.kept = dir_size(&p.jc);
+    c.freed = size0.saturating_sub(c.kept);
+    // Stale siblings are outside that measurement.
     if thorough {
         stale_dirs(p, &mut c);
     }
-    c.kept = dir_size(&p.jc);
-    // what the directory shrank by (the per-file sums count shared extents and the new archives twice)
-    c.freed = size0.saturating_sub(c.kept);
     Ok(c)
 }
 
@@ -734,9 +735,9 @@ fn stale_dirs(p: &Paths, c: &mut Collected) {
         }
         let newest = [d.clone(), d.join("aot")].iter().filter_map(|x| std::fs::read_dir(x).ok()).flatten().flatten().filter_map(|e| e.metadata().ok()?.modified().ok()).max();
         if newest.and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|age| age > STALE_DIR_AGE) {
-            let before = c.freed;
-            rm(&d, c);
-            if c.freed > before {
+            let size = if e.file_type().is_ok_and(|t| t.is_dir()) { dir_size(&d) } else { 0 };
+            if rm(&d, c) {
+                c.freed += size;
                 c.dirs.push(n);
             }
         }
@@ -788,6 +789,30 @@ mod tests {
     }
 
     #[test]
+    fn stale_cache_bytes_add_to_the_current_cache_savings() {
+        let root = std::env::temp_dir().join(format!("x86sim-stale-gc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let p = Paths::new(&root.join("jc-current"));
+        let old = root.join("jc-oldtest");
+        let fresh = root.join("jc-freshtest");
+        for d in [&p.jc, &old, &fresh] {
+            std::fs::create_dir_all(d.join("aot")).unwrap();
+            std::fs::write(d.join("aot/image"), [1u8; 8192]).unwrap();
+        }
+        let time = SystemTime::now() - STALE_DIR_AGE - Duration::from_secs(60);
+        for path in [old.join("aot/image"), old.join("aot")] {
+            std::fs::File::open(path).unwrap().set_modified(time).unwrap();
+        }
+        let bytes = disk(&std::fs::metadata(old.join("aot/image")).unwrap());
+        let mut c = Collected { freed: 123, ..Collected::default() };
+        stale_dirs(&p, &mut c);
+        assert_eq!(c.freed, 123 + bytes);
+        assert_eq!(c.dirs, ["jc-oldtest"]);
+        assert!(!old.exists() && fresh.exists() && p.jc.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn names_split_into_uuid_key_rest() {
         let u = "c54ad6fa9ff23edb9c8a53a82682d342";
         assert_eq!(split_name(&format!("{u}-d4940e8e00060040.sdkcov.live")), Some((u, "d4940e8e00060040", "sdkcov.live")));
@@ -821,6 +846,13 @@ mod tests {
         assert_eq!(bt.installs.get(&b), Some(&vec![x_b.clone()]));
         assert_eq!((bt.prune.as_ref(), bt.prunes), (None, 1));
         assert!(bt.notes.iter().any(|n| n.contains("X.app") && n.contains("translated for device-a64-b")), "{:?}", bt.notes);
+        // The last install vanished during the wait. Keep the other phone's app and runner, in order.
+        std::fs::remove_dir_all(&x_b).unwrap();
+        let bt = batch(&jobs);
+        assert_eq!(bt.installs, BTreeMap::from([(a.clone(), vec![x_a.clone(), r_a.clone()])]));
+        assert_eq!((bt.prune.as_ref(), bt.prunes), (None, 1));
+        assert_eq!(bt.notes.len(), 1);
+        assert!(bt.notes[0].contains("uninstalled meanwhile"), "{bt:?}");
         // an app uninstalled before its turn is skipped; uninstalls alone run one prune
         std::fs::remove_dir_all(&r_a).unwrap();
         let bt = batch(&[job("install", &a, &r_a), job("prune", &a, &a.join("data")), job("prune", &b, &b.join("data"))]);

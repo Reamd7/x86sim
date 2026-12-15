@@ -11,7 +11,7 @@
 //!
 //! Both clocks (no CPU, no new process) run at a tenth of their speed while the host is loaded (its 1-minute load at
 //! least its CPUs: runnable and disk-waiting tasks both count, crate::limits::load1) or the phone waits on its disk
-//! (`io_bound`): a phone waiting on a page read or for a CPU there is not stalled (#451). A stall is declared only when
+//! (`waiting`): a phone waiting on a page read or for a CPU there is not stalled (#451). A stall is declared only when
 //! the host has spare CPU and the phone is not waiting on disk, or after ten times the wait. The phone's own disk
 //! wait matters on an idle host: a boot whose pages are not in the page cache (the first one after its runtime's
 //! dyld cache was built: the new cache's ~4 GB are not all in the page cache, and no prefetch record covers them yet)
@@ -103,10 +103,12 @@ fn judge(uptime: f64, framed: bool, idle_for: f64, still_for: f64, lim: &Limits)
     None
 }
 
-/// Some process of the phone (its boot's state dir `st`) waited on disk at least IO_BOUND % of the last 10 s: it is
-/// reading or writing at its scope's IO cap, not hung (a hung boot waits on locks and messages, not on the disk)
-pub(crate) fn io_bound(st: &Path) -> bool {
-    crate::oom::io_pressure(st).is_some_and(|p| p >= IO_BOUND)
+/// The phone (its boot's state dir `st`) is waiting, not idle: the host is loaded (#451: a page read or a CPU there
+/// takes long), or some process of the phone waited on disk at least IO_BOUND % of the last 10 s (#592: reading at its
+/// scope's IO cap; a hung boot waits on locks and messages, not on the disk). The watchdog's clocks run at a tenth
+/// then, and the pool's and hub's first-boot check (crate::instance::first_boot_stalled) leaves the retry to it.
+pub(crate) fn waiting(st: &Path) -> bool {
+    crate::limits::load1() >= crate::limits::nproc() as f64 || crate::oom::io_pressure(st).is_some_and(|p| p >= IO_BOUND)
 }
 
 /// At home: home, once its input is up (or the phone has none by design); else stalled
@@ -152,7 +154,7 @@ pub fn watch(inst: &Instance, test: bool) -> Verdict {
             boot = Some(b);
             framed = framed || lit_frame(inst, b - 2.0);
             // the first poll has no CPU figure yet (sampled between polls)
-            let slow = crate::limits::load1() >= crate::limits::nproc() as f64 || io_bound(&st.state_dir);
+            let slow = waiting(&st.state_dir);
             now += last.elapsed().as_secs_f64() / if slow { 10.0 } else { 1.0 };
             last = Instant::now();
             for p in &st.procs {

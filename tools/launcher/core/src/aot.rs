@@ -1129,25 +1129,31 @@ pub fn build(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn Fn
 /// chunks are skipped (translated live until a later update builds them) and a failed app chunk never costs the system
 /// tier its image (2026-11-14: a failed install left every iOS 27.2 phone translating everything live for 1.5 h).
 pub fn build_locked(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn FnMut(&Progress)) -> Result<Progress> {
-    let r = build_failed_once(p, cfg, opts, on_progress)?;
+    build_with_plan(p, cfg, opts, None, on_progress)
+}
+
+/// An app install or maintenance pass may already have planned this placement under the same
+/// cache lock. Consume that plan on the first attempt only. A retry can see different chunks.
+pub(crate) fn build_with_plan(p: &Paths, cfg: &Config, opts: &BuildOpts, first: Option<Plan>, on_progress: &mut dyn FnMut(&Progress)) -> Result<Progress> {
+    let r = build_failed_once(p, cfg, opts, first, on_progress)?;
     // chunks the assembly left out (constant pool clash, see assemble) are stale now: one more build rebuilds them
     // (their new constants go above every chunk the image can hold) and assembles them back in
     if r.state == "done" && !r.pool_clash.is_empty() && !opts.measure {
         eprintln!("x86sim-aot: rebuilding {} chunk(s) the image left out ({})", r.pool_clash.len(), short_list(&r.pool_clash));
         let again = BuildOpts { workers: opts.workers, cancel: opts.cancel.clone(), only: Some(r.pool_clash.clone()), ..Default::default() };
-        return build_failed_once(p, cfg, &again, on_progress);
+        return build_failed_once(p, cfg, &again, None, on_progress);
     }
     Ok(r)
 }
 
-fn build_failed_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn FnMut(&Progress)) -> Result<Progress> {
-    let mut r = build_pool(p, cfg, opts, on_progress)?;
+fn build_failed_once(p: &Paths, cfg: &Config, opts: &BuildOpts, first: Option<Plan>, on_progress: &mut dyn FnMut(&Progress)) -> Result<Progress> {
+    let mut r = build_pool(p, cfg, opts, first, on_progress)?;
     if opts.measure || opts.assemble_only || r.state != "error" {
         return Ok(r);
     }
     if !r.failed.is_empty() {
         eprintln!("x86sim-aot: {} chunk(s) failed ({}): retrying once", r.failed.len(), short_list(&r.failed));
-        r = build_pool(p, cfg, opts, on_progress)?;
+        r = build_pool(p, cfg, opts, None, on_progress)?;
         if r.state != "error" {
             return Ok(r);
         }
@@ -1205,7 +1211,7 @@ fn build_failed_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mu
         }
     }
     let a = BuildOpts { workers: opts.workers, cancel: opts.cancel.clone(), assemble_only: true, ..Default::default() };
-    let mut r2 = build_once(p, cfg, &a, on_progress)?;
+    let mut r2 = build_once(p, cfg, &a, None, on_progress)?;
     if r2.state == "done" {
         r2.message = format!("{} ({} chunk(s) failed, left out and translated live until they change: {})", r2.message, failed.len(), short_list(&failed));
         r2.failed = failed;
@@ -1287,12 +1293,12 @@ fn short_list(v: &[String]) -> String {
     s
 }
 
-fn build_pool(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn FnMut(&Progress)) -> Result<Progress> {
-    match build_once(p, cfg, opts, on_progress) {
+fn build_pool(p: &Paths, cfg: &Config, opts: &BuildOpts, first: Option<Plan>, on_progress: &mut dyn FnMut(&Progress)) -> Result<Progress> {
+    match build_once(p, cfg, opts, first, on_progress) {
         Err(e) if !opts.full && !opts.measure && !opts.assemble_only && e.to_string().contains(POOL_FULL) => {
             eprintln!("x86sim-aot: {POOL_FULL}: rebuilding everything");
             let full = BuildOpts { workers: opts.workers, full: true, cancel: opts.cancel.clone(), ..Default::default() };
-            build_once(p, cfg, &full, on_progress)
+            build_once(p, cfg, &full, None, on_progress)
         }
         r => r,
     }
@@ -1341,24 +1347,52 @@ impl Lock {
     }
 }
 
-/// Deletes the images of other keys (and every derived file of theirs: .map / .idx / .prelude / .lock): once the
-/// placement table names `keep`, no process looks for them again. Processes that have one mapped keep their mapping.
-pub fn drop_other_images(p: &Paths, keep: &str) {
-    let Ok(rd) = std::fs::read_dir(&p.jc) else { return };
-    for e in rd.flatten() {
+/// The .map, .map.idx and .map.lock of one Dynarmic layout share a lock.
+pub(crate) fn layout_map(name: &str) -> Option<&str> {
+    let map = name.strip_suffix(".idx").or_else(|| name.strip_suffix(".lock")).unwrap_or(name);
+    (map.contains(".aot.") && map.ends_with(".map")).then_some(map)
+}
+
+/// Dynarmic publishes the map before its index. A reader can still be waiting for
+/// that pair when an install changes the image key. Defer an in-flight layout,
+/// including its lock inode, rather than making an install wait for publication.
+pub(crate) fn remove_layout(map: &Path) {
+    let lock = map.with_extension("map.lock");
+    let Ok(Some(_guard)) = Lock::try_acquire(&lock) else { return };
+    let _ = std::fs::remove_file(map.with_extension("map.idx"));
+    let _ = std::fs::remove_file(map);
+    let _ = std::fs::remove_file(lock);
+}
+
+fn remove_image_files(jc: &Path, select: impl Fn(&str) -> bool) -> std::io::Result<()> {
+    let mut maps = HashSet::new();
+    for e in std::fs::read_dir(jc)?.flatten() {
         let n = e.file_name().to_string_lossy().into_owned();
-        if n.starts_with(keep) || n.contains(".tmp.") || n.len() <= 40 || n.as_bytes()[32] != b'-' {
+        if n.contains(".tmp.") || !select(&n) {
             continue;
         }
-        if n.ends_with(".aot") || n.contains(".aot.") {
+        if let Some(map) = layout_map(&n) {
+            maps.insert(jc.join(map));
+        } else {
             let _ = std::fs::remove_file(e.path());
         }
     }
+    for map in maps {
+        remove_layout(&map);
+    }
+    Ok(())
+}
+
+/// Delete superseded images and their derived files. Processes that already mapped one keep their mapping.
+pub fn drop_other_images(p: &Paths, keep: &str) {
+    let _ = remove_image_files(&p.jc, |n| {
+        !n.starts_with(keep) && n.len() > 40 && n.as_bytes()[32] == b'-' && (n.ends_with(".aot") || n.contains(".aot."))
+    });
 }
 
 const POOL_FULL: &str = "the constant pool is nearly full";
 
-fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn FnMut(&Progress)) -> Result<Progress> {
+fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, first: Option<Plan>, on_progress: &mut dyn FnMut(&Progress)) -> Result<Progress> {
     let t0 = Instant::now();
     let mut prog = Progress { state: "planning".into(), pid: std::process::id(), workers: opts.workers, ..Default::default() };
     let publish = |prog: &mut Progress, on: &mut dyn FnMut(&Progress)| {
@@ -1368,7 +1402,10 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn F
         on(prog);
     };
     publish(&mut prog, on_progress);
-    let plan = plan(p, cfg)?;
+    let plan = match first {
+        Some(plan) => plan,
+        None => plan(p, cfg)?,
+    };
     let cache = Cache::open(&cfg.runtime_root)?;
     let mut man = p.load_manifest();
     if man.cache_uuid != plan.cache_uuid || opts.full {
@@ -2312,12 +2349,7 @@ pub fn assemble(p: &Paths, plan: &Plan, man: &mut Manifest, dropped: &mut Vec<St
     let size = std::fs::metadata(&out)?.len();
     // the replaced image's derived files (.map/.idx/.prelude of any layout); images of other keys go once the
     // placement that names this image is the current one (drop_other_images)
-    for e in std::fs::read_dir(&p.jc)?.flatten() {
-        let n = e.file_name().to_string_lossy().into_owned();
-        if n.starts_with(&plan.image_name) && n != plan.image_name && !n.contains(".tmp.") {
-            let _ = std::fs::remove_file(e.path());
-        }
-    }
+    remove_image_files(&p.jc, |n| n.starts_with(&plan.image_name) && n != plan.image_name)?;
     let img = Image { file: plan.image_name.clone(), size, code_size, chunks: files.len(), blocks: n[0], built_at: now() };
     man.image = Some(img.clone());
     Ok(img)
@@ -2472,6 +2504,37 @@ fn first_worker_error(work: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_cleanup_leaves_a_publishing_layout_for_its_readers() {
+        let dir = std::env::temp_dir().join(format!("x86sim-aot-publish-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = Paths::new(&dir);
+        let old = "0112233445566778899aabbccddeeff0-1111111111111111.aot";
+        let keep = "0112233445566778899aabbccddeeff0-2222222222222222.aot";
+        let map = dir.join(format!("{old}.0000000000000001.map"));
+        let lock = map.with_extension("map.lock");
+        let idx = map.with_extension("map.idx");
+        let idle = dir.join(format!("{old}.0000000000000002.map"));
+        let tmp = dir.join(format!("{old}.tmp.123"));
+        let writer = Lock::acquire(&lock, "publishing a map").unwrap();
+        for f in [dir.join(old), dir.join(keep), map.clone(), idle.clone(), idle.with_extension("map.idx"), tmp.clone()] {
+            std::fs::write(f, "data").unwrap();
+        }
+        // The map is visible before the index. Unlinking the lock would let another writer enter.
+        drop_other_images(&p, keep);
+        assert!(map.exists() && lock.exists() && !idx.exists());
+        assert!(Lock::try_acquire(&lock).unwrap().is_none());
+        assert!(!dir.join(old).exists() && !idle.exists() && !idle.with_extension("map.idx").exists());
+        std::fs::write(&idx, "index").unwrap();
+        remove_image_files(&dir, |n| n.starts_with(old) && n != old).unwrap();
+        assert!(map.exists() && idx.exists() && lock.exists());
+        drop(writer);
+        drop_other_images(&p, keep);
+        assert!(!map.exists() && !idx.exists() && !lock.exists());
+        assert!(tmp.exists() && dir.join(keep).exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn app_dirs_prefer_the_build_phone_and_keep_one_path_per_device() {

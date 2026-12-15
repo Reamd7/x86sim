@@ -1110,6 +1110,20 @@ impl Boot {
                 let Ok(out) = std::fs::File::create(st.join(log)) else { return };
                 let mut c = Command::new("nice");
                 c.args(["-n", "19", "ionice", "-c", "3"]).arg(&aot).arg("aot").arg("--jc").arg(&jc).arg("--device").arg(&dev).args(args);
+                // the upkeep is this boot's: `x86sim stop` ends the boot (SIGTERM), and with it the command (nice and
+                // ionice exec it: the same process), which then stops its builders and keeps what they finished for
+                // the next boot's upkeep to resume. Before, an update ran on after the stop (#592)
+                let boot = std::process::id();
+                // SAFETY: async-signal-safe libc calls between fork and exec
+                unsafe {
+                    c.pre_exec(move || {
+                        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                        if libc::getppid() as u32 != boot {
+                            libc::raise(libc::SIGTERM);
+                        }
+                        Ok(())
+                    });
+                }
                 let _ = c.env_clear().envs(&env).stdin(Stdio::null()).stdout(out.try_clone().expect("log")).stderr(out).status();
             };
             run(&["maintain"], "aot-maintain.log");
