@@ -216,7 +216,7 @@ Apps (as xcrun simctl install/uninstall/launch)
   privacy grant|revoke|reset SERVICE [BUNDLEID]
                        app permissions without a prompt (as simctl privacy): location, location-always, calendar,
                        contacts, photos, microphone, motion, reminders, siri, camera, homekit, all; alarmkit
-                       (not in all; reset needs BUNDLEID)
+                       (not in all; reset needs BUNDLEID), passes (adding Wallet passes; not in all)
   addmedia FILE...     add photos/videos to the Photos library (as simctl addmedia)
   camera [PHONE] set FILE [--fit|--fill] | webcam [/dev/videoN] [--size WxH] | off | status
                        a virtual back and front camera for third-party apps (Apple's simulator has none): its frames
@@ -301,7 +301,8 @@ Apps (as xcrun simctl install/uninstall/launch)
                        run a simulator binary in the device (as simctl spawn): its output, its exit status. PROGRAM:
                        a file here (run in place through /Volumes/SystemRoot: the dylibs next to it load), or the
                        runtime's (a path in it, or a name in its PATH: spawn log stream). Host-path arguments (not
-                       in the runtime) go through /Volumes/SystemRoot too
+                       in the runtime) go through /Volumes/SystemRoot too. Past --timeout (default 120 s) it is ended
+                       and the exit status is 1
   appinfo DEVICE BUNDLEID
                        the installed app's information as simctl prints it (bundle, containers, names, versions, type)
   install_app_data DEVICE PATH.xcappdata

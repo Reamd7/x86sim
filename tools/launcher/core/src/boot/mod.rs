@@ -731,10 +731,13 @@ impl Boot {
     /// The device's job list (jobs.rs), its pairing, then mksimdevice
     fn write_device(&mut self, dev: &Path, fm_mac: &str, extra: &[String]) -> Result<jobs::Features> {
         // input, decided at every boot (a user who sets up Xcode.xip later gets Apple's at the next boot): Apple's
-        // SimulatorHID when its parts are set up, else x86Sim's own (applesim::hid; X86SIM_HID=auto|apple|own|0)
-        let hid = crate::applesim::hid(self.platform, &self.cfg.var("X86SIM_HID"));
+        // SimulatorHID when its parts are set up and fit this runtime, else x86Sim's own (applesim::hid;
+        // X86SIM_HID=auto|apple|own|0)
+        let unfit = crate::applesim::unfit(&self.runtime);
+        let hid = crate::applesim::hid(self.platform, &self.cfg.var("X86SIM_HID"), &self.runtime);
         match &hid {
             crate::applesim::Hid::None(why) => warn!("NO INPUT on this phone (no touches, keys or buttons): {why}"),
+            crate::applesim::Hid::Own(_) if unfit.is_some() => warn!("input: {}; {}", hid.describe(), unfit.as_deref().unwrap_or_default()),
             crate::applesim::Hid::Own(_) if crate::applesim::problem(Some(self.platform)).is_some() => {
                 info!("input: {} (Apple's from Xcode.xip is not set up: {})", hid.describe(), crate::applesim::FIX)
             }
@@ -743,10 +746,11 @@ impl Boot {
         // simctl's app commands (install, launch, terminate, listapps, openurl, push, ...), decided the same way: Apple's
         // CoreSimulatorBridge when its parts are set up, else x86Sim's own in host/openurl (applesim::bridge;
         // X86SIM_BRIDGE=auto|apple|own|0)
-        let bridge = crate::applesim::bridge(self.platform, &self.cfg.var("X86SIM_BRIDGE"));
+        let bridge = crate::applesim::bridge(self.platform, &self.cfg.var("X86SIM_BRIDGE"), &self.runtime);
         match &bridge {
             crate::applesim::Bridge::None(why) => warn!("NO APP COMMANDS on this phone (install, launch, openurl, ...): {why}"),
-            crate::applesim::Bridge::Own if crate::applesim::bridge(self.platform, "auto") == crate::applesim::Bridge::Own => {
+            crate::applesim::Bridge::Own if unfit.is_some() => warn!("app commands: {}; {}", bridge.describe(), unfit.as_deref().unwrap_or_default()),
+            crate::applesim::Bridge::Own if crate::applesim::bridge(self.platform, "auto", &self.runtime) == crate::applesim::Bridge::Own => {
                 info!("app commands: {} (Apple's CoreSimulatorBridge from Xcode.xip is not set up: {})", bridge.describe(), crate::applesim::FIX)
             }
             _ => info!("app commands: {}", bridge.describe()),

@@ -82,7 +82,7 @@ pub fn probe_socket(sock: &Path, timeout: Duration) -> InputState {
 /// The phone's input. An indigohid from before `ping` (a phone booted by an older install) leaves the probe
 /// unanswered; its log then tells whether SimulatorHID registered.
 pub fn input(inst: &Instance) -> InputState {
-    if let crate::applesim::Hid::None(why) = chosen_hid(&inst.dir, &inst.platform) {
+    if let crate::applesim::Hid::None(why) = chosen_hid(&inst.dir, &inst.platform, &inst.runtime_root) {
         return InputState::None(why);
     }
     let st = probe_socket(&inst.sock, Duration::from_secs(2));
@@ -99,10 +99,10 @@ pub fn input(inst: &Instance) -> InputState {
 
 /// The SimulatorHID the phone's boot chose (sim.env's record: x86sim.env's X86SIM_HID counted, whatever the parts or
 /// the settings say now); for a phone booted by an older x86Sim, decided again here
-fn chosen_hid(dev: &Path, platform: &str) -> crate::applesim::Hid {
+fn chosen_hid(dev: &Path, platform: &str, runtime: &Path) -> crate::applesim::Hid {
     crate::applesim::recorded(dev, crate::applesim::HID_USE)
         .and_then(|r| crate::applesim::Hid::parse(&r))
-        .unwrap_or_else(|| crate::applesim::hid(platform, &std::env::var("X86SIM_HID").unwrap_or_default()))
+        .unwrap_or_else(|| crate::applesim::hid(platform, &std::env::var("X86SIM_HID").unwrap_or_default(), runtime))
 }
 
 /// indigohid's log: after its last start, SimulatorHID registered (or its port was kept from the run before)
@@ -193,10 +193,10 @@ mod tests {
         // X86SIM_HID=apple in x86sim.env without Apple's parts: no input by design, whatever this process's environment says
         let none = crate::applesim::Hid::None("X86SIM_HID=apple: not set up".into());
         std::fs::write(t.join("sim.env"), format!("SIMULATOR_UDID=X\n{}={}\n", crate::applesim::HID_USE, none.record())).unwrap();
-        assert_eq!(chosen_hid(&t, "ios"), none);
+        assert_eq!(chosen_hid(&t, "ios", Path::new("/none")), none);
         let own = crate::applesim::Hid::Own("/r/host/simhid/arm64/SimulatorHID.framework".into());
         std::fs::write(t.join("sim.env"), format!("{}={}\n", crate::applesim::HID_USE, own.record())).unwrap();
-        assert_eq!(chosen_hid(&t, "ios"), own);
+        assert_eq!(chosen_hid(&t, "ios", Path::new("/none")), own);
         std::fs::remove_dir_all(&t).unwrap();
     }
 }

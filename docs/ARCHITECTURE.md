@@ -372,7 +372,9 @@ publish wakes Linux readers through a futex on the ring's seq word (ring version
 ## Input: Apple's SimulatorHID and host/indigohid, or x86Sim's own (host/simhid)
 
 Each boot picks the phone's SimulatorHID (core `applesim::hid`, `X86SIM_HID=auto|apple|own|0`, and says which in the
-boot log): Apple's when the user has set up Apple's simulator parts from Xcode.xip, else x86Sim's own
+boot log): Apple's when the user has set up Apple's simulator parts from Xcode.xip and they fit the phone's runtime
+(as on a Mac, an Xcode drives the runtimes made up to it: the parts' Xcode is at least the runtime's `DTXcode`, core
+`applesim::unfit`; #579), else x86Sim's own
 `host/simhid/SimulatorHID.framework` (built here for each platform), so a phone has input out of the box. Ours is a
 drop-in for Apple's at the same boundaries: the same virtual HID services, the same registration at
 `IndigoHIDRegistrationPort` and the same IOHIDEvents for each Indigo message (`tests/simhid` compares the two offline),
@@ -560,7 +562,8 @@ Account) downloads Xcode.xip for the SDK, the device types and the Duo's model; 
 
 `host/openurl` (job `com.x86sim.openurl`) is the device side of simctl's app commands: the client of Apple's
 CoreSimulatorBridge when the user's Xcode.xip parts are set up (`bridge.m`, [protocols/BRIDGE.md](protocols/BRIDGE.md)),
-else x86Sim's own code (`own.m`; each boot picks, core `applesim::bridge`, `X86SIM_BRIDGE=auto|apple|own|0`), described
+else x86Sim's own code (`own.m`; each boot picks, core `applesim::bridge`, `X86SIM_BRIDGE=auto|apple|own|0`, with the
+same fit to the runtime as the SimulatorHID), described
 here. It opens URLs and apps through FrontBoard (`x86sim openurl|app|launch`), reading
 requests from `<device>/data/tmp/x86sim-openurl`. It also installs and removes apps (`x86sim install|uninstall`,
 `tools/launcher/core/src/apps.rs`), the way CoreSimulatorBridge does on a Mac: `+[IXAppInstallCoordinator

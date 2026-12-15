@@ -750,7 +750,7 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     // chose it (BRIDGE_USE: the parts may have changed since its check), else decided here (device create, ...). Apple's
     // parts gone in between (a concurrent download-xcode replacing them): x86Sim's own, so the phone still has them
     let bridge = env.get(crate::applesim::BRIDGE_USE).and_then(crate::applesim::Bridge::parse)
-        .unwrap_or_else(|| crate::applesim::bridge(platform.key(), env.get("X86SIM_BRIDGE").unwrap_or_default()));
+        .unwrap_or_else(|| crate::applesim::bridge(platform.key(), env.get("X86SIM_BRIDGE").unwrap_or_default(), &runtime));
     let bridge = usable_bridge(bridge);
     let mut flags = Flags { runtime: &runtime, data: &data, domains: HashMap::new() };
     for job in jobs {
@@ -1027,7 +1027,7 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     // host/indigohid's hinge bundle, which runs Apple's and adds the hinge; else x86Sim's own (host/simhid, a drop-in
     // for Apple's with the same host side; it adds the hinge itself). X86SIM_HID=0 leaves input out.
     let hid = env.get(crate::applesim::HID_USE).and_then(crate::applesim::Hid::parse)
-        .unwrap_or_else(|| crate::applesim::hid(platform.key(), env.get("X86SIM_HID").unwrap_or_default()));
+        .unwrap_or_else(|| crate::applesim::hid(platform.key(), env.get("X86SIM_HID").unwrap_or_default(), &runtime));
     // the record of both choices, for later commands (applesim::recorded: health, ...): in the sim.env file only (below),
     // not in the device's processes' environment
     let records = format!("{}={}\n{}={}\n", crate::applesim::HID_USE, hid.record(), crate::applesim::BRIDGE_USE, bridge.record());

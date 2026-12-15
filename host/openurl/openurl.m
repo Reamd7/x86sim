@@ -204,7 +204,9 @@ static NSDictionary* location(NSDictionary* q) {
 // location / location-always: +[CLLocationManager setAuthorizationStatusByType:forBundleIdentifier:] (locationd keeps
 // it in clients.plist; entitlement com.apple.locationd.authorizeapplications); the TCC services (calendar, contacts,
 // photos, microphone, motion, reminders, siri, ...): TCCAccessSetForBundleId / TCCAccessResetForBundleId (tccd;
-// com.apple.private.tcc.manager). "all" applies the action to every service.
+// com.apple.private.tcc.manager). "all" applies the action to every service of simctl's. passes (x86Sim's, not in all):
+// may the app add passes without asking (#550); passd asks through a CFUserNotification, which SpringBoard refuses it
+// on both simulators.
 static NSDictionary* privacy(NSDictionary* q) {
 	NSString *act = q[@"action"], *svc = q[@"service"], *bid = q[@"bundle"];
 	BOOL grant = [act isEqual:@"grant"], reset = [act isEqual:@"reset"];
@@ -213,7 +215,8 @@ static NSDictionary* privacy(NSDictionary* q) {
 	NSDictionary* tcc = @{ @"calendar": @"kTCCServiceCalendar", @"contacts": @"kTCCServiceAddressBook", @"contacts-limited": @"kTCCServiceAddressBook",
 		@"photos": @"kTCCServicePhotos", @"photos-add": @"kTCCServicePhotosAdd", @"media-library": @"kTCCServiceMediaLibrary",
 		@"microphone": @"kTCCServiceMicrophone", @"motion": @"kTCCServiceMotion", @"reminders": @"kTCCServiceReminders",
-		@"siri": @"kTCCServiceSiri", @"camera": @"kTCCServiceCamera", @"homekit": @"kTCCServiceWillow" };
+		@"siri": @"kTCCServiceSiri", @"camera": @"kTCCServiceCamera", @"homekit": @"kTCCServiceWillow",
+		@"passes": @"kTCCServicePKPassLibraryBackgroundAddPasses" };
 	NSArray* svcs = [svc isEqual:@"all"] ? @[ @"location", @"calendar", @"contacts", @"photos", @"photos-add",
 		@"media-library", @"microphone", @"motion", @"reminders", @"siri", @"camera", @"homekit" ] : @[ svc ?: @"" ];
 	NSMutableArray* done = [NSMutableArray new];
