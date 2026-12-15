@@ -100,7 +100,8 @@ x86sim log show --process SpringBoard --last 5m             # what logd stored; 
 x86sim log stream --app com.example.myapp                   # the app relaunched with its os_log formatted into a file
 x86sim logs com.example.myapp                 # its os_log and last crash report, symbolicated
 x86sim logs com.example.myapp --translator 200 --grep suspend:   # and its translator log's matching lines
-x86sim app-state com.example.myapp            # running? foreground / background / suspended, memory, last exit
+x86sim app-state com.example.myapp            # running? foreground / background / suspended, memory, CPU, last exit
+x86sim ps --sort cpu                          # the phone's processes; CPU % over ~0.3 s (100% = one core)
 x86sim net work capture com.example.myapp on --relaunch   # its network requests: net log, net show ID, net mock
 
 x86sim ui appearance dark                     # also: content_size, increase_contrast, reduce_motion, ...
@@ -115,6 +116,7 @@ x86sim pair_set PAIR --together off           # start / stop the pair's devices 
 
 x86sim tap 200 400                            # also: swipe, pinch, type, key, home, lock, crown
 x86sim --phone work snapshot                  # the screen as text (AGENT-TOOLS.md); --phone on any command
+x86sim biometric match --wait 5               # Face ID: wait for the app's prompt, then a matching face
 x86sim screenshot shot.png
 x86sim io recordVideo --secs 10 out.mp4       # NVENC if it works, else x264; X86SIM_RECORD_ENCODER=<encoder>
 x86sim record start out.mp4                   # in the background; record stop finishes the file
@@ -316,7 +318,9 @@ x86sim pool down --delete
 ```
 
 `X86SIM_POOL` names the pool when `--pool` is not given (default `pool`), for the `x86sim pool` commands and the MCP
-pool tools.
+pool tools. Without `--os`, `pool up` gives the template the runtime `x86sim device create` picks: the model's own
+build, else iOS 27.2 when it is installed, else the newest that takes the model (MCP `sim_add_device` without `ios`
+does the same).
 
 - **Leases** end at their TTL (`--ttl`, default 30 min; `pool renew`) or when the holder process exits (`--pid`,
   `--hold-parent`; the MCP server holds with its own process, so a session that ends frees its devices). Any pool

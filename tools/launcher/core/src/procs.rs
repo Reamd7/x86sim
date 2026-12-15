@@ -4,12 +4,11 @@
 //! (Darling's pid namespace, as app_state and launchd answer) and the Linux pid, RSS and PSS, CPU % over a short
 //! window, state and uptime. app_state falls back to this for a bundle id that is no installed app (SpringBoard, a
 //! daemon's launchd label).
-use crate::appstate::{launchd_log, linux_path, ns_pid, phone_pids, read, scan};
+use crate::appstate::{launchd_log, linux_path, ns_pid, phone_pids, read, sample, scan};
 use crate::instance::Instance;
 use anyhow::{bail, Result};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Default, schemars::JsonSchema)]
 pub struct GuestProc {
@@ -145,15 +144,13 @@ pub fn list(inst: &Instance, filter: Option<&str>, sort: Option<&str>) -> Result
         out.retain(|p| matches(p, f));
     }
     // CPU over a short window, and PSS (smaps_rollup: a walk of the process's mappings) only for what is shown
-    let t0: HashMap<u32, u64> = out.iter().filter_map(|p| procs.get(&p.host_pid).map(|r| (p.host_pid, r.ticks))).collect();
-    let window = Duration::from_millis(300);
-    std::thread::sleep(window);
-    let procs2 = scan();
-    for p in &mut out {
-        let t1 = procs2.get(&p.host_pid).map(|r| r.ticks).unwrap_or(0);
-        p.cpu_pct = ((t1.saturating_sub(t0.get(&p.host_pid).copied().unwrap_or(0))) as f64 / hz / window.as_secs_f64() * 100.0).round();
+    let samples = sample(&procs, out.iter().map(|p| p.host_pid), hz);
+    out.retain_mut(|p| {
+        let Some((_, cpu_pct)) = samples.get(&p.host_pid) else { return false };
+        p.cpu_pct = *cpu_pct;
         p.pss_mb = mb(status_kb(&read(&format!("/proc/{}/smaps_rollup", p.host_pid)), "Pss:"));
-    }
+        true
+    });
     match order {
         "name" => out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.pid.cmp(&b.pid))),
         "cpu" => out.sort_by(|a, b| b.cpu_pct.total_cmp(&a.cpu_pct).then(a.pid.cmp(&b.pid))),

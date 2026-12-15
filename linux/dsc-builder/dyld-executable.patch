@@ -1,0 +1,8 @@
+--- a/cache_builder/update_dyld_sim_shared_cache.cpp
++++ b/cache_builder/update_dyld_sim_shared_cache.cpp
+@@ -234,4 +234,4 @@ static void loadMRMFiles(Diagnostics& diags, struct MRMSharedCacheBuilder* share
+             // ignore files that don't have 'x' bit set (all runnable mach-o files do)
+-            const bool hasXBit = ((statBuf.st_mode & S_IXOTH) == S_IXOTH);
++            const bool hasXBit = (statBuf.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0;
+             if ( !hasXBit && !endsWith(path, ".dylib") )
+                 return;

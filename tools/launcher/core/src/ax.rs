@@ -2658,6 +2658,24 @@ pub fn wait_for(inst: &Instance, target: &str, gone: bool, timeout: Duration) ->
     }
 }
 
+/// The view service that draws LocalAuthentication's prompt (the "Face ID" / "Touch ID" HUD)
+const LA_UI: &str = "com.apple.LocalAuthenticationUIService";
+
+/// Face ID / Touch ID / Optic ID as Apple's simulator's Features menu: enroll, unenroll, match, nomatch (kind face,
+/// touch, optic, or "": the device's). A match / nomatch is a notification only an evaluation in progress hears, so
+/// one sent before the app's prompt is up is lost, as on Apple's simulator. `wait_s` > 0: a match / nomatch first
+/// waits up to that long for the prompt (LocalAuthenticationUIService on screen), then is sent either way; the answer
+/// says whether the prompt was up (None: no wait).
+pub fn biometric(inst: &Instance, action: &str, kind: &str, wait_s: f64) -> Result<Option<bool>> {
+    anyhow::ensure!(matches!(action, "enroll" | "unenroll" | "match" | "nomatch"), "biometric: enroll, unenroll, match or nomatch");
+    let mut h = Hid::new(&inst.sock);
+    h.connect().with_context(|| format!("cannot connect to {} (is the device running?)", inst.sock.display()))?;
+    let wait = Duration::try_from_secs_f64(wait_s).unwrap_or_default();
+    let up = (action.ends_with("match") && !wait.is_zero()).then(|| wait_screen(inst, wait, |s| s.elements.iter().any(|e| e.app == LA_UI)));
+    h.biometric(action, kind);
+    Ok(up)
+}
+
 /// A hardware button (home lock side volup voldown siri action ...), held `ms`
 pub fn press(inst: &Instance, button: &str, ms: u64, after: After) -> Result<Outcome> {
     let before = last(inst);
