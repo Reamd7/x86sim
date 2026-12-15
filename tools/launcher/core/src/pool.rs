@@ -18,9 +18,9 @@
 //!   room (it is stopped, and booted again by the next take that waits). Takes that wait get free members in the
 //!   queue's order; the first in line with none free gets a parked one, or has a member that is off booted for it.
 //! - Reset on release (in a background worker, `x86sim pool _reset`, so release returns at once; the phone is
-//!   "resetting" until the worker is done, and a take never gets it before): none | apps (uninstall the apps installed
-//!   during the lease: their data goes with them, app_state's last exits start over; then Home) | restart (a fresh
-//!   boot) | erase (stop, re-clone from the template, boot).
+//!   "resetting" until the worker is done, and a take never gets it before): none | apps (uninstall every app its
+//!   template does not have: their data goes with them, app_state's last exits start over; then Home) | restart (a
+//!   fresh boot) | erase (stop, re-clone from the template, boot).
 //! - Memory: `up N` boots phones one at a time and each only while MemAvailable stays above a reserve after the
 //!   measured cost of one phone (its processes' PSS plus its share of the GPU helper, re-measured from the pool's
 //!   running phones; 1500 MB until measured). systemd-oomd ends the whole user session when memory runs out, so a
@@ -33,8 +33,8 @@
 //!   "<P>-<n>-watch", cloned from "<P>-watch-template" (the iPhone's watchOS version, the newest model unless one is
 //!   given) and paired with it (crate::pairs, set to start and stop together). A paired take is a member whose phone and
 //!   watch are both at their home screen; a pool without watches gets one for the member taken (it is leased while its
-//!   watch is made and booted). A reset acts on both: apps uninstalls those installed on either during the lease,
-//!   restart boots both again, erase re-clones both (same folders, same UDIDs: the pair stays).
+//!   watch is made and booted). A reset acts on both: apps uninstalls what either has beyond its
+//!   template, restart boots both again, erase re-clones both (same folders, same UDIDs: the pair stays).
 use crate::aot::repo_root;
 use crate::boot::proc::ProcId;
 use crate::instance::{self, Instance};
@@ -68,7 +68,7 @@ pub struct Lease {
     pub expires: u64,
     /// reset mode when it is released (or reaped)
     pub reset: String,
-    /// bundle ids installed when it was taken (reset "apps" removes the others)
+    /// bundle ids installed when it was taken (what reset "apps" keeps when the template is gone)
     pub apps_at_take: Vec<String>,
     /// the same for its paired watch
     #[serde(default)]
