@@ -131,6 +131,14 @@ impl Settings {
         Ok(Settings { builtin, layers })
     }
 
+    /// Every setting some level sets, sorted
+    pub fn names(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.layers.iter().chain([&self.builtin]).flat_map(|l| l.keys().cloned()).collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
     /// The setting as the highest level that sets it writes it, $(inherited) filled in; None when nothing sets it
     pub fn raw(&self, name: &str) -> Option<String> {
         self.raw_below(name, self.layers.len())
