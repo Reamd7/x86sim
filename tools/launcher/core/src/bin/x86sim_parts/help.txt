@@ -376,6 +376,7 @@ Limits (docs/LIMITS.md; every boot checks them: the hub, MCP, pool, x86sim test,
 Pool (devices kept booted for agents / CI; `x86sim pool help`)
   pool up N [--model M] [--preset lean] [--no-boot] [--wait S]
                        clone and boot N devices (memory permitting; --wait: at a host limit, wait for room)
+                       --no-boot leaves new members off. A fresh template still boots once before cloning.
   pool take [--ttl S] [--reset none|apps|restart|erase] [--pid PID|--hold-parent] [--wait S] [--booted-only]
                        a booted free device's name; the lease ends at the TTL or when the holder process exits
   pool release PHONE [--reset MODE] | renew PHONE | status | prune | down [--delete] | ksm [on|off]
