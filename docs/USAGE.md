@@ -332,8 +332,10 @@ does the same).
   then it is reset and handed over. A free member can be stopped for another device's boot when the host is at its
   device limit; the next take that waits boots it again.
 - **Reset on release** (`--reset` at take or release): `apps` (default: uninstall every app the template does not
-  have, with their data, then Home; an app that was already on the device when the lease began goes too), `restart` (a fresh boot), `erase` (re-cloned from the template), `none`. Each
-  also puts the device back in portrait and in the template's appearance (light unless it was made dark). A reset
+  have, with their data, then Home, including apps left by an earlier lease), `restart` (a fresh boot),
+  `erase` (re-cloned from the template), `none`. If the template is gone, `apps` keeps the apps present at take.
+  If the template exists but its app list cannot be read in full, the reset fails before removing apps.
+  Each reset also puts the device back in portrait and in the template's appearance (light unless it was made dark). A reset
   that fails says why in the member's note (`pool status`); one that left no device (a re-clone that failed) marks
   the member `broken`: it is never handed out, `pool prune` drops it and `pool up N` makes it again.
 - **Taking**: a take hands out a free member at its home screen whose input and SpringBoard answer. With `--wait`
