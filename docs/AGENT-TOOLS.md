@@ -160,11 +160,21 @@ masks, a diff image), and `sim_saved` saves a device's state and makes devices f
 Motion sensors have no MCP tool: `x86sim motion` ([USAGE.md](USAGE.md#motion-sensors)) holds a phone in an attitude or
 plays a recording to its apps' `CMMotionManager`.
 
+Background tasks have no MCP tool: `x86sim bgtask` ([USAGE.md](USAGE.md#background-tasks)) runs an app's
+`BGTaskScheduler` task now or expires it; with the phone's `bgtask` feature on, `sim_push` with `aps.content-available`
+also reaches the app delegate's fetch handler.
+
+ARKit has no MCP tool of its own: `feature_set` or `x86sim arkit on` turns on the device feature `arkit` ([USAGE.md](USAGE.md#arkit)), and
+`x86sim motion` turns the camera of apps' AR sessions.
+
 Bluetooth LE peripherals have no MCP tool: `x86sim bluetooth` ([USAGE.md](USAGE.md#bluetooth)) adds them, sends
 notifications and logs what apps did as JSON lines.
 
 The camera has no MCP tool: `x86sim camera` ([USAGE.md](USAGE.md#camera)) gives a phone's apps a back and a front
 camera showing an image, a looped video or the host's webcam; `status` shows what streams and the QR codes in view.
+
+NFC tags have no MCP tool: `x86sim nfc tap FILE` ([USAGE.md](USAGE.md#nfc)) holds a virtual tag to the phone, says which
+app's reader session read it, and `x86sim nfc log` prints what apps did as JSON lines.
 
 There is no MCP tool for the Apple Account sign-in: agents never get the user's credentials. `x86sim account` and the
 hub's Settings do that ([BUILDING-APPS.md](BUILDING-APPS.md#apple-account)).

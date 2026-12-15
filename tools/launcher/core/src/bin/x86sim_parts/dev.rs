@@ -26,7 +26,12 @@ Toolchain (Swift, xtool, the iOS SDK; nothing needs root)
                        built here from source, for apps with a Cartfile), xcodegen (XcodeGen, for a project.yml), tuist (Tuist's
                        ProjectDescription for Linux, for a Tuist Project.swift; needs xcodegen), rust (the iOS targets
                        for rustup), dotnet (.NET for iOS: its own SDK, the iOS workload, about 1.5 GB), flutter
-                       (Flutter's iOS gen_snapshot built for Linux from the Dart SDK, about 7 GB: Flutter apps).
+                       (Flutter's iOS gen_snapshot built for Linux from the Dart SDK, about 7 GB: Flutter apps),
+                       sdks [--platform ios|tvos|watchos|xros] [--runtime DIR] [--mac-sdk DIR] [--out DIR] [--force]
+                       [--list] [--catalog URL] (make sdks: sdks/MacOSX.sdk from Apple's public Command Line Tools
+                       catalog when missing, then the substitute sdks/<Platform>Simulator.sdk x86Sim's own guest
+                       binaries build against, from a runtime in runtimes/; --force replaces both, --list lists the
+                       releases; docs/DEVELOPMENT.md).
                        The mode (full or no-xcode) is remembered for later runs.
                        --bg runs it in the background (the launcher's Develop page and MCP dev_status show it)
   job [--follow|--cancel]
@@ -182,6 +187,21 @@ struct Setup {
     update_devicetypes: bool,
     #[arg(long)]
     delete_xip: bool,
+    // sdks (x86sim dev setup sdks: make sdks)
+    #[arg(long, value_parser = ["ios", "tvos", "watchos", "xros"])]
+    platform: Option<String>,
+    #[arg(long)]
+    runtime: Option<PathBuf>,
+    #[arg(long)]
+    mac_sdk: Option<PathBuf>,
+    #[arg(long)]
+    out: Option<PathBuf>,
+    #[arg(long)]
+    force: bool,
+    #[arg(long)]
+    list: bool,
+    #[arg(long)]
+    catalog: Option<String>,
 }
 
 #[derive(clap::Args, Debug)]
@@ -460,6 +480,10 @@ fn setup(o: Setup, raw: &[String]) -> anyhow::Result<i32> {
         "swiftbuild" => setup::swiftbuild::install(&mut say)?,
         "metal" => setup::metal::install(o.version.as_deref(), &mut say)?,
         "rust" => setup::rust::install(&mut say)?,
+        "sdks" => {
+            let s = setup::sdks::Opts { platform: o.platform, runtime: o.runtime, mac_sdk: o.mac_sdk, out: o.out, force: o.force, list: o.list, catalog: o.catalog };
+            setup::sdks::install(&s, &mut say)?
+        }
         "dotnet" => setup::dotnet::install(&mut say)?,
         "flutter" => setup::flutter::install(&mut say)?,
         "verify" => {

@@ -214,15 +214,19 @@ to run. To rebuild them on Linux, put the SDKs in `sdks/` (gitignored, never com
 e.g. `make mac` and `build/mac-build-arm64-shims.sh`: with `sdks/` present they build locally (`build/linux-env.sh`:
 clang + ld64.lld, `build/linux-swiftc.sh`). Two ways to fill `sdks/`:
 
-- **`make sdks`: no Mac, no Xcode, no Apple ID.** `build/sdk/macos-sdk.py` downloads `MacOSX.sdk` from Apple's public
-  software-update CDN (the Command Line Tools SDK package `xcode-select --install` fetches; about 70 MB).
-  `build/sdk/sim-sdk.py` then assembles a substitute `iPhoneSimulator.sdk`: link stubs (`.tbd`) generated from the
+- **`make sdks` (`x86sim dev setup sdks`): no Mac, no Xcode, no Apple ID.** It downloads `MacOSX.sdk` from Apple's
+  public software-update CDN when `sdks/` has none (the Command Line Tools SDK package `xcode-select --install`
+  fetches; about 70 MB), then assembles a substitute `iPhoneSimulator.sdk`: link stubs (`.tbd`) generated from the
   `dyld_sim_shared_cache` of a runtime in `runtimes/` (which `x86sim runtime fetch` downloads), plus the macOS SDK's headers,
   which are the same for everything our C and Objective-C code includes (where iOS differs, a patched copy or a minimal
   header of our own). Against the 27.2 runtime and macOS 27.2 SDK it rebuilds every C / Objective-C binary in `host/`
   and `tests/` byte-identically to Xcode's SDK (apart from clang's random temp-object names). Not covered: Swift and
   UIKit (`tests/arm64/objcswift.swift`, `sleepprobe.swift`, `tests/apps`), which need Xcode's own SDK. Using these
-  files means accepting Apple's SDK agreement.
+  files means accepting Apple's SDK agreement. Options: `--platform ios|tvos|watchos|xros` (default: `--runtime`'s
+  platform, else iOS), `--runtime runtimes/<dir>` (default: the iOS 27.2 runtime devices use, else the platform's
+  newest one not limited to some models), `--mac-sdk DIR` (default `sdks/MacOSX.sdk`), `--out DIR` (default
+  `sdks/<Platform>Simulator.sdk`), `--force` (replace both SDKs; without it an existing one is kept), `--list` (the
+  Command Line Tools releases in the catalog), `--catalog URL`. The code is core's `dev/setup/sdks.rs`.
 - **From Xcode.xip** (a free Apple ID; `x86sim account download-xcode` fetches it, and it is unpacked on Linux, never
   copied from a Mac): Xcode's own `iPhoneSimulator.sdk` and `MacOSX.sdk` in `sdks/`, its watchOS and visionOS SDKs as
   `sdks/WatchSimulator-xcode.sdk` and `sdks/XRSimulator-xcode.sdk` (the test apps and simax build against those: the
@@ -231,17 +235,17 @@ clang + ld64.lld, `build/linux-swiftc.sh`). Two ways to fill `sdks/`:
 
 tvOS and watchOS builds of the same binaries (`host/<name>/arm64-tvos`, `arm64-watchos`) take
 `X86SIM_PLATFORM=tvos|watchos build/mac-build-arm64-shims.sh ...` and their own SDK in `sdks/`: `AppleTVSimulator.sdk`
-and `WatchSimulator.sdk`, from Xcode or made by `build/sdk/sim-sdk.py --runtime runtimes/<tvos-|watchos-...>` like
+and `WatchSimulator.sdk`, from Xcode or made by `x86sim dev setup sdks --runtime runtimes/<tvos-|watchos-...>` like
 the iOS one. Xcode's WatchSimulator.sdk has no IOKit, IOSurface, Metal or SystemConfiguration (private on watchOS),
 which our binaries need: use the substitute for watchOS.
 
 `cargo install apple-codesign` for signing either way. Metal shaders (`xcrun metal` / `metallib`, the probe library and
 sdkcov's Core Image kernels) compile with Apple's own Metal toolchain, a public download like the runtimes: `x86sim
-dev setup metal` (or `build/metal-toolchain.py fetch`, which runs it: about 840 MB from Apple, resumed when
-interrupted, 380 MB kept in `~/.local/share/omarchy-apple-dev/metal/metal-<build>/`; `path` prints it). It runs under
+dev setup metal [BUILD]` (about 840 MB from Apple, resumed when interrupted, 380 MB kept in
+`~/.local/share/omarchy-apple-dev/metal/metal-<build>/`; `x86sim dev status` shows it). It runs under
 Darling as `x86sim tool metal|metallib` (core `dev/setup/metal.rs`, the same one app builds use); `build/linux-metal.sh`
-is that command with this checkout's `sdks/` for `-sdk`, and `inspect` lists a metallib's functions. An install an
-older `metal-toolchain.py` left in `sdks/metal-<build>/` is still found. The visionOS builds (`host/<name>/arm64-xros`) take `X86SIM_PLATFORM=xros` and
+is that command with this checkout's `sdks/` for `-sdk`, and `inspect` lists a metallib's functions. An install the
+old `build/metal-toolchain.py` left in `sdks/metal-<build>/` is still found. The visionOS builds (`host/<name>/arm64-xros`) take `X86SIM_PLATFORM=xros` and
 `XRSimulator.sdk` in the same way.
 
 A committed binary can be checked against its source this way too: rebuild it and compare (the only differences
@@ -280,7 +284,8 @@ does. Setting one by hand breaks what sets it or does nothing useful. User setti
 - **Set by the boot for what it starts**: `X86SIM_DPREFIX` (the phone's own Darling prefix), `X86SIM_AUDIO_PLAYBACK`
   (from `X86SIM_AUDIO`, for the simaudio service), `X86SIM_FMRELAY_SOCK` (mmhost's relay socket), `X86SIM_HOST_STORE`
   (netconfig's job), `X86SIM_RWI_SOCKET` (webinspectord's listener path, bound by libsimshim), `X86SIM_HAPTICS_LOG`
-  (mksimdevice, with the device feature `haptics`: the log libsimshim's virtual haptics device writes; `x86sim haptics`).
+  (mksimdevice, with the device feature `haptics`: the log libsimshim's virtual haptics device writes; `x86sim haptics`),
+  `X86SIM_ARKIT` (mksimdevice, with the device feature `arkit`: libsimshim's ARKit tracking in third-party apps).
 - **Set by the CLI for itself**: `X86SIM_PHONE_GIVEN` (`x86sim --phone` was given), `X86SIM_OSLOG_DIR`
   (`x86sim launch --oslog`).
 - **Set by `x86sim test` in a test process or the app it drives**: `X86SIM_XCTEST_ATTACHMENTS`,

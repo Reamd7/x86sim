@@ -921,6 +921,25 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
         child.put("X86SIM_CAMERA_DYLIB", p);
         child.put("X86SIM_CAMERA_SOCKET", dv(crate::camera::socket(&state)));
     }
+    // simbg (third-party apps' BGTaskScheduler tasks and content-available pushes on demand, its files in
+    // data/x86sim-bg: x86sim bgtask / push), dlopened by libsimshim, with the device feature "bgtask" (off by default:
+    // none, as in Apple's simulator). iOS only
+    if let Some(p) = host("host/simbg/libsimbg.dylib").filter(|_| crate::features::load(&dev).enabled("bgtask")) {
+        child.put("X86SIM_BG_DYLIB", p);
+        child.put("X86SIM_BG_DIR", dv(data.join("x86sim-bg")));
+    }
+    // ARKit world tracking in third-party apps (libsimshim's simshim_arkit.c, its camera turned by simmotion's device
+    // motion), with the device feature "arkit" (off by default: unsupported, as in Apple's simulator). iOS only
+    if platform == Platform::Ios && crate::features::load(&dev).enabled("arkit") {
+        child.put("X86SIM_ARKIT", "1".into());
+    }
+    // NFC (CoreNFC's reader sessions in third-party apps, with virtual tags from data/x86sim-nfc: x86sim nfc), libsimshim's
+    // simshim_nfc.c, with the device feature "nfc" (off by default: no NFC, as in Apple's simulator). iOS only (CoreNFC)
+    if platform == Platform::Ios && crate::nfc::enabled(&dev) {
+        let nfc = crate::nfc::dir(&dev);
+        std::fs::create_dir_all(&nfc)?;
+        child.put("X86SIM_NFC_DIR", dv(nfc));
+    }
     let fw = format!("{rt}/System/Library/Frameworks");
     for (k, v) in [
         ("X86SIM_NET_DIR", &dv(data.join("x86sim-net"))),

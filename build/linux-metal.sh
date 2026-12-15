@@ -3,7 +3,7 @@
 #
 # The Metal Shading Language front end exists only in Apple's toolchain (AIR re-encoded by upstream LLVM is rejected
 # by Apple's MTLCompilerService). Since Xcode 26 that toolchain is a separate public download (a MobileAsset, no Apple
-# ID): `x86sim dev setup metal` (or build/metal-toolchain.py fetch, which runs it) installs it (x86_64 slice), and
+# ID): `x86sim dev setup metal` installs it (x86_64 slice), and
 # `x86sim tool metal|metallib` runs its `metal` / `metallib` in a Darling container of its own (X86SIM_METAL_DPREFIX,
 # default $X86SIM_SCRATCH/metal-prefix), with build/metal-shim.c's library inserted. This script is that command for
 # this checkout's build (its x86sim, its sdks/), plus `inspect`. Same output as on a Mac with the same toolchain build.

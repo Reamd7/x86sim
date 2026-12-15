@@ -123,6 +123,9 @@ x86sim bluetooth add heart.json               # a virtual Bluetooth LE periphera
 x86sim bluetooth notify HeartSim 2A37 0050    # a notification to the apps subscribed to that characteristic
 x86sim motion set landscapeleft               # what apps' CMMotionManager reads: held in an attitude, or play a recording
 x86sim haptics on                             # apps get a virtual haptics device; haptics log shows what they played
+x86sim bgtask com.example.app com.example.app.refresh   # run an app's BGAppRefreshTask / BGProcessingTask now
+x86sim arkit on                               # apps' ARKit world tracking, the camera turned by x86sim motion
+x86sim nfc tap tag.json                       # a virtual NFC tag held to the phone: the app's reader session reads it
 x86sim account status                         # the Apple Account sign-in (Xcode downloads, signing)
 ```
 
@@ -216,6 +219,43 @@ what streams to the phone and the QR codes in view. A new source applies to runn
 apps list cameras once, so an app started while there was no source needs a relaunch. The frames come from ffmpeg on
 the host (install it). `x86sim launch --env X86SIM_CAMERA_LOG=1 BUNDLEID` logs what the camera does in the app on its
 stderr. iOS only. How it works: [protocols/CAMERA.md](protocols/CAMERA.md).
+
+### Background tasks
+
+Apple's simulators never run an app's `BGTaskScheduler` tasks (`submit` fails with "BGTaskScheduler is not available
+on this platform", and Xcode's `_simulateLaunchForTaskWithIdentifier:` LLDB command only works on a device) and hand it
+no content-available push, and neither does a device here until its `bgtask` feature is on (off by default; the hub's
+features, `x86sim aot features set bgtask on`). `x86sim bgtask [PHONE] BUNDLEID IDENTIFIER` turns it on (from the
+device's next start) and runs the app's pending `BGAppRefreshTask` or `BGProcessingTask` now, as Xcode's command does on
+a device: the app is launched in the background first when it is not running, and a suspended one is resumed. `--expire`
+calls the running task's expiration handler; `x86sim bgtask BUNDLEID` lists the app's pending requests and its last
+background events (submissions, runs, completions with their success, expirations, pushes). With the feature on,
+`x86sim push` (and MCP `sim_push`) with `aps.content-available` 1 also calls the app delegate's
+`application(_:didReceiveRemoteNotification:fetchCompletionHandler:)`, as a device does. Tasks run only when asked:
+nothing schedules them by itself, and a task gets UIKit's 30 s of background time. Third-party apps only; iOS only. How
+it works: [protocols/BGTASK.md](protocols/BGTASK.md).
+
+### ARKit
+
+Apple's simulators have no ARKit tracking (`ARWorldTrackingConfiguration.isSupported` is false and a session fails with
+`ARError.unsupportedConfiguration`), and neither has a device here until its `arkit` feature is on (off by default;
+`x86sim arkit [PHONE] on`, `off`, the hub's features, MCP `feature_set`; from the device's next start). Then
+third-party apps get world, orientation and positional tracking: a session delivers 30 frames a second, its camera at
+the origin turned with the device's attitude, which `x86sim motion set` / `play` drive (without the `motion` feature
+the phone lies face up, the camera looking down). The camera image is grey; there is no position, planes, anchors or
+raycasts, and the runtime's `ARSCNView` (a stub too) does not follow the camera: apps that draw from the frames
+themselves do. iOS only; libsimshim's `simshim_arkit.c`.
+
+### NFC
+
+Apple's simulators have no NFC (`NFCNDEFReaderSession.readingAvailable` and `NFCTagReaderSession.readingAvailable` are
+false and a session never begins), and neither has a device here until its `nfc` feature is on (off by default; the
+hub's features, `x86sim aot features set nfc on`). `x86sim nfc [PHONE] on` turns it on (from the device's next start):
+apps' reader sessions then begin and become active. `tap FILE` holds a tag with FILE's NDEF message to the phone for
+5 seconds: JSON records (`uri`, `text`, `mime`) and the tag's kind. The app whose session is reading gets `readerSession(_:didDetectNDEFs:)`, or a tag it connects to, asks the NDEF status of, reads and writes;
+`tap` says which app read it, or exits 1 when none did. `log [--follow]` prints what apps did (JSON lines), `clear`
+empties it, `off` turns the feature off. Third-party apps only (system processes keep
+Apple's behaviour); no scan sheet; iOS only. The tap format and how it works: [protocols/NFC.md](protocols/NFC.md).
 
 ### Apple TV screen size
 
