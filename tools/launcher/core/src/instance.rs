@@ -968,6 +968,14 @@ fn scan_pids(pids: impl Iterator<Item = u32>) -> HashMap<u32, ProcRow> {
     m
 }
 
+/// Between fork and exec a child of launchd_sim still has its name and bootstrap path. Starting the
+/// process tree at that child would reset the reported uptime and lose the rest of the phone.
+fn launchd_in(rows: &HashMap<u32, ProcRow>, dirs: &[String]) -> Option<u32> {
+    let markers: Vec<String> = dirs.iter().map(crate::devlife::launchd_marker).collect();
+    let matches = |r: &ProcRow| r.comm == "launchd_sim" && markers.iter().any(|m| r.cmd.contains(m));
+    rows.iter().find(|(_, r)| matches(r) && !rows.get(&r.ppid).is_some_and(matches)).map(|(&pid, _)| pid)
+}
+
 /// A scope is just a hint. A readiness check can use it only when it
 /// contains this device's launchd, its backboardd and the darlingserver it
 /// runs under (whose command line gives the boot's prefix, which stop uses).
@@ -975,9 +983,7 @@ fn scan_pids(pids: impl Iterator<Item = u32>) -> HashMap<u32, ProcRow> {
 /// must never make a healthy phone look stopped or hung, nor name another
 /// prefix. Memory and GPU reporting still use the host snapshot.
 fn scope_matches(rows: &HashMap<u32, ProcRow>, dirs: &[String]) -> bool {
-    let Some((&pid, _)) = rows.iter().find(|(_, r)| {
-        r.comm == "launchd_sim" && dirs.iter().any(|d| r.cmd.contains(&crate::devlife::launchd_marker(d)))
-    }) else { return false };
+    let Some(pid) = launchd_in(rows, dirs) else { return false };
     // the chain Monitor::poll walks up from launchd_sim, whole in the scope
     let mut p = rows[&pid].ppid;
     let mut dserver = false;
@@ -1231,8 +1237,7 @@ impl Monitor {
         let mut gpu_seen: HashMap<u32, (f64, f64)> = HashMap::new();
         for inst in insts {
             let forms = inst.dir_forms();
-            let markers: Vec<String> = forms.iter().map(crate::devlife::launchd_marker).collect();
-            let launchd = procs.iter().find(|(_, r)| r.comm == "launchd_sim" && markers.iter().any(|m| r.cmd.contains(m))).map(|(p, _)| *p);
+            let launchd = launchd_in(procs, &forms);
             let mut pids = vec![];
             let mut prefix = inst.prefix.clone();
             let mut dserver = None;
@@ -1759,6 +1764,22 @@ mod orphan_tests {
         r.ticks += 50;
         assert_eq!(mon.sample(42, &r, t + std::time::Duration::from_secs(2), 100.0, 0.0, None, 0.0), (25.0, 0.0));
         assert!(mon.pss.is_empty());
+    }
+
+    #[test]
+    fn a_fork_of_launchd_does_not_start_a_new_boot() {
+        let dirs = ["/var/device-a64-qa".to_string()];
+        let row = || ProcRow { comm: "launchd_sim".into(), ppid: 10, cmd: crate::devlife::launchd_marker(&dirs[0]), pgid: 0, ticks: 0, start_ticks: 0 };
+        let mut rows = HashMap::from([(123, row()), (124, row())]);
+        // Put the child first in this snapshot regardless of the hash seed.
+        let mut order = rows.keys().copied();
+        let child = order.next().unwrap();
+        let parent = order.next().unwrap();
+        rows.get_mut(&child).unwrap().ppid = parent;
+        assert_eq!(launchd_in(&rows, &dirs), Some(parent));
+        // The same process name for a different device must not rule out a match.
+        rows.get_mut(&parent).unwrap().cmd = crate::devlife::launchd_marker("/var/device-a64-other");
+        assert_eq!(launchd_in(&rows, &dirs), Some(child));
     }
 
     #[test]
