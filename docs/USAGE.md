@@ -360,8 +360,10 @@ does the same).
   swaps the new folder in, and has the member's Darling prefix set up anew at its next boot.
 - **Growing and repairing**: `pool up N` makes the members that are missing (a half-made folder too: what still runs
   of it is stopped first) and boots those that are off; one whose boot fails is left off with why in its note, the
-  next one is booted, and `pool up` exits 1 at the end. `--no-boot` makes them and boots none (a take that waits boots
-  one). `pool prune [--dry-run] [--force]` drops the members that are no device any more, with what is left of them.
+  next one is booted, and `pool up` exits 1 at the end. `--no-boot` creates missing members without starting them.
+  A fresh `<pool>-template` still boots to the home screen once and stops before cloning, even for `pool up 0`.
+  A later `pool take --wait S` can boot a member. `pool prune [--dry-run] [--force]` drops the members that are
+  no device any more, with what is left of them.
 - **Memory**: `pool up` boots a device only while available memory stays above a reserve (3 GB, `--reserve-mb`)
   after the measured cost of one device; it stops short rather than risk the out-of-memory killer (`--force`).
 - **KSM**: pool devices opt in to kernel same-page merging (`PR_SET_MEMORY_MERGE`, no root). KSM itself is off
