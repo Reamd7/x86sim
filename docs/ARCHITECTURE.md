@@ -282,7 +282,7 @@ libraries where they are wanted: `libsimax` (`X86SIM_AX_DYLIB`) into processes t
 (`X86SIM_NET_DYLIB`) into a third-party app whose network capture is on, and `libsimmotion` (`X86SIM_MOTION_DYLIB`,
 CoreMotion's sensors with the device feature `motion`, [protocols/MOTION.md](protocols/MOTION.md)) into a third-party
 app that has CoreMotion. With the device feature `arkit` (`X86SIM_ARKIT`) it makes ARKit's world tracking run in
-third-party apps, its camera turned by device motion (`simshim_arkit.c`, [protocols/ARKIT.md](protocols/ARKIT.md)).
+third-party apps, its camera turned by device motion (`simshim_arkit.c`, `x86sim arkit`).
 It also records why a process aborted
 (`abort_with_payload` / `abort_with_reason`: `<data>/var/log/x86sim-exit/<exe>.<pid>.log`), which `app_launch`,
 `app-state` and `logs` show. Optional diagnostic shims (`host/simshim/diag`, `X86SIM_INSERT=...`, built with

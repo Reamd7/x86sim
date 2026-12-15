@@ -1,5 +1,5 @@
 // x86Sim: ARKit world tracking for third-party apps, with the device feature "arkit" (off by default), the camera
-// turned by the device's motion (docs/protocols/ARKIT.md).
+// turned by the device's motion (x86sim arkit on; x86sim motion).
 //
 // The iOS simulator's ARKit is a stub (iOS 27.2 runtime, ARKit 781.40.6 in the dyld_sim_shared_cache):
 // +[ARConfiguration isSupported] returns NO for every configuration, +supportedVideoFormats is empty, and -[ARSession
