@@ -128,7 +128,8 @@ Notes per toolchain:
   flutter` is not either. The steps are the device build's below, against the simulator SDK in the Debug configuration
   (a flavor's `Debug-<flavor>`): `flutter assemble` (`debug_ios_bundle_flutter_assets`), the Runner and its plugins
   (CocoaPods ones for `iphonesimulator`), extensions, icons, storyboards, the Info.plist with the simulator's platform
-  keys, then the bundle ad-hoc signed: `DIR/build/ios-linux-sim/Runner.app`. Flutter runs on simulators in debug mode
+  keys, the Runner's own script phases (as in a device build, below), then the bundle ad-hoc signed:
+  `DIR/build/ios-linux-sim/Runner.app`. Flutter runs on simulators in debug mode
   only, so `--release` is refused. As with every debug Flutter build, the first passes through new code run slowly
   while the Dart VM compiles it (the first flings of a list), then it keeps up. A release device build installed with
   `app_install` runs but its screen stays black (the engine's Metal drawables are wide-gamut `BGRA10_XR`, which
@@ -144,8 +145,14 @@ Notes per toolchain:
   pods, its extension targets' pods and `use_frameworks!` kept, Flutter's pod helpers replaced; a pod's script phase
   that runs cargo gets the iOS Rust toolchain), the app extensions the Runner embeds as a second package
   (`PlugIns/<name>.appex`), the icons (`actool`), the storyboards the Runner target lists (`ibtool`) and the
-  Info.plist with the configuration's settings. It writes `DIR/build/ios-linux/Runner.ipa` (unsigned: `--install`
-  signs and installs it with xtool, as `x86sim dev device` does) and a dSYM per image in `build/ios-linux/dSYMs`.
+  Info.plist with the configuration's settings. The Runner target's shell script phases then run on the assembled
+  bundle, in the target's order, as Xcode runs them: the target's settings in their environment, `CONFIGURATION` the
+  build's, `PROJECT_DIR` and `SRCROOT` the `ios` dir, `BUILT_PRODUCTS_DIR/FULL_PRODUCT_NAME` the bundle (`Runner.app`).
+  Flutter's own phases (the ones calling `xcode_backend.sh`), CocoaPods' (`[CP] ...`, and a pod's own
+  `[CP-User] ...`) and those that run only when installing are skipped ([WORKAROUNDS.md](WORKAROUNDS.md)); a failing
+  phase stops the build, its output in `build/ios-linux/scripts.log` (`build/ios-linux-sim/scripts.log` for the
+  simulator). It writes `DIR/build/ios-linux/Runner.ipa` (unsigned: `--install` signs and installs it with xtool, as
+  `x86sim dev device` does) and a dSYM per image in `build/ios-linux/dSYMs`.
   A project that pins its Flutter for FVM (`.fvmrc`, `.fvm/fvm_config.json`) builds with that version when FVM has it
   (`.fvm/flutter_sdk`, `$FVM_CACHE_PATH/versions/<v>`, `~/fvm/versions/<v>`; `FLUTTER` still wins); its gen_snapshot
   comes from `FLUTTER=<that flutter> x86sim dev setup flutter`.

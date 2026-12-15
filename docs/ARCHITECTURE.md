@@ -283,7 +283,10 @@ libraries where they are wanted: `libsimax` (`X86SIM_AX_DYLIB`) into processes t
 CoreMotion's sensors with the device feature `motion`, [protocols/MOTION.md](protocols/MOTION.md)) into a third-party
 app that has CoreMotion, and `libsimbg` (`X86SIM_BG_DYLIB`, background tasks and content-available pushes on demand
 with the device feature `bgtask`, [protocols/BGTASK.md](protocols/BGTASK.md)) into a third-party app that has UIKit
-(one table, `shim_applibs`, for these per-feature libraries). It also records why a process aborted
+(one table, `shim_applibs`, for these per-feature libraries).
+With the device feature `arkit` (`X86SIM_ARKIT`) it makes ARKit's world tracking run in
+third-party apps, its camera turned by device motion (`simshim_arkit.c`, `x86sim arkit`).
+It also records why a process aborted
 (`abort_with_payload` / `abort_with_reason`: `<data>/var/log/x86sim-exit/<exe>.<pid>.log`), which `app_launch`,
 `app-state` and `logs` show. Optional diagnostic shims (`host/simshim/diag`, `X86SIM_INSERT=...`, built with
 `make mac-diag`) log specific subsystems.
@@ -454,7 +457,9 @@ included), and dyld rebinds their uses through the cache's patch table to an ins
 CoreSimulator does, the device gets `SIMULATOR_AUDIO_SETTINGS_PATH` (audiosettings.plist) and
 `SIMULATOR_AUDIO_DEVICES_PLIST_PATH` (com.apple.coresimulator.audio.plist, the device UIDs Apple's
 CoreSimulatorBridge copies into audiosettings.plist); AudioSession resolves `sim_output_device_uid`
-(`BuiltInSpeakerDevice`, a Mac's speaker) to the output device and sets the process volume (`appv`) on it.
+(`BuiltInSpeakerDevice`, a Mac's speaker) to the output device and sets the process volume (`appv`) on it. System
+sounds (`AudioServicesPlaySystemSound` / `PlayAlertSound`, SpringBoard's notification and lock sounds) are played by the
+runtime's own `systemsoundserver-simd` job (on demand, core `boot/jobs.rs`), through its libsimaudio like any process.
 
 ## Debugging, profiling and web inspection
 

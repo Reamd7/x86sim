@@ -40,11 +40,11 @@ build_exe() { build "$@" && chmod +x "$2"; }
 what=${*:-simshim simfb indigohid}
 for w in $what; do case $w in
 simshim)
-	tar cf - -C "$X/host/simshim/compat" simshim.c simshim_net.c simshim_abort.c simshim_xct.c simshim_haptics.c simshim_real.h -C "$X/host/simshim/diag" oslogdiag.m diagpath.h |
+	tar cf - -C "$X/host/simshim/compat" simshim.c simshim_net.c simshim_abort.c simshim_xct.c simshim_haptics.c simshim_arkit.c simshim_ringtone.c simshim_real.h -C "$X/host/simshim/diag" oslogdiag.m diagpath.h |
 	build a64sh "$X/host/simshim/arm64$SUF/compat/libsimshim.dylib" "
 		cc() { $CC -O1 -Wall -Wno-unused-variable -Wno-deprecated-declarations \"\$@\"; } &&
-		cc -c -o simshim.o simshim.c && cc -c -o simshim_net.o simshim_net.c && cc -c -o abort.o simshim_abort.c && cc -c -o xct.o simshim_xct.c && cc -c -o haptics.o simshim_haptics.c && cc -c -DSIMSHIM_OSLOG -o oslog.o oslogdiag.m &&
-		cc -dynamiclib -framework IOKit -framework CoreFoundation -lobjc -lsqlite3 -Wl,-U,_BSPathExistsOnSystemPartition -o libsimshim.dylib simshim.o simshim_net.o oslog.o abort.o xct.o haptics.o" ;;
+		cc -c -o simshim.o simshim.c && cc -c -o simshim_net.o simshim_net.c && cc -c -o abort.o simshim_abort.c && cc -c -o xct.o simshim_xct.c && cc -c -o haptics.o simshim_haptics.c && cc -c -o arkit.o simshim_arkit.c && cc -c -o ringtone.o simshim_ringtone.c && cc -c -DSIMSHIM_OSLOG -o oslog.o oslogdiag.m &&
+		cc -dynamiclib -framework IOKit -framework CoreFoundation -lobjc -lsqlite3 -Wl,-U,_BSPathExistsOnSystemPartition -o libsimshim.dylib simshim.o simshim_net.o oslog.o abort.o xct.o haptics.o arkit.o ringtone.o" ;;
 simnet)
 	# network capture for agents (net_capture / net_log / net_mock): libsimshim dlopens it only into third-party apps
 	# whose capture is on (docs/protocols/NET.md)
@@ -157,10 +157,10 @@ simhid)
 		-O1 -Wall -Wno-unused-parameter -fno-objc-arc -dynamiclib -install_name /System/Library/PrivateFrameworks/SimulatorHID.framework/SimulatorHID \
 		$fw -framework Foundation -framework IOKit -lobjc -o SimulatorHID simhid.m"
 	case ${X86SIM_PLATFORM:-ios} in tvos) bp=AppleTVSimulator ;; watchos) bp=WatchSimulator ;; xros) bp=XRSimulator ;; *) bp=iPhoneSimulator ;; esac
-	python3 -c 'import plistlib, sys; plistlib.dump({"CFBundleExecutable": "SimulatorHID", "CFBundleIdentifier": "com.x86sim.SimulatorHID",
-		"CFBundleInfoDictionaryVersion": "6.0", "CFBundleName": "SimulatorHID", "CFBundlePackageType": "FMWK",
-		"CFBundleSupportedPlatforms": [sys.argv[2]], "CFBundleVersion": "1", "NSPrincipalClass": "SimHIDSystem"},
-		open(sys.argv[1], "wb"))' "$X/host/simhid/arm64$SUF/SimulatorHID.framework/Info.plist" "$bp" ;;
+	p=$X/host/simhid/arm64$SUF/SimulatorHID.framework/Info.plist
+	printf '{"CFBundleExecutable": "SimulatorHID", "CFBundleIdentifier": "com.x86sim.SimulatorHID", "CFBundleInfoDictionaryVersion": "6.0",
+		"CFBundleName": "SimulatorHID", "CFBundlePackageType": "FMWK", "CFBundleSupportedPlatforms": ["%s"], "CFBundleVersion": "1",
+		"NSPrincipalClass": "SimHIDSystem"}' "$bp" > "$p" && plutil -convert xml1 "$p" ;;
 indigohid)
 	# the host side of backboardd's SimulatorHID, Apple's or x86Sim's own (job com.x86sim.indigohid, MachServices
 	# IndigoHIDRegistrationPort): x86Sim's input (simhid.sock) as the Indigo messages Xcode's SimulatorKit sends
@@ -171,9 +171,9 @@ indigohid)
 	if [ "${X86SIM_PLATFORM:-ios}" = ios ]; then
 		tar cf - -C "$X/host/indigohid" hinge.m hinge.h | build a64hinge "$X/host/indigohid/arm64/X86SimHinge.framework/X86SimHinge" "$CC \
 			-O1 -Wall -fno-objc-arc -dynamiclib -framework Foundation -framework IOKit -lobjc -o X86SimHinge hinge.m"
-		python3 -c 'import plistlib, sys; plistlib.dump({"CFBundleExecutable": "X86SimHinge", "CFBundleIdentifier": "com.x86sim.X86SimHinge",
-			"CFBundlePackageType": "FMWK", "NSPrincipalClass": "X86SimHingeHIDSystem", "CFBundleSupportedPlatforms": ["iPhoneSimulator"]},
-			open(sys.argv[1], "wb"))' "$X/host/indigohid/arm64/X86SimHinge.framework/Info.plist"
+		p=$X/host/indigohid/arm64/X86SimHinge.framework/Info.plist
+		echo '{"CFBundleExecutable": "X86SimHinge", "CFBundleIdentifier": "com.x86sim.X86SimHinge", "CFBundlePackageType": "FMWK",
+			"NSPrincipalClass": "X86SimHingeHIDSystem", "CFBundleSupportedPlatforms": ["iPhoneSimulator"]}' > "$p" && plutil -convert xml1 "$p"
 	fi ;;
 pairsimhost)
 	# a paired iPhone + Apple Watch (job com.x86sim.pairsimhost, RunAtLoad on a paired device): the IDS relay between

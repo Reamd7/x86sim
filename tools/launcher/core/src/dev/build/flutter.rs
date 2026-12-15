@@ -19,7 +19,7 @@
 //! configuration, pubspec.yaml); FLAVOR / TARGET (`flutter build ios --flavor` / `-t`); STRIP_FRAMEWORKS (frameworks left
 //! out); SPLIT_DEBUG_INFO, DART_OBFUSCATION; WEAK_FRAMEWORKS (default SwiftUICore; empty: none), WEAK_IMPORTS; XTOOL.
 use super::Say;
-use crate::dev::flutter::{extensions, macho, package, settings};
+use crate::dev::flutter::{extensions, macho, package, scripts, settings};
 use crate::dev::project::entries;
 use crate::dev::ship::{glob_dir, remove_tree, write_binary, zip_tree};
 use crate::dev::var as env;
@@ -532,6 +532,25 @@ fn build_for(dir: &Path, defines: &[String], sim: bool, install: bool, say: Say)
     if !weak.is_empty() {
         for x in &plan.exts {
             weaken(&bundle.join(format!("PlugIns/{0}.appex/{0}", x.name)), &[])?;
+        }
+    }
+    say("== 4b. Script phases: the Runner's own, on the assembled bundle");
+    let sb = scripts::Build { bundle: &bundle, sdk: &ios_sdk, simulator: sim, flutter_root: &flutter_root, bundle_id: &bundle_id, min_ios: &min_ios };
+    let phases = scripts::prepare(&ios, &st, &sb, &stage.join("scripts"), &e.path.to_string_lossy(), &sdkb)?;
+    if phases.is_empty() {
+        say("no script phases");
+    }
+    let script_log = out.join("scripts.log");
+    std::fs::write(&script_log, "")?;
+    for p in &phases {
+        match &p.run {
+            Err(why) => say(&format!("skipped '{}': {why}", p.name)),
+            Ok(file) => {
+                say(&format!("running '{}'", p.name));
+                let mut c = e.cmd(crate::dev::tools::exe());
+                c.args(["tool", "xcbuild", "step"]).arg(file);
+                e.run(&mut c, &script_log, true, || format!("{}\n(log: {})", tail(&script_log, 40, false), script_log.display()))?;
+            }
         }
     }
     if sim {

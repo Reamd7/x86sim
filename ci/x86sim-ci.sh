@@ -59,7 +59,7 @@ asset_url() {
 	local auth=()
 	[ -z "${GITHUB_TOKEN:-}" ] || auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
 	curl -fsSL --max-time 60 --retry 3 "${auth[@]}" "$api" |
-		python3 -c 'import json,sys; a=[x["browser_download_url"] for x in json.load(sys.stdin)["assets"] if x["name"].endswith("-x86_64.AppImage")]; print(a[0] if a else "")'
+		jq -r '[.assets[] | select(.name | endswith("-x86_64.AppImage")) | .browser_download_url][0] // ""'
 }
 
 cmd_install() {
@@ -181,7 +181,7 @@ cmd_boot() {
 	if [ "${X86SIM_CI_DRY:-0}" = 1 ]; then
 		devs=$(seq -s, -f "$POOL-%g" 1 "$n")
 	else
-		devs=$(x86sim pool status --pool "$POOL" --json | python3 -c 'import json,sys; print(",".join(m["phone"] for m in json.load(sys.stdin)["members"] if m.get("ready")))')
+		devs=$(x86sim pool status --pool "$POOL" --json | jq -r '[.members[] | select(.ready) | .phone] | join(",")')
 	fi
 	[ -n "$devs" ] || die "no device of pool $POOL reached its home screen"
 	if [ -n "${X86SIM_CI_ENV:-}" ]; then
@@ -206,7 +206,7 @@ cmd_collect() {
 	x86sim aot check --json --no-aot > "$dir/host/check.json" 2>&1 || true
 	x86sim pool status --pool "$POOL" > "$dir/host/pool.txt" 2>&1 || true
 	local running
-	running=$(x86sim aot sim status --json 2>/dev/null | python3 -c 'import json,sys; print(" ".join(s["id"] for s in json.load(sys.stdin)["phones"] if s.get("state") not in ("off", None)))' || true)
+	running=$(x86sim aot sim status --json 2>/dev/null | jq -r '[.phones[] | select(.state != null and .state != "off") | .id] | join(" ")' || true)
 	local d
 	for d in $running; do
 		say "collecting $d"
