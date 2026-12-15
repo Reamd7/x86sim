@@ -909,6 +909,11 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
         child.put("X86SIM_MOTION_DYLIB", p);
         child.put("X86SIM_MOTION_DIR", dv(data.join("x86sim-motion")));
     }
+    // the virtual haptics device in third-party apps (libsimshim's simshim_haptics.c; x86sim haptics), with the device
+    // feature "haptics" (off by default: no haptics hardware, as in Apple's simulator)
+    if crate::features::load(&dev).enabled("haptics") {
+        child.put("X86SIM_HAPTICS_LOG", dv(data.join("x86sim-haptics.jsonl")));
+    }
     let fw = format!("{rt}/System/Library/Frameworks");
     for (k, v) in [
         ("X86SIM_NET_DIR", &dv(data.join("x86sim-net"))),
