@@ -158,7 +158,8 @@ while apps install, and the idle check alone landed the upkeep there. That wait 
 1800 s by default for all of a boot's commands, `0` none), and once it runs out the upkeep still starts at the next
 quiet moment, not at once; the update after the check waits the same way if the phone is taken then. A phone only held (the hub's Start and MCP `sim_start` hold it for 30
 min, used or not; docs/LIMITS.md) is not put off. A boot whose phone stopped meanwhile (its launchd_sim, by pid and
-start time) leaves the upkeep to the next boot. Only stale chunks are rebuilt, each
+start time) leaves the upkeep to the next boot, and `x86sim stop` ends a command it runs (it gets SIGTERM when the
+boot ends: an update then stops its builders and keeps what they finished, which the next boot's resumes). Only stale chunks are rebuilt, each
 into its own slot; a library chunk that finds no room (colder than every chunk in the slab, such as one evicted before a
 codegen bump) is recorded evicted under its new key, as a full build's trim records it, so the image reads current
 and a later update re-admits it when room frees. Run by hand, `x86sim aot` with neither `--jc` nor `--device` works on
