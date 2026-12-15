@@ -230,6 +230,10 @@ Notes per toolchain:
   x86Sim (or from another checkout) has them pointing elsewhere: `x86sim dev status` shows **Tool files** to update,
   and `x86sim dev setup repair` (the Develop page's Update) rewrites them all and re-registers the SDK. It downloads
   nothing: Swift, xtool, the SDK, Swift Build, CocoaPods and the rest stay where they were installed.
+- **Switching Swift toolchains.** actool and xtool link the runtime of the Swift toolchain that built them. After
+  `x86sim dev setup swift` installs another one, `x86sim dev status` shows **actool** stale and xtool as built with
+  another toolchain: `x86sim dev setup repair` rebuilds actool and `x86sim dev setup toolchain` rebuilds xtool (also
+  one whose `xtool --version` fails).
 - **File names are case-sensitive on Linux.** A Mac's disk ignores case; this one doesn't. Frameworks a source
   includes in another case (`#include <openssl/evp.h>` from OpenSSL.framework) build: the Xcode build links each
   capitalized framework in the build folder under its lowercase name. What a project's own scripts write in another
