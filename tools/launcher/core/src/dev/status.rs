@@ -9,8 +9,8 @@ use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct Piece {
-    /// swift, xtool, packages, sdk, tools, sysroot, device, cocoapods, rust, swiftbuild, metal, carthage, xcodegen,
-    /// tuist, lldb, xcresulttool
+    /// swift, xtool, packages, sdk, actool, tools, sysroot, device, cocoapods, rust, swiftbuild, metal, carthage,
+    /// xcodegen, tuist, lldb, xcresulttool
     pub id: &'static str,
     pub title: &'static str,
     /// ok, missing, stale (installed, but not the pinned version), warn (optional / partly there)
@@ -110,11 +110,13 @@ pub fn status() -> Status {
     let have = if xt.exists() { output(&xt, &["--version"]).unwrap_or_default() } else { String::new() };
     let commit = have.split_whitespace().last().unwrap_or("").to_string();
     let extras: Vec<&str> = ["rcodesign", "ipsw"].into_iter().filter(|t| !home().join(".local/bin").join(t).exists()).collect();
+    // (an empty commit: it doesn't run)
+    let other_swift = setup::sdk::toolchain_root().is_ok_and(|r| std::fs::canonicalize(&xt).is_ok_and(|x| !setup::sdk::xtool_built_by(x.parent().unwrap(), &r)));
     let xtool_state = if !xt.exists() {
         "missing"
     } else if !pinned.is_empty() && commit != *pinned {
         "stale"
-    } else if !extras.is_empty() {
+    } else if other_swift || !extras.is_empty() {
         "warn"
     } else {
         "ok"
@@ -126,7 +128,9 @@ pub fn status() -> Status {
         xtool_state,
         match xtool_state {
             "missing" => "not installed (built from source, about 7 minutes)".to_string(),
+            "stale" if commit.is_empty() => "installed, but xtool --version fails".to_string(),
             "stale" => format!("commit {} installed, x86Sim pins {}", short(&commit), short(pinned)),
+            "warn" if other_swift => format!("commit {}, built with another Swift toolchain than the one on PATH", short(&commit)),
             "warn" => format!("commit {}; missing {}", short(&commit), extras.join(", ")),
             _ => format!("commit {}, rcodesign, ipsw", short(&commit)),
         },
@@ -194,6 +198,11 @@ pub fn status() -> Status {
             _ => xip_fix,
         },
     ));
+
+    // actool, built into the SDK's platforms by setup and repair, of other sources or by another Swift toolchain
+    if bundle.exists() && !setup::sdk::actool_current() {
+        v.push(Piece::new("actool", "actool", "stale", "built from older sources or by another Swift toolchain than the one on PATH", "x86sim dev setup repair"));
+    }
 
     // tool files an older install wrote (links into omarchy-apple-dev's checkout, another x86sim's path)
     let stale = super::tools::stale();

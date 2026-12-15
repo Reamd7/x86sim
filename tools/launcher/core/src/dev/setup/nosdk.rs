@@ -157,7 +157,8 @@ pub fn setup(say: Say) -> Result<i32> {
     std::fs::create_dir_all(h.join("bin"))?;
     if let Some(a) = env("SDKFREE_ACTOOL") {
         install(Path::new(&a), &h.join("bin/actool"), 0o755)?;
-    } else if !h.join("bin/actool").is_file() {
+    } else {
+        // (rebuilt when its sources or the Swift toolchain changed)
         install(&super::sdk::build_actool(say)?, &h.join("bin/actool"), 0o755)?;
     }
     // the build commands (cc.sh, flutter-build.sh, ...) and the shims, for this x86sim
