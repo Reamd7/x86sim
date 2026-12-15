@@ -197,6 +197,7 @@ fn leading(c: &str, a: &[String]) -> bool {
         "audio" => not(&["record"]),
         "haptics" => not(&["on", "off", "log", "clear"]),
         "arkit" => not(&["on", "off"]),
+        "nfc" => not(&["on", "off", "tap", "log", "clear"]),
         "test" | "xctest" => n >= 2 && not(&["fetch-platform"]) && !f.ends_with(".xctestrun"),
         "start" | "stop" | "restart" | "pause" | "resume" => not(&[]),
         "wait" => not(&["home", "app"]) && f.parse::<f64>().is_err(),
@@ -352,6 +353,7 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
         "audio" => ctl(ctl::audiorec::main, a),
         "haptics" => ctl(ctl::haptics::main, a),
         "arkit" => ctl(ctl::arkit::main, a),
+        "nfc" => ctl(ctl::nfc::main, a),
         c if SIMCTL.contains(&c) => ctl(ctl::simctl::main, with(c, a)),
         "limits" => match a.first().map(String::as_str) {
             Some("set" | "device" | "check" | "gate" | "release" | "status" | "park" | "unpark" | "keep" | "front" | "cancel") => ctl(ctl::limits::main, a),
@@ -549,6 +551,7 @@ mod tests {
         assert!(l("audio", &["qa", "record", "o.wav"]) && !l("audio", &["record", "o.wav"]));
         assert!(l("haptics", &["qa", "log"]) && !l("haptics", &["log"]) && !l("haptics", &["on"]));
         assert!(l("arkit", &["qa", "on"]) && !l("arkit", &["on"]));
+        assert!(l("nfc", &["qa", "tap", "t.json"]) && !l("nfc", &["tap", "t.json"]) && !l("nfc", &["on"]) && !l("nfc", &[]));
         assert!(!l("compare", &["base.png", "--json"]) && l("compare", &["qa", "base.png"]));
         assert!(!l("test", &["a.xctestrun", "--json"]) && !l("test", &["--spm"]) && l("test", &["qa", "--spm"]));
         assert!(l("erase", &["qa"]) && !l("pbcopy", &["text"]) && !l("env", &["--dry-run"]) && !l("env", &["show"]));
