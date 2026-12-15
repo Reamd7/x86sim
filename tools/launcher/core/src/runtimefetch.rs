@@ -296,13 +296,21 @@ fn wants_on_disk_cache(dyld: Option<u32>) -> bool {
 /// style, and an earlier build made the other one (`-dylibs_removed_in_mastering`, which it cannot use); or the on-disk
 /// style no longer matches the runtime's files because they were moved or copied (a new inode: another disk, a
 /// restore): dyld_sim then takes every cached image for a root, loads it from disk beside the cache's code and
-/// launchd_sim crashes. A cache that records no (inode, mtime) on a newer dyld (Apple's iOS 27 caches) never is.
+/// launchd_sim crashes. For 26.4/26.5 also retire local caches built without install-name aliases (#580).
 fn cache_is_stale(runtime_root: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let Ok(cache) = crate::dyldcache::Cache::open(runtime_root) else { return false };
     let recorded: Vec<_> = cache.images.iter().filter(|i| i.inode != 0).collect();
     if recorded.is_empty() {
-        return wants_on_disk_cache(dyld_sim_project(runtime_root));
+        let dyld = dyld_sim_project(runtime_root);
+        // Earlier builds skipped all .dylib symlinks. Use the Network overlay as a witness:
+        // dyld_sim would load the file from disk alongside references to the cached framework.
+        const OVERLAY: &str = "/usr/lib/swift/libswiftNetwork.dylib";
+        return wants_on_disk_cache(dyld)
+            || (matches!(dyld, Some(1376..=1378))
+                && runtime_root.join(&OVERLAY[1..]).is_symlink()
+                && cache.images.iter().any(|i| i.path == "/System/Library/Frameworks/Network.framework/Network")
+                && cache.has_dylib_path(OVERLAY) == Some(false));
     }
     recorded.iter().any(|i| {
         std::fs::metadata(runtime_root.join(i.path.trim_start_matches('/')))
@@ -597,6 +605,54 @@ mod tests {
         // none recorded is the wrong style for a dyld_sim before 1376
         std::fs::write(root.join("usr/lib/dyld_sim"), b"\xcf\xfa\xed\xfe@(#)PROGRAM:dyld_sim  PROJECT:dyld-1323.3\n\0\xff").unwrap();
         assert!(super::cache_is_stale(&root));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn missing_swift_overlay_makes_a_local_cache_stale() {
+        let root = std::env::temp_dir().join(format!("x86sim-dsc-alias-{}", std::process::id()));
+        let swift = root.join("usr/lib/swift");
+        std::fs::create_dir_all(&swift).unwrap();
+        let dyld = root.join("usr/lib/dyld_sim");
+        std::fs::write(&dyld, b"PROJECT:dyld-1378").unwrap();
+        let cd = crate::dyldcache::Cache::cache_dir(&root);
+        std::fs::create_dir_all(&cd).unwrap();
+        let path = b"/System/Library/Frameworks/Network.framework/Network";
+        let alias = b"/usr/lib/swift/libswiftNetwork.dylib";
+        // One canonical image in the main file, one path in the subcache's dylibs trie.
+        let write = |key: &[u8]| {
+            let mut main = vec![0u8; 0x220];
+            main[..7].copy_from_slice(b"dyld_v1");
+            main[0x108..0x110].copy_from_slice(&0x10000u64.to_le_bytes());
+            main[0x1c0..0x1c4].copy_from_slice(&0x200u32.to_le_bytes());
+            main[0x1c4..0x1c8].copy_from_slice(&1u32.to_le_bytes());
+            main[0x218..0x21c].copy_from_slice(&0x220u32.to_le_bytes());
+            main.extend_from_slice(path);
+            main.push(0);
+            let mut sub = vec![0u8; 0x220];
+            sub[..7].copy_from_slice(b"dyld_v1");
+            sub[0x10..0x14].copy_from_slice(&0x200u32.to_le_bytes());
+            sub[0x14..0x18].copy_from_slice(&1u32.to_le_bytes());
+            sub[0x200..0x208].copy_from_slice(&0x10000u64.to_le_bytes());
+            sub[0x210..0x218].copy_from_slice(&0x220u64.to_le_bytes());
+            sub.extend_from_slice(&[0, 1]);
+            sub.extend_from_slice(key);
+            sub.extend_from_slice(&[0, (key.len() + 4) as u8, 1, 0, 0]);
+            let size = (sub.len() - 0x220) as u64;
+            sub[0x208..0x210].copy_from_slice(&size.to_le_bytes());
+            main[0x110..0x118].copy_from_slice(&size.to_le_bytes());
+            std::fs::write(cd.join(crate::dyldcache::CACHE_NAME), main).unwrap();
+            std::fs::write(cd.join(format!("{}.01", crate::dyldcache::CACHE_NAME)), sub).unwrap();
+        };
+        write(path);
+        assert!(!super::cache_is_stale(&root));
+        std::os::unix::fs::symlink("../../../System/Library/Frameworks/Network.framework/Network", swift.join("libswiftNetwork.dylib")).unwrap();
+        assert!(super::cache_is_stale(&root));
+        write(alias);
+        assert!(!super::cache_is_stale(&root));
+        write(path);
+        std::fs::write(&dyld, b"PROJECT:dyld-27104").unwrap();
+        assert!(!super::cache_is_stale(&root));
         let _ = std::fs::remove_dir_all(&root);
     }
 

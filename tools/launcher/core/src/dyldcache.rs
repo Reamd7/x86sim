@@ -88,6 +88,17 @@ impl Cache {
         crate::hex(&self.uuid)
     }
 
+    /// The image table only lists canonical paths. The dylibs trie also contains install-name
+    /// aliases. It uses the export trie encoding, with an image index in place of the flags.
+    pub(crate) fn has_dylib_path(&self, path: &str) -> Option<bool> {
+        let main = &self.files[0];
+        let addr = u64le(main, 0x108); // dyld_cache_header.dylibsTrieAddr
+        let size = u64le(main, 0x110);
+        addr.checked_add(size)?;
+        let trie = self.read(addr, size.try_into().ok()?)?;
+        Some(crate::macho::exports(trie)?.iter().any(|(name, _)| name == path))
+    }
+
     pub fn header(&self, img: &CacheImage) -> Option<Header> {
         Header::parse(self.read(img.addr, 0x8000).or_else(|| self.read(img.addr, 0x1000))?)
     }
