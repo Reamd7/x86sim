@@ -579,6 +579,7 @@ pub fn collect_with(p: &Paths, cfg: &Config, thorough: bool, now: &HashSet<Strin
         aot::drop_other_images(p, &cur_image);
     }
     // the cache dir's own files
+    let mut old_layouts = BTreeMap::new();
     let mut fold: BTreeMap<(String, String), Vec<PathBuf>> = BTreeMap::new(); // (exe, ext) -> old keys' files
     let mut keys_left: HashSet<String> = HashSet::new();
     let mut stubs: Vec<(PathBuf, String, std::fs::Metadata)> = vec![];
@@ -600,8 +601,13 @@ pub fn collect_with(p: &Paths, cfg: &Config, thorough: bool, now: &HashSet<Strin
         }
         let Some((u, k, rest)) = split_name(&n) else { continue };
         if u != uuid {
-            // another dyld cache (a replaced runtime): nothing of it is read again
-            if older(&m, GRACE) {
+            // Do not unlink a layout that drop_other_images left for a publisher.
+            // Without a current image, keep the grace period for all parts of the layout.
+            if let Some(map) = aot::layout_map(&n) {
+                if !p.jc.join(&cur_image).exists() {
+                    *old_layouts.entry(map.to_owned()).or_insert(true) &= older(&m, GRACE);
+                }
+            } else if older(&m, GRACE) {
                 rm(&e.path(), &mut c);
             }
             continue;
@@ -621,6 +627,11 @@ pub fn collect_with(p: &Paths, cfg: &Config, thorough: bool, now: &HashSet<Strin
             continue;
         }
         fold.entry((exe, ext.to_string())).or_default().push(e.path());
+    }
+    for (map, expired) in old_layouts {
+        if expired {
+            aot::remove_layout(&p.jc.join(map));
+        }
     }
     if !fold.is_empty() {
         // the placed system files' slots by start, each with the furthest end up to it: a pc is in one of them when the
