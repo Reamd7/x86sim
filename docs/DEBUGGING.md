@@ -184,13 +184,8 @@ simulator (os_log: `x86sim logs BUNDLEID --relaunch`; stderr: `x86sim launch --c
 - `simshim: Metal render pipeline refused …` (stderr): the Metal compiler or the translator refused a pipeline, and its
   draws are missing; [METAL.md](METAL.md) tells how to replay one from `var/metal/failed/`.
 
-Without them, look at the app. Two SwiftUI patterns draw nothing by SwiftUI's own rules:
-
-- A `Canvas` whose closure reads a `@State` value that `onAppear` writes and the body never reads keeps drawing the
-  first value: the change does not run a body that did not read it, and the closure holds the copy from the body's last
-  run. Read the value in the body.
-- `.task` or `.onAppear` on a `Group` with no content yet (`Group { if let image { … } }`): a group's modifiers go on
-  each of its children, so with none they never run.
+Without them, look at the app first: run it on Apple's simulator, and if it comes out blank there too, the cause is
+the app's own SwiftUI code.
 
 ## Memory: resident zero pages
 
