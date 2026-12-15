@@ -51,29 +51,26 @@ simulator behaviour. Then:
 
 ```
 tap.json     the tag being held to the phone (x86sim nfc tap): {seq, t, until, tag: {kind, type, technology, identifier,
-             ndef, capacity}, records: [{tnf, type, id, payload} (hex)]}; written whole (a rename)
+             ndef, capacity}, records: [{tnf, type, payload} (hex)]}; written whole (a rename)
 tap.ack      {seq, app, pid, session}: the app that read it
 log.jsonl    {t, pid, app, event, session, ...}: ready, session-created, session-active, tap, connect, ndef-status,
              ndef-read, ndef-write (with the records), transceive (the command), tag-selector (an NFTag method the
              stand-in tag lacks, answered 0), session-invalidated (code). At most 1 MB: then it starts over
 ```
 
-A tap is read by the session active when it is written, while `until` (default 3 s) has not passed: one tap, one read,
+A tap is read by the session active when it is written, while `until` (5 s later) has not passed: one tap, one read,
 as holding a tag to a phone. `seq` is `t` in microseconds; a session reads each seq once.
 
 ## Tap files
 
 JSON, `{"records": [...], "tag": {...}}` or just the records array. A record is `{"uri": "https://..."}` (an NFC Forum
-URI record, prefix code chosen), `{"text": "...", "locale": "en"}`, `{"mime": "type/subtype", "payload": V}`,
-`{"external": "domain:type", "payload": V}`, or raw `{"tnf": 0-6, "type": "U" | "typeHex": "55", "id": V, "payload": V}`;
-V is hex, `{"text": ...}`, `{"hex": ...}` or `{"base64": ...}`. The tag: `type` `miFare` (default), `iso7816`,
-`iso15693` or `feliCa`; `identifier` (hex); `readOnly`; `capacity` (868). A file that isn't JSON is a raw NDEF message
-(bytes, or hex text; chunked records are joined). `x86sim nfc tap`'s `--tag`, `--uid` and `--read-only` override the
-file's tag.
+URI record, prefix code chosen), `{"text": "...", "locale": "en"}` or `{"mime": "type/subtype", "payload": "text"}`.
+The tag: `type` `miFare` (default), `iso7816`, `iso15693` or `feliCa`; `identifier` (hex); `readOnly`; `capacity`
+(868).
 
 ```json
 {"records": [{"uri": "https://x86sim.dev/hello"}, {"text": "Hello from x86Sim", "locale": "en"},
-             {"mime": "application/json", "payload": {"text": "{\"id\": 7}"}}],
+             {"mime": "application/json", "payload": "{\"id\": 7}"}],
  "tag": {"type": "miFare", "identifier": "04a1b2c3d4e5f6"}}
 ```
 

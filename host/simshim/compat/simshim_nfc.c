@@ -272,7 +272,7 @@ static void px_ndef_write(id self, SEL s, id message, blk_e done)
 	size_t at = (size_t) snprintf(ex, sizeof ex, ",\"records\":[");
 	id records = message ? msg0(message, "records") : nil;
 	long n = records ? ((long (*)(id, SEL)) objc_msgSend)(records, SEL_("count")) : 0;
-	for (long i = 0; i < n && at < sizeof ex - 600; i++) {
+	for (long i = 0; i < n && at < sizeof ex - 640; i++) {   // a record takes at most 633: "]" always fits
 		id r = ((id (*)(id, SEL, unsigned long)) objc_msgSend)(records, SEL_("objectAtIndex:"), (unsigned long) i);
 		char ty[200], pl[400];
 		hex_of(msg0(r, "type"), ty, sizeof ty);

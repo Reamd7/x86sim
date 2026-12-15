@@ -207,12 +207,10 @@ that report success.
 Apple's simulators have no NFC (`NFCNDEFReaderSession.readingAvailable` and `NFCTagReaderSession.readingAvailable` are
 false and a session never begins), and neither has a device here until its `nfc` feature is on (off by default; the
 hub's features, `x86sim aot features set nfc on`). `x86sim nfc [PHONE] on` turns it on (from the device's next start):
-apps' reader sessions then begin and become active. `tap FILE [--secs N] [--tag miFare|iso7816|iso15693|feliCa] [--uid
-HEX] [--read-only]` holds a tag with FILE's NDEF message to the phone for N seconds (default 3): JSON records (`uri`,
-`text`, `mime`, `external`, or raw `tnf` / `type` / `payload`) or a raw NDEF message. The app whose session is
-reading gets `readerSession(_:didDetectNDEFs:)`, or a tag it connects to, asks the NDEF status of, reads and writes;
+apps' reader sessions then begin and become active. `tap FILE` holds a tag with FILE's NDEF message to the phone for
+5 seconds: JSON records (`uri`, `text`, `mime`) and the tag's kind. The app whose session is reading gets `readerSession(_:didDetectNDEFs:)`, or a tag it connects to, asks the NDEF status of, reads and writes;
 `tap` says which app read it, or exits 1 when none did. `log [--follow]` prints what apps did (JSON lines), `clear`
-empties it, `off` turns the feature off, `status` says whether it is on. Third-party apps only (system processes keep
+empties it, `off` turns the feature off. Third-party apps only (system processes keep
 Apple's behaviour); no scan sheet; iOS only. The tap format and how it works: [protocols/NFC.md](protocols/NFC.md).
 
 ### Apple TV screen size

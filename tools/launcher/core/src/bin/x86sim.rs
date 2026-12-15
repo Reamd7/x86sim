@@ -195,7 +195,7 @@ fn leading(c: &str, a: &[String]) -> bool {
         "bluetooth" => not(&["add", "remove", "rm", "list", "ls", "notify", "on", "off", "log", "clear"]),
         "audio" => not(&["record"]),
         "haptics" => not(&["on", "off", "log", "clear"]),
-        "nfc" => not(&["on", "off", "tap", "log", "clear", "status"]),
+        "nfc" => not(&["on", "off", "tap", "log", "clear"]),
         "test" | "xctest" => n >= 2 && not(&["fetch-platform"]) && !f.ends_with(".xctestrun"),
         "start" | "stop" | "restart" | "pause" | "resume" => not(&[]),
         "wait" => not(&["home", "app"]) && f.parse::<f64>().is_err(),
