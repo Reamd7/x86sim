@@ -94,7 +94,7 @@ simulated game controller, Simulate Memory Warning) only report state in a norma
 x86sim CLI meanwhile (Apple's equivalents are in its header).
 
 watchOS and visionOS build against Xcode's own simulator SDKs, copied from the Mac to `sdks/WatchSimulator-xcode.sdk` and
-`sdks/XRSimulator-xcode.sdk` (`sdks/XRSimulator.sdk` is sim-sdk.py's substitute, which has iOS's framework list).
+`sdks/XRSimulator-xcode.sdk` (`sdks/XRSimulator.sdk` is the substitute (x86sim dev setup sdks), which has iOS's framework list).
 `ref-mac.sh xros` needs a visionOS simulator runtime installed on the Mac. `ref-mac.sh <platform> --only ID[,ID...]` runs
 just those checks once on Apple's simulator and prints their results, as `run.sh --only` does on x86Sim.
 The sdkcov devices run with the "widgets" feature on (`features.json`), as WidgetKit needs chronod; run.sh says so

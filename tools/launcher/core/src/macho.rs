@@ -175,6 +175,12 @@ pub struct Header {
     pub symtab: Option<(u32, u32, u32, u32)>,
     /// install names of LC_LOAD_DYLIB / weak / reexport / lazy / upward
     pub dylibs: Vec<String>,
+    /// LC_ID_DYLIB: the dylib's install name, current and compatibility versions (packed xxxx.yy.zz)
+    pub id: Option<(String, u32, u32)>,
+    /// install names of LC_REEXPORT_DYLIB
+    pub reexports: Vec<String>,
+    /// (dataoff, datasize) of the export trie: LC_DYLD_EXPORTS_TRIE, else LC_DYLD_INFO_ONLY's
+    pub exports_trie: Option<(u32, u32)>,
     /// LC_BUILD_VERSION's platform (simulators: 7 iOS, 8 tvOS, 9 watchOS, 12 visionOS)
     pub platform: Option<u32>,
     /// LC_BUILD_VERSION's minimum OS and SDK, X.Y.Z packed as xxxx.yy.zz (version())
@@ -252,8 +258,19 @@ impl Header {
                     let no = u32le(b, off + 8) as usize;
                     if no < cs {
                         h.dylibs.push(cstr(&b[off + no..off + cs]));
+                        if cmd == 0x8000_001f {
+                            h.reexports.push(cstr(&b[off + no..off + cs]));
+                        }
                     }
                 }
+                0xd if cs >= 24 => {
+                    let no = u32le(b, off + 8) as usize;
+                    if no < cs {
+                        h.id = Some((cstr(&b[off + no..off + cs]), u32le(b, off + 16), u32le(b, off + 20)));
+                    }
+                }
+                0x8000_0033 if cs >= 16 => h.exports_trie = Some((u32le(b, off + 8), u32le(b, off + 12))),
+                0x8000_0022 if cs >= 48 && h.exports_trie.is_none() => h.exports_trie = Some((u32le(b, off + 40), u32le(b, off + 44))),
                 0x32 if cs >= 12 => {
                     h.platform = Some(u32le(b, off + 8));
                     if cs >= 20 {
@@ -335,6 +352,34 @@ fn uleb(b: &[u8], p: &mut usize) -> Option<u64> {
             return None;
         }
     }
+}
+
+/// The symbols of an export trie with their flags (EXPORT_SYMBOL_FLAGS_*); None for a damaged trie
+pub fn exports(t: &[u8]) -> Option<Vec<(String, u64)>> {
+    let (mut out, mut stack, mut seen) = (vec![], vec![(0usize, vec![])], 0);
+    while let Some((node, prefix)) = stack.pop() {
+        // a node per byte at most: more is a loop
+        seen += 1;
+        if seen > t.len() {
+            return None;
+        }
+        let mut j = node;
+        let size = uleb(t, &mut j)? as usize;
+        if size != 0 {
+            out.push((String::from_utf8_lossy(&prefix).into_owned(), uleb(t, &mut j.clone())?));
+        }
+        j = j.checked_add(size)?;
+        let n = *t.get(j)?;
+        j += 1;
+        for _ in 0..n {
+            let end = j + t.get(j..)?.iter().position(|&c| c == 0)?;
+            let mut name = prefix.clone();
+            name.extend_from_slice(&t[j..end]);
+            j = end + 1;
+            stack.push((uleb(t, &mut j)? as usize, name));
+        }
+    }
+    Some(out)
 }
 
 /// Function entry points from LC_FUNCTION_STARTS, the symbol table (defined section symbols) and __unwind_info,
@@ -599,5 +644,28 @@ mod tests {
         let h = Header::parse(&b).unwrap();
         assert_eq!((h.platform, h.minos.map(version), h.sdk.map(version)), (Some(7), Some("17.0".into()), Some("27.0.1".into())));
         assert_eq!((platform_name(7), platform_name(2), platform_name(99)), ("iossimulator".into(), "ios".into(), "99".into()));
+    }
+
+    #[test]
+    fn dylib_id_reexports_and_exports_trie() {
+        // LC_ID_DYLIB, LC_REEXPORT_DYLIB (names at 24), LC_DYLD_INFO_ONLY's export trie overridden by LC_DYLD_EXPORTS_TRIE
+        let mut b = thin(&[(0xd, 32), (0x8000_001f, 32), (0x8000_0022, 48), (0x8000_0033, 16)]);
+        let put = |b: &mut Vec<u8>, at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        for (cmd, name) in [(32, &b"/a.dylib"[..]), (64, b"/b.dylib")] {
+            put(&mut b, cmd + 8, 24);
+            put(&mut b, cmd + 16, 0x10203);
+            put(&mut b, cmd + 20, 0x10000);
+            b[cmd + 24..cmd + 24 + name.len()].copy_from_slice(name);
+        }
+        put(&mut b, 96 + 40, 1);
+        put(&mut b, 96 + 44, 2);
+        let h = Header::parse(&b).unwrap();
+        assert_eq!((h.id, h.reexports.clone(), h.dylibs), (Some(("/a.dylib".into(), 0x10203, 0x10000)), vec!["/b.dylib".to_string()], vec!["/b.dylib".to_string()]));
+        assert_eq!(h.exports_trie, Some((0, 0)));
+        // LC_DYLD_INFO_ONLY's alone
+        let mut b = thin(&[(0x8000_0022, 48)]);
+        put(&mut b, 32 + 40, 1);
+        put(&mut b, 32 + 44, 2);
+        assert_eq!(Header::parse(&b).unwrap().exports_trie, Some((1, 2)));
     }
 }
