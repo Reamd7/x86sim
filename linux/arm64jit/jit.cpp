@@ -1087,7 +1087,8 @@ bool g_count_thunks = getenv("X86SIM_A64_STATS") != nullptr;
 u64 g_thunk_counts[0x10000];
 
 // X86SIM_A64_PROFILE=1: every 10 s a line in the process log: wall and process CPU time since start, time spent
-// translating (shared cache), blocks, guest instructions and x86 bytes emitted, dispatcher lookups, live threads.
+// translating (shared cache; wall time, then of it the translating threads' CPU time and the wait for the shared lock),
+// blocks, guest instructions and x86 bytes emitted, dispatcher lookups, live threads.
 static const bool g_profile = getenv("X86SIM_A64_PROFILE") != nullptr;
 static void profile_tick() {
     static const u64 start = [] { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (u64)t.tv_sec * 1000000000ull + t.tv_nsec; }();
@@ -1099,9 +1100,9 @@ static void profile_tick() {
     timespec c; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c);
     Dynarmic::A64::Jit::SharedStats st{};
     if (shared_translations() && g_shared_code) st = Dynarmic::A64::Jit::GetSharedStats(*g_shared_code);
-    logf("profile: wall %.1fs cpu %.1fs translate %.1fs blocks %llu insns %llu code %.1f MB lookups %llu threads %d"
+    logf("profile: wall %.1fs cpu %.1fs translate %.1fs (cpu %.1fs, lock wait %.1fs) blocks %llu insns %llu code %.1f MB lookups %llu threads %d"
          " | getblock %llu thunk %llu l0 %llu probe %llu lf %llu | fastmem faults %llu checked %llu | interp blocks %llu insns %llu unsupported %llu",
-         (now - start) / 1e9, c.tv_sec + c.tv_nsec / 1e9, st.translate_ns / 1e9, (unsigned long long)st.blocks,
+         (now - start) / 1e9, c.tv_sec + c.tv_nsec / 1e9, st.translate_ns / 1e9, st.translate_cpu_ns / 1e9, st.translate_lock_ns / 1e9, (unsigned long long)st.blocks,
          (unsigned long long)st.guest_instructions, st.code_bytes / 1048576.0, (unsigned long long)st.lookups, g_live_threads.load(),
          (unsigned long long)st.getblock, (unsigned long long)st.thunk, (unsigned long long)st.l0_hits,
          (unsigned long long)st.probe_hits, (unsigned long long)st.lf_hits, (unsigned long long)st.fastmem_faults,
