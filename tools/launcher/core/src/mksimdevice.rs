@@ -755,7 +755,7 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     // chose it (BRIDGE_USE: the parts may have changed since its check), else decided here (device create, ...). Apple's
     // parts gone in between (a concurrent download-xcode replacing them): x86Sim's own, so the phone still has them
     let bridge = env.get(crate::applesim::BRIDGE_USE).and_then(crate::applesim::Bridge::parse)
-        .unwrap_or_else(|| crate::applesim::bridge(platform.key(), env.get("X86SIM_BRIDGE").unwrap_or_default()));
+        .unwrap_or_else(|| crate::applesim::bridge(platform.key(), env.get("X86SIM_BRIDGE").unwrap_or_default(), &runtime));
     let bridge = usable_bridge(bridge);
     let mut flags = Flags { runtime: &runtime, data: &data, domains: HashMap::new() };
     for job in jobs {
@@ -914,6 +914,37 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
         child.put("X86SIM_MOTION_DYLIB", p);
         child.put("X86SIM_MOTION_DIR", dv(data.join("x86sim-motion")));
     }
+    // the virtual haptics device in third-party apps (libsimshim's simshim_haptics.c; x86sim haptics), with the device
+    // feature "haptics" (off by default: no haptics hardware, as in Apple's simulator)
+    if crate::features::load(&dev).enabled("haptics") {
+        child.put("X86SIM_HAPTICS_LOG", dv(data.join("x86sim-haptics.jsonl")));
+    }
+    // simcam (the virtual camera in third-party apps that load CMCapture: x86sim camera), dlopened by libsimshim, and
+    // the socket of the boot's frame server (x86sim ctl simcam), with the device feature "camera" (off by default: no
+    // camera, as in Apple's simulator). iOS only
+    if let Some(p) = host("host/simcam/libsimcam.dylib").filter(|_| crate::features::load(&dev).enabled("camera")) {
+        child.put("X86SIM_CAMERA_DYLIB", p);
+        child.put("X86SIM_CAMERA_SOCKET", dv(crate::camera::socket(&state)));
+    }
+    // simbg (third-party apps' BGTaskScheduler tasks and content-available pushes on demand, its files in
+    // data/x86sim-bg: x86sim bgtask / push), dlopened by libsimshim, with the device feature "bgtask" (off by default:
+    // none, as in Apple's simulator). iOS only
+    if let Some(p) = host("host/simbg/libsimbg.dylib").filter(|_| crate::features::load(&dev).enabled("bgtask")) {
+        child.put("X86SIM_BG_DYLIB", p);
+        child.put("X86SIM_BG_DIR", dv(data.join("x86sim-bg")));
+    }
+    // ARKit world tracking in third-party apps (libsimshim's simshim_arkit.c, its camera turned by simmotion's device
+    // motion), with the device feature "arkit" (off by default: unsupported, as in Apple's simulator). iOS only
+    if platform == Platform::Ios && crate::features::load(&dev).enabled("arkit") {
+        child.put("X86SIM_ARKIT", "1".into());
+    }
+    // NFC (CoreNFC's reader sessions in third-party apps, with virtual tags from data/x86sim-nfc: x86sim nfc), libsimshim's
+    // simshim_nfc.c, with the device feature "nfc" (off by default: no NFC, as in Apple's simulator). iOS only (CoreNFC)
+    if platform == Platform::Ios && crate::nfc::enabled(&dev) {
+        let nfc = crate::nfc::dir(&dev);
+        std::fs::create_dir_all(&nfc)?;
+        child.put("X86SIM_NFC_DIR", dv(nfc));
+    }
     let fw = format!("{rt}/System/Library/Frameworks");
     for (k, v) in [
         ("X86SIM_NET_DIR", &dv(data.join("x86sim-net"))),
@@ -1001,7 +1032,7 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     // host/indigohid's hinge bundle, which runs Apple's and adds the hinge; else x86Sim's own (host/simhid, a drop-in
     // for Apple's with the same host side; it adds the hinge itself). X86SIM_HID=0 leaves input out.
     let hid = env.get(crate::applesim::HID_USE).and_then(crate::applesim::Hid::parse)
-        .unwrap_or_else(|| crate::applesim::hid(platform.key(), env.get("X86SIM_HID").unwrap_or_default()));
+        .unwrap_or_else(|| crate::applesim::hid(platform.key(), env.get("X86SIM_HID").unwrap_or_default(), &runtime));
     // the record of both choices, for later commands (applesim::recorded: health, ...): in the sim.env file only (below),
     // not in the device's processes' environment
     let records = format!("{}={}\n{}={}\n", crate::applesim::HID_USE, hid.record(), crate::applesim::BRIDGE_USE, bridge.record());
@@ -1051,15 +1082,29 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     std::fs::write(dev.join("sim.env"), sim.0.iter().map(|(k, v)| format!("{k}={v}\n")).collect::<String>() + &records)?;
     // the last boot's leftovers: its orientation (the device boots upright), Web Inspector and simax sockets
     let _ = std::fs::remove_file(data.join("orientation"));
-    let rwi = rwi_socket(&ring, &udid);
-    let _ = std::fs::remove_file(&rwi);
-    let ax = format!("x86sim-ax-{udid}-");
-    for e in rwi.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
-        if e.file_name().to_string_lossy().starts_with(&ax) {
+    if let Some(d) = rwi_socket(&ring, &udid).parent() {
+        remove_sockets(d, &udid);
+    }
+    Ok(udid)
+}
+
+/// The UDID of a phone's socket in the run dir: Web Inspector's `x86sim-rwi-<udid>.sock`, simax's
+/// `x86sim-ax-<udid>-<pid>.sock` and its `.fg` (one per process that ran)
+pub(crate) fn socket_udid(name: &str) -> Option<&str> {
+    let u = match name.strip_prefix("x86sim-ax-") {
+        Some(r) => r.get(..37)?.strip_suffix('-')?,
+        None => name.strip_prefix("x86sim-rwi-")?.strip_suffix(".sock")?,
+    };
+    (u.len() == 36).then_some(u)
+}
+
+/// Removes the sockets of phone `udid` in run dir `dir` ([`socket_udid`]): at each boot, stop and delete
+pub fn remove_sockets(dir: &Path, udid: &str) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if !udid.is_empty() && socket_udid(&e.file_name().to_string_lossy()) == Some(udid) {
             let _ = std::fs::remove_file(e.path());
         }
     }
-    Ok(udid)
 }
 
 /// Fits the capabilities' main display to the device type's screen (a type sharing a model's capabilities but not its

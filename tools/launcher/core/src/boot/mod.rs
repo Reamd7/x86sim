@@ -162,6 +162,10 @@ fn await_launch(up: &dyn Fn() -> bool, launcher: &dyn Fn() -> bool, first_s: f64
     }
 }
 
+/// The widget renderers a boot parks by default (A64_PARK replaces the list; the widgets feature unparks them)
+const PARKED_RENDERERS: &str =
+    "WidgetRenderer_Default,WidgetRenderer_Snapshots,WidgetRenderer_StandBy,WidgetRenderer_CarPlay,WidgetRenderer_WatchFaces";
+
 /// cli/lib/config.sh's settings: `all` as the shell sees them (x86sim.env's plain assignments too), `env` what it
 /// exports (the environment of the boot's programs and of the container)
 struct Cfg {
@@ -203,10 +207,13 @@ impl Cfg {
         let mut list = self.var(key);
         // A list given to the boot wins, an empty one too (park nothing), as arm64host now reads it
         if !self.is_set(key) && self.or("A64_SLIM", "1") == "1" && self.or("A64_JOBS", "std") != "full" {
-            let base = if self.is_set("A64_PARK") { self.var("A64_PARK") } else { "WidgetRenderer".into() };
+            // Every widget renderer but WidgetRenderer_Activities: SpringBoard launches that one only for a Live Activity
+            // or an AlarmKit alert, and FrontBoard's launch watchdog killed it parked after 30 s, so no alert showed
+            let base = if self.is_set("A64_PARK") { self.var("A64_PARK") } else { PARKED_RENDERERS.into() };
             let extra = self.var("A64_PARK_EXTRA");
+            // an unpark entry ("WidgetRenderer") takes out every park entry it is part of
             list = base.split(',').chain(extra.split(',')).chain(f.park.iter().map(String::as_str))
-                .filter(|p| !p.is_empty() && !f.unpark.iter().any(|u| u == p)).collect::<Vec<_>>().join(",");
+                .filter(|p| !p.is_empty() && !f.unpark.iter().any(|u| p.contains(u.as_str()))).collect::<Vec<_>>().join(",");
         }
         // An explicit empty value opts out of the legacy shared file, too.
         self.set(key, list);
@@ -308,25 +315,28 @@ fn service_of(args: &[String], st: &Path, state: impl FnOnce() -> Option<String>
         ("simaudio", [s]) => socket(s, "simaudio.sock"),
         ("mdnsresponder", [s]) => socket(s, "mDNSResponder"),
         ("fmrelay", [s, _]) => socket(s, "fmrelay.sock"),
+        ("simcam", [s, _]) => socket(s, "simcam.sock"),
         _ => false,
     }
 }
 
-/// Ends the boot's host services of state dir `st` (jetsam, mDNS, simaudio, the FoundationModels relay): every
+/// Ends the boot's host services of state dir `st` (jetsam, mDNS, simaudio, simcam, the FoundationModels relay): every
 /// x86sim-ctl that service_of says is one of them, found by its arguments, pinned before the signal (proc::end_if).
 /// Then their sockets go.
 fn stop_services(st: &Path) {
     for p in Proc::all().filter(|p| p.comm() == "x86sim-ctl") {
         proc::end_if(&p, |p| p.comm() == "x86sim-ctl" && service_of(&p.argv(), st, || p.var("X86SIM_STATE")));
     }
-    for file in ["mDNSResponder", "simaudio-tap.sock"] {
+    for file in ["mDNSResponder", "simaudio-tap.sock", "simcam.sock", "simcam.status"] {
         let _ = std::fs::remove_file(crate::rundir::sockets(st).join(file));
     }
 }
 
 /// Stops a phone: its container, its host services, and (unless `keep_mtlvk`, the launcher's restart) every GPU
 /// helper its state dir started that no other phone uses. Its frame rings go (RAM 15: /run/user is RAM; a stopped
-/// phone's stayed resident until its next boot), and a long-path simhid socket's target.
+/// phone's stayed resident until its next boot), and so does its framebuffer.bgra dump (a start within 10 s of the
+/// stop read the last boot's home screen from it before the new ring had a frame, and `wait home` passed during the
+/// boot logo), and a long-path simhid socket's target.
 pub fn stop(dev: &Path, st: &Path, prefix: &Path, keep_mtlvk: bool) -> Result<()> {
     let root = crate::aot::repo_root();
     let cfg = Cfg::load(&[])?;
@@ -338,12 +348,17 @@ pub fn stop(dev: &Path, st: &Path, prefix: &Path, keep_mtlvk: bool) -> Result<()
     if !keep_mtlvk {
         mtlvk::stop_all(&st, Some(prefix));
     }
-    let ring = sim_var(&sim_env(&dev), "SIMFB_RING");
+    let env = sim_env(&dev);
+    let ring = sim_var(&env, "SIMFB_RING");
     if let Some(r) = ring.strip_prefix(DV).filter(|r| !r.is_empty()) {
         let _ = std::fs::remove_file(r);
+        if let Some(d) = Path::new(r).parent() {
+            crate::mksimdevice::remove_sockets(d, &sim_var(&env, "SIMULATOR_UDID"));
+        }
         let base = r.strip_suffix(".ring").unwrap_or(r);
         (0..10).for_each(|i| drop(std::fs::remove_file(format!("{base}-{i}.ring"))));
     }
+    let _ = std::fs::remove_file(dev.join("data/framebuffer.bgra"));
     let hid = dev.join("data/simhid.sock");
     if let Ok(t) = std::fs::read_link(&hid) {
         let _ = std::fs::remove_file(t);
@@ -587,7 +602,7 @@ impl Boot {
             watches.push(t);
         }
         if prefetch {
-            watches.push(self.prefetch_record(&root, &st, &jc));
+            watches.push(self.prefetch_record(&root, &st, &dev, &jc));
         }
         // a boot that stalls before home (no frame in 3 min with no new process for 1 min, or no CPU for 30 s): diagnostics + one restart
         if let Some(why) = crate::bootwatch::last_restart(&dev).filter(|(t, _)| crate::services::now() - t < 120.0).map(|(_, w)| w) {
@@ -716,10 +731,13 @@ impl Boot {
     /// The device's job list (jobs.rs), its pairing, then mksimdevice
     fn write_device(&mut self, dev: &Path, fm_mac: &str, extra: &[String]) -> Result<jobs::Features> {
         // input, decided at every boot (a user who sets up Xcode.xip later gets Apple's at the next boot): Apple's
-        // SimulatorHID when its parts are set up, else x86Sim's own (applesim::hid; X86SIM_HID=auto|apple|own|0)
-        let hid = crate::applesim::hid(self.platform, &self.cfg.var("X86SIM_HID"));
+        // SimulatorHID when its parts are set up and fit this runtime, else x86Sim's own (applesim::hid;
+        // X86SIM_HID=auto|apple|own|0)
+        let unfit = crate::applesim::unfit(&self.runtime);
+        let hid = crate::applesim::hid(self.platform, &self.cfg.var("X86SIM_HID"), &self.runtime);
         match &hid {
             crate::applesim::Hid::None(why) => warn!("NO INPUT on this phone (no touches, keys or buttons): {why}"),
+            crate::applesim::Hid::Own(_) if unfit.is_some() => warn!("input: {}; {}", hid.describe(), unfit.as_deref().unwrap_or_default()),
             crate::applesim::Hid::Own(_) if crate::applesim::problem(Some(self.platform)).is_some() => {
                 info!("input: {} (Apple's from Xcode.xip is not set up: {})", hid.describe(), crate::applesim::FIX)
             }
@@ -728,10 +746,11 @@ impl Boot {
         // simctl's app commands (install, launch, terminate, listapps, openurl, push, ...), decided the same way: Apple's
         // CoreSimulatorBridge when its parts are set up, else x86Sim's own in host/openurl (applesim::bridge;
         // X86SIM_BRIDGE=auto|apple|own|0)
-        let bridge = crate::applesim::bridge(self.platform, &self.cfg.var("X86SIM_BRIDGE"));
+        let bridge = crate::applesim::bridge(self.platform, &self.cfg.var("X86SIM_BRIDGE"), &self.runtime);
         match &bridge {
             crate::applesim::Bridge::None(why) => warn!("NO APP COMMANDS on this phone (install, launch, openurl, ...): {why}"),
-            crate::applesim::Bridge::Own if crate::applesim::bridge(self.platform, "auto") == crate::applesim::Bridge::Own => {
+            crate::applesim::Bridge::Own if unfit.is_some() => warn!("app commands: {}; {}", bridge.describe(), unfit.as_deref().unwrap_or_default()),
+            crate::applesim::Bridge::Own if crate::applesim::bridge(self.platform, "auto", &self.runtime) == crate::applesim::Bridge::Own => {
                 info!("app commands: {} (Apple's CoreSimulatorBridge from Xcode.xip is not set up: {})", bridge.describe(), crate::applesim::FIX)
             }
             _ => info!("app commands: {}", bridge.describe()),
@@ -904,9 +923,10 @@ impl Boot {
     /// The boot's host services: simaudio (Speed 27: the audio devices a Mac's CoreSimulator/coreaudiod provide; its
     /// tap lets x86sim serve play the phone in a browser; X86SIM_AUDIO=1 also plays it on PipeWire and records the host's
     /// microphone), jetsam (Speed 23: reclaims extensions and older background apps RunningBoard keeps suspended, as a
-    /// device's memorystatus does; X86SIM_JETSAM=0 off), mDNSResponder (Speed 26: the host's DNS the simulator's
-    /// libsystem_dnssd talks to; X86SIM_MDNS=0 none), and the FoundationModels relay (X86SIM_FM_RELAY: a Mac with Apple
-    /// Intelligence runs the model, as Apple's simulators run it on theirs)
+    /// device's memorystatus does; X86SIM_JETSAM=0 off), simcam (the virtual camera's frames, with the device feature
+    /// "camera": x86sim camera), mDNSResponder (Speed 26: the host's DNS the simulator's libsystem_dnssd talks to;
+    /// X86SIM_MDNS=0 none), and the FoundationModels relay (X86SIM_FM_RELAY: a Mac with Apple Intelligence runs the
+    /// model, as Apple's simulators run it on theirs)
     fn start_services(&self, st: &Path, prefix: &Path, fm_mac: &str, dev: &Path) {
         let os = |s: &Path| s.as_os_str().to_owned();
         let sk = crate::rundir::sockets(st);
@@ -914,6 +934,10 @@ impl Boot {
         service(&self.cfg, st, "simaudio", &[&*os(Path::new("simaudio")), &os(&sk.join("simaudio.sock"))], &[("X86SIM_AUDIO_PLAYBACK", play)]);
         if self.cfg.var("X86SIM_JETSAM") != "0" {
             service(&self.cfg, st, "jetsam", &["jetsam".as_ref()], &[]);
+        }
+        // the virtual camera's frames (x86sim camera; idle until a capture session runs), with the device feature "camera"
+        if crate::features::load(dev).enabled("camera") {
+            service(&self.cfg, st, "simcam", &["simcam".as_ref(), &os(&crate::camera::socket(st)), dev.as_os_str()], &[]);
         }
         if self.cfg.var("X86SIM_MDNS") != "0" {
             service(&self.cfg, st, "mdnsresponder", &["mdnsresponder".as_ref(), &os(&sk.join("mDNSResponder"))], &[]);
@@ -1102,7 +1126,7 @@ impl Boot {
     /// up to A64_PREFETCH_EARLY_SECS (default 24, ~home), snapshotted every 3 s and saved by first-touch time (also every
     /// other mapped file of the runtime, the jitcache dir and the darling prefix: what the boot otherwise faults in at
     /// the scope's 40 MB/s); prefetch.hot = everything mapped 60 s in (read after, capped)
-    fn prefetch_record(&self, root: &Path, st: &Path, jc: &Path) -> std::thread::JoinHandle<()> {
+    fn prefetch_record(&self, root: &Path, st: &Path, dev: &Path, jc: &Path) -> std::thread::JoinHandle<()> {
         let cache = self.runtime.join("System/Library/Caches/com.apple.dyld");
         let mut files: Vec<String> = std::fs::read_dir(&cache)
             .into_iter()
@@ -1125,13 +1149,15 @@ impl Boot {
         early.extend([format!("{}/", self.runtime.display()), format!("{}/", jc.display()), format!("{}/", self.cfg.or("X86SIM_PREFIX", &root.join("darling-prefix").to_string_lossy()))]);
         let secs: f64 = self.cfg.or("A64_PREFETCH_EARLY_SECS", "24").parse().unwrap_or(24.0);
         let st = st.to_path_buf();
+        let mut inst = crate::instance::load(dev);
+        inst.state_dir = st.clone();
         std::thread::spawn(move || {
             let _c = crate::log::component("prefetch");
             // SAFETY: plain libc calls on this thread
             unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as u32, 19) };
-            let e = crate::services::prefetch::record_seq(&st.join("prefetch.early").to_string_lossy(), secs, 3.0, &early);
+            let e = crate::services::prefetch::record_seq_for(&st.join("prefetch.early").to_string_lossy(), secs, 3.0, &early, Some(&inst));
             std::thread::sleep(Duration::from_secs_f64((60.0 - secs).max(0.0)));
-            let h = crate::services::prefetch::record(&st.join("prefetch.hot").to_string_lossy(), &files);
+            let h = crate::services::prefetch::record_for(&st.join("prefetch.hot").to_string_lossy(), &files, Some(&inst));
             if let Some(err) = e.err().or(h.err()) {
                 warn!("{err}");
             }
@@ -1324,10 +1350,12 @@ mod tests {
         assert!(!service_of(&jetsam, &other, state));
         assert!(!service_of(&jetsam, &dir, || None));
         assert!(!service_of(&["bin", "ctl", "boot"].map(String::from), &dir, state));
-        for (tool, sock) in [("mdnsresponder", "mDNSResponder"), ("simaudio", "simaudio.sock"), ("fmrelay", "fmrelay.sock")] {
+        for (tool, sock) in [("mdnsresponder", "mDNSResponder"), ("simaudio", "simaudio.sock"), ("fmrelay", "fmrelay.sock"), ("simcam", "simcam.sock")] {
             let mut args = vec!["bin".into(), "ctl".into(), tool.into(), alias.join(sock).display().to_string()];
-            if tool == "fmrelay" {
-                args.push("host".into());
+            match tool {
+                "fmrelay" => args.push("host".into()),
+                "simcam" => args.push("/devices/a64".into()),
+                _ => {}
             }
             assert!(service_of(&args, &other, || None));
             assert!(!service_of(&args, &dir, state));
@@ -1595,7 +1623,8 @@ mod tests {
         assert_eq!(lean.env[key], "Extra,Spotlight.app");
         let mut standard = cfg();
         standard.set_slim_park(&jobs::Features::default());
-        assert_eq!(standard.env[key], "WidgetRenderer");
+        assert_eq!(standard.env[key], PARKED_RENDERERS);
+        assert!(!standard.env[key].contains("WidgetRenderer_Activities"));
         let mut explicit = cfg();
         explicit.set(key, "Manual");
         explicit.set_slim_park(&f);

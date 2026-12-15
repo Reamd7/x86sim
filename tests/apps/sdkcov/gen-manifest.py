@@ -14,7 +14,7 @@ import glob, json, os, re, sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 ROOT = os.path.realpath(os.path.join(HERE, "../../.."))
-# platform -> (SDK dir; Xcode's, not the sim-sdk.py substitute, whose framework list is macOS's), runtime glob, tbd target
+# platform -> (SDK dir; Xcode's, not the substitute from x86sim dev setup sdks, whose framework list is macOS's), runtime glob, tbd target
 PLATFORMS = {
     "ios": ("iPhoneSimulator.sdk", "ios-*-arm64", "arm64-ios-simulator"),
     "tvos": ("AppleTVSimulator.sdk", "tvos-*-arm64", "arm64-tvos-simulator"),

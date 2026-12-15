@@ -102,13 +102,14 @@ impl Hid {
     }
 }
 
-/// The phone's SimulatorHID for `platform` ("ios", ...) and X86SIM_HID (`setting`): auto (default, also empty or 1):
-/// Apple's when its parts are set up, else x86Sim's own; apple / own: only that one; 0 (off, none): no input.
-pub fn hid(platform: &str, setting: &str) -> Hid {
-    hid_in(&dir(), own_hid(platform), platform, setting)
+/// The phone's SimulatorHID for `platform` ("ios", ...), its `runtime` (RuntimeRoot) and X86SIM_HID (`setting`): auto
+/// (default, also empty or 1): Apple's when its parts are set up and fit the runtime (`unfit`), else x86Sim's own;
+/// apple / own: only that one; 0 (off, none): no input.
+pub fn hid(platform: &str, setting: &str, runtime: &Path) -> Hid {
+    hid_in(&dir(), own_hid(platform), platform, setting, unfit(runtime).is_some())
 }
 
-fn hid_in(d: &Path, own: Option<PathBuf>, platform: &str, setting: &str) -> Hid {
+fn hid_in(d: &Path, own: Option<PathBuf>, platform: &str, setting: &str, unfit: bool) -> Hid {
     let apple = || match problem_in(d, Some(platform)) {
         None => Ok(d.join("Platforms").join(platform_name(platform)).join("Library/Frameworks/SimulatorHID.framework")),
         Some(why) => Err(why),
@@ -119,8 +120,9 @@ fn hid_in(d: &Path, own: Option<PathBuf>, platform: &str, setting: &str) -> Hid 
         "apple" => apple().map_or_else(|why| Hid::None(format!("X86SIM_HID=apple: {why}")), Hid::Apple),
         "own" | "x86sim" => own().map_or_else(Hid::None, Hid::Own),
         _ => match (apple(), own()) {
-            (Ok(a), _) => Hid::Apple(a),
-            (Err(_), Ok(o)) => Hid::Own(o),
+            (Ok(a), Err(_)) => Hid::Apple(a),
+            (Ok(a), Ok(_)) if !unfit => Hid::Apple(a),
+            (_, Ok(o)) => Hid::Own(o),
             (Err(a), Err(o)) => Hid::None(format!("{o}; {a}")),
         },
     }
@@ -186,15 +188,15 @@ impl Bridge {
     }
 }
 
-/// The app commands' device side for `platform` and X86SIM_BRIDGE (`setting`): auto (default, also empty or 1): Apple's
-/// CoreSimulatorBridge when its parts are set up, else x86Sim's own; apple: only Apple's; own, or 0 (Apple's left out,
-/// as before there was a fallback): x86Sim's own; standin: x86Sim's stand-in for the Bridge (host/simbridge), whether
-/// or not Apple's parts are set up.
-pub fn bridge(platform: &str, setting: &str) -> Bridge {
-    bridge_in(&dir(), own_bridge(platform), platform, setting)
+/// The app commands' device side for `platform`, its `runtime` and X86SIM_BRIDGE (`setting`): auto (default, also empty
+/// or 1): Apple's CoreSimulatorBridge when its parts are set up and fit the runtime (`unfit`), else x86Sim's own; apple:
+/// only Apple's; own, or 0 (Apple's left out, as before there was a fallback): x86Sim's own; standin: x86Sim's stand-in
+/// for the Bridge (host/simbridge), whether or not Apple's parts are set up.
+pub fn bridge(platform: &str, setting: &str, runtime: &Path) -> Bridge {
+    bridge_in(&dir(), own_bridge(platform), platform, setting, unfit(runtime).is_some())
 }
 
-fn bridge_in(d: &Path, standin: Option<PathBuf>, platform: &str, setting: &str) -> Bridge {
+fn bridge_in(d: &Path, standin: Option<PathBuf>, platform: &str, setting: &str, unfit: bool) -> Bridge {
     let apple = || match missing_in(d, Some(platform), &REQUIRED[2..]) {
         None => Ok(d.join("Platforms").join(platform_name(platform))),
         Some(why) => Err(why),
@@ -206,7 +208,7 @@ fn bridge_in(d: &Path, standin: Option<PathBuf>, platform: &str, setting: &str) 
             Bridge::Standin,
         ),
         "apple" => apple().map_or_else(|why| Bridge::None(format!("X86SIM_BRIDGE=apple: {why}")), Bridge::Apple),
-        _ => apple().map_or(Bridge::Own, Bridge::Apple),
+        _ => apple().ok().filter(|_| !unfit).map_or(Bridge::Own, Bridge::Apple),
     }
 }
 
@@ -243,6 +245,27 @@ fn missing_in(d: &Path, platform: Option<&str>, required: &[&str]) -> Option<Str
         }
     }
     None
+}
+
+/// Why Apple's parts don't fit `runtime` (a RuntimeRoot); None when they do, or when it is not known (no Xcode version
+/// in the stamp: a bare XcodeSystemResources.pkg). As on a Mac, an Xcode's CoreSimulator drives the runtimes made up to
+/// it, not newer ones: the runtime's Info.plist names the Xcode it was made with (DTXcode "2700": 27.0), the stamp the
+/// parts' ("26.6"). Xcode 26.6's on iOS 27.2 took no input and failed launch (#579).
+pub fn unfit(runtime: &Path) -> Option<String> {
+    unfit_in(&dir(), runtime)
+}
+
+fn unfit_in(d: &Path, runtime: &Path) -> Option<String> {
+    let stamp: serde_json::Value = serde_json::from_slice(&std::fs::read(d.join("stamp.json")).ok()?).ok()?;
+    let xcode = stamp.get("xcode")?.as_str()?;
+    let info: plist::Dictionary = plist::from_file(std::fs::canonicalize(runtime).ok()?.join("../../Info.plist")).ok()?;
+    let made: u32 = info.get("DTXcode")?.as_string()?.parse().ok()?;
+    let mut v = xcode.split('.').map(|n| n.parse::<u32>().unwrap_or(0));
+    let have = v.next()? * 100 + v.next().unwrap_or(0) * 10 + v.next().unwrap_or(0);
+    let name = info.get("CFBundleName").and_then(|v| v.as_string()).unwrap_or("this runtime");
+    (have < made).then(|| {
+        format!("Apple's simulator parts are from Xcode {xcode}, older than {name}, which needs Xcode {}.{} or later: {FIX}", made / 100, made / 10 % 10)
+    })
 }
 
 /// CoreSimulator's version the parts came from, when they are there
@@ -424,24 +447,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         let own = Some(PathBuf::from("/x/host/simhid/arm64/SimulatorHID.framework"));
         // no parts: our own, or nothing when it is not built either
-        assert_eq!(hid_in(&d, own.clone(), "ios", ""), Hid::Own(own.clone().unwrap()));
-        assert_eq!(hid_in(&d, own.clone(), "ios", "auto"), Hid::Own(own.clone().unwrap()));
-        assert!(matches!(hid_in(&d, None, "ios", ""), Hid::None(w) if w.contains("not built") && w.contains("not set up")));
-        assert!(matches!(hid_in(&d, own.clone(), "ios", "apple"), Hid::None(w) if w.starts_with("X86SIM_HID=apple: ")));
+        assert_eq!(hid_in(&d, own.clone(), "ios", "", false), Hid::Own(own.clone().unwrap()));
+        assert_eq!(hid_in(&d, own.clone(), "ios", "auto", false), Hid::Own(own.clone().unwrap()));
+        assert!(matches!(hid_in(&d, None, "ios", "", false), Hid::None(w) if w.contains("not built") && w.contains("not set up")));
+        assert!(matches!(hid_in(&d, own.clone(), "ios", "apple", false), Hid::None(w) if w.starts_with("X86SIM_HID=apple: ")));
         // the parts for iOS: Apple's, unless told otherwise
         let fw = d.join("Platforms/iphoneos/Library/Frameworks/SimulatorHID.framework");
         std::fs::create_dir_all(&fw).unwrap();
         std::fs::write(fw.join("SimulatorHID"), "x").unwrap();
         std::fs::write(d.join("stamp.json"), format!("{{\"format\": {FORMAT}}}")).unwrap();
-        assert_eq!(hid_in(&d, own.clone(), "ios", ""), Hid::Apple(fw.clone()));
-        assert_eq!(hid_in(&d, None, "ios", "apple"), Hid::Apple(fw.clone()));
-        assert_eq!(hid_in(&d, own.clone(), "ios", "own"), Hid::Own(own.clone().unwrap()));
-        assert!(matches!(hid_in(&d, own.clone(), "ios", "0"), Hid::None(w) if w == "X86SIM_HID=0"));
+        assert_eq!(hid_in(&d, own.clone(), "ios", "", false), Hid::Apple(fw.clone()));
+        assert_eq!(hid_in(&d, None, "ios", "apple", false), Hid::Apple(fw.clone()));
+        assert_eq!(hid_in(&d, own.clone(), "ios", "own", false), Hid::Own(own.clone().unwrap()));
+        assert!(matches!(hid_in(&d, own.clone(), "ios", "0", false), Hid::None(w) if w == "X86SIM_HID=0"));
+        // parts that don't fit the runtime: ours, unless asked for Apple's or ours is not built
+        assert_eq!(hid_in(&d, own.clone(), "ios", "", true), Hid::Own(own.clone().unwrap()));
+        assert_eq!(hid_in(&d, own.clone(), "ios", "apple", true), Hid::Apple(fw.clone()));
+        assert_eq!(hid_in(&d, None, "ios", "", true), Hid::Apple(fw.clone()));
         // another platform's parts missing: ours there
-        assert_eq!(hid_in(&d, own.clone(), "tvos", ""), Hid::Own(own.clone().unwrap()));
+        assert_eq!(hid_in(&d, own.clone(), "tvos", "", false), Hid::Own(own.clone().unwrap()));
         // parts of an older x86Sim count as missing
         std::fs::write(d.join("stamp.json"), "{\"format\": 0}").unwrap();
-        assert_eq!(hid_in(&d, own.clone(), "ios", ""), Hid::Own(own.unwrap()));
+        assert_eq!(hid_in(&d, own.clone(), "ios", "", false), Hid::Own(own.unwrap()));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -450,35 +477,58 @@ mod tests {
         let d = std::env::temp_dir().join(format!("x86sim-applesim-bridge-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         // no parts: x86Sim's own; apple: none, saying why
-        assert_eq!(bridge_in(&d, None, "ios", ""), Bridge::Own);
-        assert_eq!(bridge_in(&d, None, "ios", "auto"), Bridge::Own);
-        assert!(matches!(bridge_in(&d, None, "ios", "apple"), Bridge::None(w) if w.starts_with("X86SIM_BRIDGE=apple: ") && w.contains("not set up")));
+        assert_eq!(bridge_in(&d, None, "ios", "", false), Bridge::Own);
+        assert_eq!(bridge_in(&d, None, "ios", "auto", false), Bridge::Own);
+        assert!(matches!(bridge_in(&d, None, "ios", "apple", false), Bridge::None(w) if w.starts_with("X86SIM_BRIDGE=apple: ") && w.contains("not set up")));
         // Apple's SimulatorHID alone is not the Bridge
         let pd = d.join("Platforms/iphoneos");
         std::fs::create_dir_all(pd.join("Library/Frameworks/SimulatorHID.framework")).unwrap();
         std::fs::write(pd.join("Library/Frameworks/SimulatorHID.framework/SimulatorHID"), "x").unwrap();
         std::fs::write(d.join("stamp.json"), format!("{{\"format\": {FORMAT}}}")).unwrap();
-        assert_eq!(bridge_in(&d, None, "ios", ""), Bridge::Own);
+        assert_eq!(bridge_in(&d, None, "ios", "", false), Bridge::Own);
         std::fs::create_dir_all(pd.join("usr/libexec")).unwrap();
         std::fs::write(pd.join("usr/libexec/CoreSimulatorBridge"), "x").unwrap();
-        assert!(matches!(bridge_in(&d, None, "ios", "apple"), Bridge::None(w) if w.contains("com.apple.CoreSimulator.bridge.plist is missing for ios")));
+        assert!(matches!(bridge_in(&d, None, "ios", "apple", false), Bridge::None(w) if w.contains("com.apple.CoreSimulator.bridge.plist is missing for ios")));
         // the binary and its plist: Apple's, unless told otherwise (0 leaves Apple's out, as it did)
         std::fs::create_dir_all(pd.join("Library/LaunchDaemons")).unwrap();
         std::fs::write(pd.join("Library/LaunchDaemons/com.apple.CoreSimulator.bridge.plist"), "x").unwrap();
-        assert_eq!(bridge_in(&d, None, "ios", ""), Bridge::Apple(pd.clone()));
-        assert_eq!(bridge_in(&d, None, "ios", "apple"), Bridge::Apple(pd.clone()));
-        assert_eq!(bridge_in(&d, None, "ios", "own"), Bridge::Own);
-        assert_eq!(bridge_in(&d, None, "ios", "0"), Bridge::Own);
-        assert_eq!(bridge_in(&d, None, "tvos", ""), Bridge::Own);
+        assert_eq!(bridge_in(&d, None, "ios", "", false), Bridge::Apple(pd.clone()));
+        assert_eq!(bridge_in(&d, None, "ios", "apple", false), Bridge::Apple(pd.clone()));
+        assert_eq!(bridge_in(&d, None, "ios", "own", false), Bridge::Own);
+        assert_eq!(bridge_in(&d, None, "ios", "0", false), Bridge::Own);
+        assert_eq!(bridge_in(&d, None, "ios", "", true), Bridge::Own);
+        assert_eq!(bridge_in(&d, None, "ios", "apple", true), Bridge::Apple(pd.clone()));
+        assert_eq!(bridge_in(&d, None, "tvos", "", false), Bridge::Own);
         // the stand-in only when asked for, with Apple's parts or without
         let st = Some(PathBuf::from("/r/host/simbridge/arm64/simbridge"));
-        assert_eq!(bridge_in(&d, st.clone(), "ios", ""), Bridge::Apple(pd.clone()));
-        assert_eq!(bridge_in(&d, st.clone(), "ios", "standin"), Bridge::Standin(st.clone().unwrap()));
-        assert!(matches!(bridge_in(&d, None, "ios", "standin"), Bridge::None(w) if w.contains("stand-in is not built for ios")));
+        assert_eq!(bridge_in(&d, st.clone(), "ios", "", false), Bridge::Apple(pd.clone()));
+        assert_eq!(bridge_in(&d, st.clone(), "ios", "standin", false), Bridge::Standin(st.clone().unwrap()));
+        assert!(matches!(bridge_in(&d, None, "ios", "standin", false), Bridge::None(w) if w.contains("stand-in is not built for ios")));
         // parts of an older x86Sim count as missing
         std::fs::write(d.join("stamp.json"), "{\"format\": 0}").unwrap();
-        assert_eq!(bridge_in(&d, None, "ios", ""), Bridge::Own);
-        assert_eq!(bridge_in(&d, st.clone(), "ios", "standin"), Bridge::Standin(st.unwrap()));
+        assert_eq!(bridge_in(&d, None, "ios", "", false), Bridge::Own);
+        assert_eq!(bridge_in(&d, st.clone(), "ios", "standin", false), Bridge::Standin(st.unwrap()));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn parts_fit_runtimes_up_to_their_xcode() {
+        let d = std::env::temp_dir().join(format!("x86sim-applesim-fit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let root = d.join("iOS 27.2.simruntime/Contents/Resources/RuntimeRoot");
+        std::fs::create_dir_all(&root).unwrap();
+        let info = plist::Dictionary::from_iter([("DTXcode".to_string(), plist::Value::from("2700")), ("CFBundleName".to_string(), "iOS 27.2".into())]);
+        plist::to_file_xml(d.join("iOS 27.2.simruntime/Contents/Info.plist"), &info).unwrap();
+        // no stamp, or one without Xcode's version: not known
+        assert_eq!(unfit_in(&d, &root), None);
+        std::fs::write(d.join("stamp.json"), "{\"coresimulator\": \"1051.55\"}").unwrap();
+        assert_eq!(unfit_in(&d, &root), None);
+        for (xcode, fits) in [("26.6", false), ("26.6.1", false), ("27.0", true), ("27.2", true), ("28", true)] {
+            std::fs::write(d.join("stamp.json"), format!("{{\"xcode\": \"{xcode}\"}}")).unwrap();
+            let u = unfit_in(&d, &root);
+            assert_eq!(u.is_none(), fits, "{xcode}: {u:?}");
+            assert!(u.is_none_or(|w| w.contains(&format!("Xcode {xcode}, older than iOS 27.2, which needs Xcode 27.0 or later: "))));
+        }
         std::fs::remove_dir_all(&d).unwrap();
     }
 

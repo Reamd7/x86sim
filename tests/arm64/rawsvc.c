@@ -20,6 +20,8 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+int __shared_region_check_np(uint64_t *start);  // libsystem_kernel's syscall stub (no header)
+const void *_dyld_get_shared_cache_range(size_t *length);  // mach-o/dyld_priv.h
 static int bad;
 #define CHECK(cond, ...) do { int ok_ = (cond); printf("%s ", ok_ ? "ok " : "BAD"); printf(__VA_ARGS__); printf("\n"); if (!ok_) bad++; } while (0)
 
@@ -152,6 +154,24 @@ int main(void) {
               (unsigned long long)t0, (unsigned long long)t1);
         r = sys_direct(-120, 0, 0, 0, 0, 0, 0);
         CHECK(r.x0 == KERN_INVALID_ARGUMENT, "Mach trap -120 (none): %llu (KERN_INVALID_ARGUMENT %d)", (unsigned long long)r.x0, KERN_INVALID_ARGUMENT);
+    }
+
+    // shared_region_check_np (294), as Unity's helper calls it (#264): 0 and the base of a mapped dyld cache, as XNU
+    // answers (a Mac: its own cache; x86Sim: the runtime's, the only one mapped); a bad pointer: EFAULT
+    {
+        uint64_t start = 0;
+        size_t len = 0;
+        const void *cache = _dyld_get_shared_cache_range(&len);
+        r = sys_indirect(294, (uint64_t)&start, 0, 0, 0, 0, 0);
+        CHECK(!r.carry && r.x0 == 0 && start && !memcmp((const void *)start, "dyld_v1", 7),
+              "indirect shared_region_check_np: x0 %llu carry %d start %#llx (dyld_get_shared_cache_range %p)",
+              (unsigned long long)r.x0, r.carry, (unsigned long long)start, cache);
+        uint64_t again = 0;
+        int rc = __shared_region_check_np(&again);
+        CHECK(rc == 0 && again == start, "__shared_region_check_np(): %d start %#llx", rc, (unsigned long long)again);
+        r = sys_direct(294, 8, 0, 0, 0, 0, 0);
+        CHECK(r.carry && r.x0 == EFAULT, "direct shared_region_check_np(8): carry %d x0 %llu (EFAULT %d)", r.carry,
+              (unsigned long long)r.x0, EFAULT);
     }
 
     CHECK(keeps_registers(), "x9, x15 and d0 kept across a raw call");

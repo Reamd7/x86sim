@@ -533,6 +533,7 @@ A Vulkan device, as `mtlvk --list-gpus` lists it
 | `driver` | string | always |  |
 | `id` | string | always | the setting's form: "<uuid>,<vendor>:<device>" |
 | `index` | integer | always | in the loader's order (changes between boots; never stored) |
+| `missing` | [string] | always | each item of the Metal translator's floor the device lacks, in the runtime's words; empty when usable (and from an older GPU helper, which did not name them). `x86sim gpu floor` lists them |
 | `name` | string | always |  |
 | `pci` | string | always |  |
 | `type` | string | always | discrete \| integrated \| virtual \| cpu \| other |
@@ -980,6 +981,7 @@ One that waits, as `x86sim limits` shows it
 | `dry_run` | boolean | always | --dry-run: listed, nothing removed |
 | `removed` | [Angels] | always |  |
 | `schema` | 1 | always | the layout version of this JSON |
+| `sockets` | [string] | optional | phones' sockets in the run dir whose UDID is no device's ([`prune_sockets`]) |
 | `stopped` | [string] | optional | phones that ran with no device (their folder is gone or half made: instance::orphans), stopped (--dry-run: listed) |
 | `workdirs` | [string] | optional | prefix work folders whose prefix is gone ([`prune_workdirs`]) |
 

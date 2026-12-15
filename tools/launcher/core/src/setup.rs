@@ -403,9 +403,22 @@ pub fn checks() -> Vec<Check> {
             "Optional. A cold boot may make the desktop stutter while it reads the runtime from disk.",
         )
     });
+    // runtimes newer than the parts' Xcode: their phones use x86Sim's own in auto mode (applesim::unfit, #579)
+    let newer: Vec<String> = crate::host::runtimes().iter().filter(|r| r.present && crate::applesim::unfit(&r.root).is_some()).map(|r| r.label()).collect();
     // Apple's simulator parts from the user's Xcode.xip: optional (phones fall back to x86Sim's own SimulatorHID and
     // app-command code), they give Apple's own SimulatorHID and the CoreSimulatorBridge simctl's app commands talk to
     v.push(match (crate::applesim::problem(None), crate::applesim::own_hid("ios")) {
+        (None, _) if !newer.is_empty() => check(
+            "Apple's simulator parts",
+            Level::Warn,
+            format!(
+                "CoreSimulator {} from {} is too old for {}: those phones use x86Sim's own SimulatorHID and app commands, the others Apple's",
+                crate::applesim::version().unwrap_or_default(),
+                crate::applesim::origin().unwrap_or_else(|| "Xcode".into()),
+                newer.join(", ")
+            ),
+            format!("Optional. An Xcode as new as the runtime adds {}: {}.", crate::applesim::ADDS, crate::applesim::FIX),
+        ),
         (None, _) => check(
             "Apple's simulator parts",
             Level::Ok,

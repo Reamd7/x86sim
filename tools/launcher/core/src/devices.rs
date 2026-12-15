@@ -4,7 +4,7 @@
 //! (reflinks) of var/device-a64's data once that has booted, so its first boot is a normal boot.
 use crate::aot::repo_root;
 use crate::devlife::runtime_dir;
-use crate::sim::{platform_name, runtime_allows, runtime_restricted_to, runtime_unsupported};
+use crate::sim::{platform_name, runtime_allows, runtime_restricted_to};
 use anyhow::{bail, Result};
 use std::path::{Path, PathBuf};
 
@@ -58,10 +58,6 @@ impl Runtime {
     /// A build made for this model (the iPhone Duo's 27.2 build)
     fn made_for(&self, model_id: &str) -> bool {
         runtime_restricted_to(&self.root()).iter().any(|m| m == model_id)
-    }
-
-    fn refuses(&self, model_id: &str) -> bool {
-        runtime_unsupported(&self.root()).iter().any(|m| m == model_id)
     }
 }
 
@@ -141,7 +137,7 @@ fn pick_runtime(model: &Model, os: Option<&str>) -> Result<String> {
     let rts = runtimes(plat);
     let fits: Vec<&Runtime> = rts.iter().filter(|r| r.takes(id)).collect();
     let own: Vec<&&Runtime> = fits.iter().filter(|r| r.made_for(id)).collect();
-    let refused = |r: &&Runtime| r.refuses(id);
+    let refused = |r: &&Runtime| !r.takes(id);
     let Some(newest) = fits.last() else {
         let no: Vec<String> = rts.iter().filter(refused).map(|r| format!("{} ({})", r.version, r.build)).collect();
         let why = if no.is_empty() { String::new() } else { format!(" ({} does not support it)", no.join(", ")) };

@@ -7,8 +7,8 @@
 //! Also finds a checkout's `sdks/metal-<build>` (made by an older `build/metal-toolchain.py`) or an explicit
 //! `X86SIM_METAL_TOOLCHAIN`.
 //!
-//! This is the one implementation: `build/metal-toolchain.py fetch` and `build/linux-metal.sh` (xcrun's `metal` /
-//! `metallib` in the Linux build of x86Sim itself) run `x86sim dev setup metal` and `x86sim tool metal|metallib`.
+//! This is the one implementation: `build/linux-metal.sh` (xcrun's `metal` / `metallib` in the Linux build of x86Sim
+//! itself) runs `x86sim tool metal|metallib`.
 use super::super::status::Piece;
 use super::super::{data_dir, home, sdk_bundle, shims, stream, tempdir, which};
 use super::{tc_command, Say};

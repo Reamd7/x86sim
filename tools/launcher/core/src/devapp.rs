@@ -37,7 +37,7 @@ const LC_VERSION_MIN_WATCHOS: u32 = 0x30;
 const LC_BUILD_VERSION: u32 = 0x32;
 
 /// (device platform, its simulator platform, CFBundleSupportedPlatforms device / simulator name, DTPlatformName)
-const PLATFORMS: [(u32, u32, &str, &str, &str); 4] = [
+pub(crate) const PLATFORMS: [(u32, u32, &str, &str, &str); 4] = [
     (2, 7, "iPhoneOS", "iPhoneSimulator", "iphonesimulator"),
     (3, 8, "AppleTVOS", "AppleTVSimulator", "appletvsimulator"),
     (4, 9, "WatchOS", "WatchSimulator", "watchsimulator"),
