@@ -87,7 +87,7 @@ ui-tests:
     key: x86sim-24B8117
     paths: [.x86sim/data/runtimes, .x86sim/cache/jitcache, .x86sim/data/var/saved]
   script:
-    - apt-get update && apt-get install -y curl python3 git
+    - apt-get update && apt-get install -y curl jq git
     - git clone --depth 1 https://github.com/x86sim/x86sim .x86sim/src
     - .x86sim/src/ci/x86sim-ci.sh install latest
     - export PATH=$X86SIM_CI_DIR/bin:$PATH

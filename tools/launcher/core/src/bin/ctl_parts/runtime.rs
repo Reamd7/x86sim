@@ -32,8 +32,6 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// gdmf.apple.com's answer to an asset query (build/metal-toolchain.py)
-    Gdmf { body: String },
     /// An Apple Archive's entries, or (with OUTDIR) its files and directories unpacked
     Aa {
         archive: PathBuf,
@@ -50,7 +48,6 @@ pub fn main(a: Vec<String>) -> Result<i32> {
         Cmd::Url { build } => println!("{}", rf::url(&rf::asset(&build)?.1)),
         Cmd::Fetch { build } => println!("{}", rf::fetch(&build)?.display()),
         Cmd::Delete { build, all, stop, yes, dry_run, json } => delete(&build.ok_or_else(|| anyhow::anyhow!("runtime delete: which version (a build, e.g. 24K150)"))?, all, stop, yes, dry_run, json)?,
-        Cmd::Gdmf { body } => println!("{}", rf::gdmf(&serde_json::from_str(&body)?)?),
         Cmd::Aa { archive, what, out } => {
             let mut f = std::io::BufReader::new(std::fs::File::open(&archive)?);
             let out = if what == "extract" { Some(out.ok_or_else(|| x86sim_core::exit::fail(2, "aa ARCHIVE extract OUTDIR"))?) } else { None };

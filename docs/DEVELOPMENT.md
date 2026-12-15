@@ -237,11 +237,11 @@ which our binaries need: use the substitute for watchOS.
 
 `cargo install apple-codesign` for signing either way. Metal shaders (`xcrun metal` / `metallib`, the probe library and
 sdkcov's Core Image kernels) compile with Apple's own Metal toolchain, a public download like the runtimes: `x86sim
-dev setup metal` (or `build/metal-toolchain.py fetch`, which runs it: about 840 MB from Apple, resumed when
-interrupted, 380 MB kept in `~/.local/share/omarchy-apple-dev/metal/metal-<build>/`; `path` prints it). It runs under
+dev setup metal [BUILD]` (about 840 MB from Apple, resumed when interrupted, 380 MB kept in
+`~/.local/share/omarchy-apple-dev/metal/metal-<build>/`; `x86sim dev status` shows it). It runs under
 Darling as `x86sim tool metal|metallib` (core `dev/setup/metal.rs`, the same one app builds use); `build/linux-metal.sh`
-is that command with this checkout's `sdks/` for `-sdk`, and `inspect` lists a metallib's functions. An install an
-older `metal-toolchain.py` left in `sdks/metal-<build>/` is still found. The visionOS builds (`host/<name>/arm64-xros`) take `X86SIM_PLATFORM=xros` and
+is that command with this checkout's `sdks/` for `-sdk`, and `inspect` lists a metallib's functions. An install the
+old `build/metal-toolchain.py` left in `sdks/metal-<build>/` is still found. The visionOS builds (`host/<name>/arm64-xros`) take `X86SIM_PLATFORM=xros` and
 `XRSimulator.sdk` in the same way.
 
 A committed binary can be checked against its source this way too: rebuild it and compare (the only differences
