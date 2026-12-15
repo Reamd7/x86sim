@@ -909,6 +909,11 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
         child.put("X86SIM_MOTION_DYLIB", p);
         child.put("X86SIM_MOTION_DIR", dv(data.join("x86sim-motion")));
     }
+    // the virtual haptics device in third-party apps (libsimshim's simshim_haptics.c; x86sim haptics), with the device
+    // feature "haptics" (off by default: no haptics hardware, as in Apple's simulator)
+    if crate::features::load(&dev).enabled("haptics") {
+        child.put("X86SIM_HAPTICS_LOG", dv(data.join("x86sim-haptics.jsonl")));
+    }
     // simbg (third-party apps' BGTaskScheduler tasks and content-available pushes on demand, its files in
     // data/x86sim-bg: x86sim bgtask / push), dlopened by libsimshim, with the device feature "bgtask" (off by default:
     // none, as in Apple's simulator). iOS only

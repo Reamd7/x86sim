@@ -72,6 +72,9 @@ fn main() -> ExitCode {
         match resolve_apprun(raw) {
             Ok(cli) => cli,
             Err(open_args) => {
+                if help("open", &open_args[1..]) {
+                    return ExitCode::SUCCESS;
+                }
                 // SAFETY: before any thread; `| head` ends quietly
                 unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
                 config::apply();
@@ -97,6 +100,10 @@ fn dispatch(raw: Vec<std::ffi::OsString>) -> ExitCode {
     if let Some(t) = tool {
         name_process(t);
         let a = str_args[2..].to_vec();
+        // ctl's tools parse their own arguments
+        if t != "ctl" && help(t, &a) {
+            return ExitCode::SUCCESS;
+        }
         return match t.as_str() {
             "ctl" => ctl::main(a),
             "aot" => aot_cmd::main(a),
@@ -188,6 +195,7 @@ fn leading(c: &str, a: &[String]) -> bool {
         "profile" | "debug" => n >= 2 && not(&[]),
         "bluetooth" => not(&["add", "remove", "rm", "list", "ls", "notify", "on", "off", "log", "clear"]),
         "audio" => not(&["record"]),
+        "haptics" => not(&["on", "off", "log", "clear"]),
         "test" | "xctest" => n >= 2 && not(&["fetch-platform"]) && !f.ends_with(".xctestrun"),
         "start" | "stop" | "restart" | "pause" | "resume" => not(&[]),
         "wait" => not(&["home", "app"]) && f.parse::<f64>().is_err(),
@@ -199,25 +207,57 @@ fn leading(c: &str, a: &[String]) -> bool {
     }
 }
 
-/// The commands that answer --help themselves, with more than their help.txt entry
-const OWN_HELP: &[&str] = &["pool", "dev", "account", "test", "xctest", "serve", "share", "inspect", "profile", "compare", "capture", "device", "runtime", "limits", "saved", "debug", "update", "env"];
+/// The commands that answer a leading --help themselves, with more than their help.txt entry
+const OWN_HELP: &[&str] = &["pool", "dev", "account", "test", "xctest", "serve", "share", "inspect", "profile", "compare", "capture", "device", "runtime", "limits", "saved", "debug", "update", "env", "aot"];
+/// The commands whose arguments after the first go to another program (spawn PROGRAM ARGS, launch BUNDLEID ARGS,
+/// xcresulttool, LLDB's -o) or to dev's own command line (xtool, pod, nosdk, ship --help): only a leading --help is ours
+const PASS: &[&str] = &["spawn", "launch", "xcresulttool", "debug", "dev"];
+
+/// Does `x86sim c a...` ask for help: a --help / -h among the command's own arguments, before any `--` (#567)
+fn wants_help(c: &str, a: &[String]) -> bool {
+    let own = if PASS.contains(&c) { &a[..a.len().min(1)] } else { a };
+    own.iter().take_while(|x| *x != "--").any(|x| x == "--help" || x == "-h")
+}
+
+/// Prints the usage of `x86sim c a...` when it asks for help (help.txt's entries of `c`, or of its subcommand: the
+/// first word after it; the whole help for a command with none); a leading one an OWN_HELP command answers itself
+fn help(c: &str, a: &[String]) -> bool {
+    let own = OWN_HELP.contains(&c) && matches!(a.first().map(String::as_str), Some("--help" | "-h"));
+    if !wants_help(c, a) || own {
+        return false;
+    }
+    match usage(c, a.iter().find(|x| !x.starts_with('-')).map_or("", String::as_str)) {
+        u if u.is_empty() => print!("{HELP}"),
+        u => print!("usage: x86sim {c} ...\n{u}"),
+    }
+    true
+}
 
 /// help.txt's entries of command `c`: each one whose first word (or the first after a " | ") is `c`, with its
-/// continuation lines
-fn usage(c: &str) -> String {
+/// continuation lines; only those whose first line names `sub` when there are such
+fn usage(c: &str, sub: &str) -> String {
     let mut take = false;
-    let mut out = String::new();
+    let mut all: Vec<String> = Vec::new();
     for l in HELP.lines() {
         if let Some(e) = l.strip_prefix("  ").filter(|e| !e.starts_with(' ')) {
             take = e.split(" | ").any(|s| s.split_whitespace().next() == Some(c));
+            if take {
+                all.push(String::new());
+            }
         } else if !l.starts_with("   ") {
             take = false;
         }
         if take {
-            out = out + l + "\n";
+            all.last_mut().unwrap().push_str(&format!("{l}\n"));
         }
     }
-    out
+    let names = |e: &&String| e.lines().next().unwrap_or("").split(|ch: char| ch.is_whitespace() || "|[]".contains(ch)).any(|w| w == sub);
+    let named: String = all.iter().filter(names).map(String::as_str).collect();
+    if named.is_empty() {
+        all.concat()
+    } else {
+        named
+    }
 }
 
 enum Done {
@@ -233,9 +273,8 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
     };
     let num = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-');
     let capture_options = a.iter().any(|x| x.starts_with("--marks") || x == "--target" || x == "--scale");
-    // every command answers --help / -h with its usage (exit 0), here unless it has its own (#498, #521)
-    if matches!(a.first().map(String::as_str), Some("--help" | "-h")) && !OWN_HELP.contains(&c) && !usage(c).is_empty() {
-        print!("usage: x86sim {c} ...\n{}", usage(c));
+    // every command answers --help / -h with its usage (exit 0) and runs nothing (#498, #521, #567)
+    if help(c, &a) {
         return Ok(Done::Code(0));
     }
     match c {
@@ -310,6 +349,7 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
         "debug" => ctl(ctl::debug::main, a),
         "bluetooth" => ctl(ctl::bluetooth::main, a),
         "audio" => ctl(ctl::audiorec::main, a),
+        "haptics" => ctl(ctl::haptics::main, a),
         c if SIMCTL.contains(&c) => ctl(ctl::simctl::main, with(c, a)),
         "limits" => match a.first().map(String::as_str) {
             Some("set" | "device" | "check" | "gate" | "release" | "status" | "park" | "unpark" | "keep" | "front" | "cancel") => ctl(ctl::limits::main, a),
@@ -505,6 +545,7 @@ mod tests {
         assert!(l("gpu", &["qa"]) && !l("gpu", &["list"]) && !l("gpu", &["--json"]));
         assert!(l("bluetooth", &["qa", "list"]) && !l("bluetooth", &["list"]) && !l("bluetooth", &["notify", "HR", "2A37", "01"]) && !l("bluetooth", &[]));
         assert!(l("audio", &["qa", "record", "o.wav"]) && !l("audio", &["record", "o.wav"]));
+        assert!(l("haptics", &["qa", "log"]) && !l("haptics", &["log"]) && !l("haptics", &["on"]));
         assert!(!l("compare", &["base.png", "--json"]) && l("compare", &["qa", "base.png"]));
         assert!(!l("test", &["a.xctestrun", "--json"]) && !l("test", &["--spm"]) && l("test", &["qa", "--spm"]));
         assert!(l("erase", &["qa"]) && !l("pbcopy", &["text"]) && !l("env", &["--dry-run"]) && !l("env", &["show"]));
@@ -512,9 +553,20 @@ mod tests {
         assert!(l("motion", &["qa", "set", "portrait"]) && !l("motion", &["set", "portrait"]) && !l("motion", &["--loop"]));
         assert!(l("bgtask", &["qa", "com.foo", "refresh"]) && !l("bgtask", &["com.foo"]) && !l("bgtask", &["--expire", "com.foo"]));
         assert!(!l("snapshot", &["qa"]) && !l("logs", &["job"]) && l("logs", &["qa", "job"]));
-        assert!(super::usage("wait").starts_with("  wait ") && super::usage("stop").contains("start NAME") && super::usage("nope").is_empty());
+        assert!(super::usage("wait", "").starts_with("  wait ") && super::usage("stop", "").contains("start NAME") && super::usage("nope", "").is_empty());
         assert!(l("wait", &["qa", "home"]) && !l("wait", &["home", "60"]) && !l("wait", &["60"]));
         assert!(l("screenshot", &["qa", "o.png"]) && !l("screenshot", &["o.png", "2"]) && !l("shot", &["--json"]));
+    }
+
+    #[test]
+    fn help_anywhere() {
+        let w = |c: &str, a: &[&str]| super::wants_help(c, &a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(w("pool", &["down", "--help"]) && w("account", &["logout", "-h"]) && w("aot", &["--jc", "d", "status", "-h"]) && w("spawn", &["--help"]));
+        assert!(!w("pool", &["down"]) && !w("test", &["--spm", "d", "--", "--help"]) && !w("spawn", &["ls", "--help"]) && !w("launch", &["com.foo", "-h"]) && !w("dev", &["xtool", "--help"]));
+        let u = super::usage("account", "logout");
+        assert!(u.starts_with("  account login|logout|status") && !u.contains("download-xcode"));
+        assert!(super::usage("pool", "down").contains("down [--delete]") && !super::usage("pool", "down").contains("pool up"));
+        assert_eq!(super::usage("pool", "qa"), super::usage("pool", ""));
     }
 
     #[test]

@@ -210,7 +210,8 @@ every change to what a key holds.
 Darling's own macOS launchd jobs that the simulator never needs at load start on demand (usernoted, the macOS
 locationd, launchservicesd, securityd, aslmanager, diskarbitrationd) or not at all (eventmonitor, settingsd);
 `A64_HOST_DAEMONS=all` keeps every job as installed. A device whose runtime does not take its model (the runtime
-profile's `unsupportedDeviceTypes` / `restrictedToDeviceTypes`, e.g. the iPhone Duo on iOS 27.2) is "unavailable", as
+profile's `unsupportedDeviceTypes` / `restrictedToDeviceTypes`, e.g. the iPhone Duo on iOS 27.2, or a runtime older than
+the device type's `minRuntimeVersion`, kept as `min` in devicetypes-a64.json: the Duo on iOS 26.5) is "unavailable", as
 in CoreSimulator: the boot and `x86sim device check` refuse it, as do create and clone; stopping is always allowed.
 
 `mksimdevice` writes the device the way CoreSimulator does on a Mac: `<device>/data` (the device's home),
@@ -321,7 +322,8 @@ role, RunningBoard's state as the openurl job reports it) and never while it is 
 touch; an app going to the background also raises the simulator's memory warning. Daemons every app launch talks to
 get a longer grace, as do all daemons while an app is in front; something relaunched right after a kill doubles its
 grace each time. While an `x86sim test` run holds a device (a shared lock on its `tmp/x86sim-xctest`), the test and
-install services (testmanagerd, installd, ...) are not reclaimed, also between its test processes. On iPad, chronod's
+install services (testmanagerd, installd, ...) are not reclaimed, also between its test processes, and other daemons
+have the longer grace, as with an app in front. On iPad, chronod's
 widget renderer runs as an app and is not taken for the app in front; the Live Activity renderer
 (WidgetRenderer_Activities) is never reclaimed, as SpringBoard does not launch it again. The grace times are
 `X86SIM_JETSAM_*` variables listed in `core/src/services/jetsam.rs`. `X86SIM_JETSAM=0` turns it off.
