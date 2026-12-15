@@ -35,6 +35,9 @@ struct Entry {
     pitch: String,
     suffix: String,
     json: String,
+    /// minRuntimeVersion: older runtimes don't take it (sim::runtime_allows)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     platform: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -252,6 +255,7 @@ pub fn extract(src: &Path, out: &Path, lib: &Path, rtver: &str, include_unsuppor
             pitch: format!("{:.6}", number(sd.get("main-screen-pitch"))),
             suffix: suffix.to_string(),
             json: js.clone(),
+            min: d.str("minRuntimeVersion").map(String::from),
             platform: platform.map(String::from),
             note,
         };

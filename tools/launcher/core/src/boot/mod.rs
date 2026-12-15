@@ -162,6 +162,10 @@ fn await_launch(up: &dyn Fn() -> bool, launcher: &dyn Fn() -> bool, first_s: f64
     }
 }
 
+/// The widget renderers a boot parks by default (A64_PARK replaces the list; the widgets feature unparks them)
+const PARKED_RENDERERS: &str =
+    "WidgetRenderer_Default,WidgetRenderer_Snapshots,WidgetRenderer_StandBy,WidgetRenderer_CarPlay,WidgetRenderer_WatchFaces";
+
 /// cli/lib/config.sh's settings: `all` as the shell sees them (x86sim.env's plain assignments too), `env` what it
 /// exports (the environment of the boot's programs and of the container)
 struct Cfg {
@@ -203,10 +207,13 @@ impl Cfg {
         let mut list = self.var(key);
         // A list given to the boot wins, an empty one too (park nothing), as arm64host now reads it
         if !self.is_set(key) && self.or("A64_SLIM", "1") == "1" && self.or("A64_JOBS", "std") != "full" {
-            let base = if self.is_set("A64_PARK") { self.var("A64_PARK") } else { "WidgetRenderer".into() };
+            // Every widget renderer but WidgetRenderer_Activities: SpringBoard launches that one only for a Live Activity
+            // or an AlarmKit alert, and FrontBoard's launch watchdog killed it parked after 30 s, so no alert showed
+            let base = if self.is_set("A64_PARK") { self.var("A64_PARK") } else { PARKED_RENDERERS.into() };
             let extra = self.var("A64_PARK_EXTRA");
+            // an unpark entry ("WidgetRenderer") takes out every park entry it is part of
             list = base.split(',').chain(extra.split(',')).chain(f.park.iter().map(String::as_str))
-                .filter(|p| !p.is_empty() && !f.unpark.iter().any(|u| u == p)).collect::<Vec<_>>().join(",");
+                .filter(|p| !p.is_empty() && !f.unpark.iter().any(|u| p.contains(u.as_str()))).collect::<Vec<_>>().join(",");
         }
         // An explicit empty value opts out of the legacy shared file, too.
         self.set(key, list);
@@ -326,7 +333,9 @@ fn stop_services(st: &Path) {
 
 /// Stops a phone: its container, its host services, and (unless `keep_mtlvk`, the launcher's restart) every GPU
 /// helper its state dir started that no other phone uses. Its frame rings go (RAM 15: /run/user is RAM; a stopped
-/// phone's stayed resident until its next boot), and a long-path simhid socket's target.
+/// phone's stayed resident until its next boot), and so does its framebuffer.bgra dump (a start within 10 s of the
+/// stop read the last boot's home screen from it before the new ring had a frame, and `wait home` passed during the
+/// boot logo), and a long-path simhid socket's target.
 pub fn stop(dev: &Path, st: &Path, prefix: &Path, keep_mtlvk: bool) -> Result<()> {
     let root = crate::aot::repo_root();
     let cfg = Cfg::load(&[])?;
@@ -344,6 +353,7 @@ pub fn stop(dev: &Path, st: &Path, prefix: &Path, keep_mtlvk: bool) -> Result<()
         let base = r.strip_suffix(".ring").unwrap_or(r);
         (0..10).for_each(|i| drop(std::fs::remove_file(format!("{base}-{i}.ring"))));
     }
+    let _ = std::fs::remove_file(dev.join("data/framebuffer.bgra"));
     let hid = dev.join("data/simhid.sock");
     if let Ok(t) = std::fs::read_link(&hid) {
         let _ = std::fs::remove_file(t);
@@ -587,7 +597,7 @@ impl Boot {
             watches.push(t);
         }
         if prefetch {
-            watches.push(self.prefetch_record(&root, &st, &jc));
+            watches.push(self.prefetch_record(&root, &st, &dev, &jc));
         }
         // a boot that stalls before home (no frame in 3 min with no new process for 1 min, or no CPU for 30 s): diagnostics + one restart
         if let Some(why) = crate::bootwatch::last_restart(&dev).filter(|(t, _)| crate::services::now() - t < 120.0).map(|(_, w)| w) {
@@ -1102,7 +1112,7 @@ impl Boot {
     /// up to A64_PREFETCH_EARLY_SECS (default 24, ~home), snapshotted every 3 s and saved by first-touch time (also every
     /// other mapped file of the runtime, the jitcache dir and the darling prefix: what the boot otherwise faults in at
     /// the scope's 40 MB/s); prefetch.hot = everything mapped 60 s in (read after, capped)
-    fn prefetch_record(&self, root: &Path, st: &Path, jc: &Path) -> std::thread::JoinHandle<()> {
+    fn prefetch_record(&self, root: &Path, st: &Path, dev: &Path, jc: &Path) -> std::thread::JoinHandle<()> {
         let cache = self.runtime.join("System/Library/Caches/com.apple.dyld");
         let mut files: Vec<String> = std::fs::read_dir(&cache)
             .into_iter()
@@ -1125,13 +1135,15 @@ impl Boot {
         early.extend([format!("{}/", self.runtime.display()), format!("{}/", jc.display()), format!("{}/", self.cfg.or("X86SIM_PREFIX", &root.join("darling-prefix").to_string_lossy()))]);
         let secs: f64 = self.cfg.or("A64_PREFETCH_EARLY_SECS", "24").parse().unwrap_or(24.0);
         let st = st.to_path_buf();
+        let mut inst = crate::instance::load(dev);
+        inst.state_dir = st.clone();
         std::thread::spawn(move || {
             let _c = crate::log::component("prefetch");
             // SAFETY: plain libc calls on this thread
             unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as u32, 19) };
-            let e = crate::services::prefetch::record_seq(&st.join("prefetch.early").to_string_lossy(), secs, 3.0, &early);
+            let e = crate::services::prefetch::record_seq_for(&st.join("prefetch.early").to_string_lossy(), secs, 3.0, &early, Some(&inst));
             std::thread::sleep(Duration::from_secs_f64((60.0 - secs).max(0.0)));
-            let h = crate::services::prefetch::record(&st.join("prefetch.hot").to_string_lossy(), &files);
+            let h = crate::services::prefetch::record_for(&st.join("prefetch.hot").to_string_lossy(), &files, Some(&inst));
             if let Some(err) = e.err().or(h.err()) {
                 warn!("{err}");
             }
@@ -1595,7 +1607,8 @@ mod tests {
         assert_eq!(lean.env[key], "Extra,Spotlight.app");
         let mut standard = cfg();
         standard.set_slim_park(&jobs::Features::default());
-        assert_eq!(standard.env[key], "WidgetRenderer");
+        assert_eq!(standard.env[key], PARKED_RENDERERS);
+        assert!(!standard.env[key].contains("WidgetRenderer_Activities"));
         let mut explicit = cfg();
         explicit.set(key, "Manual");
         explicit.set_slim_park(&f);

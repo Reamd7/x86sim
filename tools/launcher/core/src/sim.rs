@@ -101,12 +101,16 @@ pub fn model_name(model_id: &str) -> String {
 
 /// Whether a device of `model_id` can run on this runtime, as CoreSimulator decides it from the runtime's profile
 /// (families are not checked: a model only meets runtimes of its own platform): in its restrictedToDeviceTypes when it
-/// has one, and not in its unsupportedDeviceTypes. `simctl create` refuses the rest ("Incompatible device"). iOS 27.2
+/// has one, not in its unsupportedDeviceTypes, and not older than the device type's minRuntimeVersion (its "min": the
+/// iPhone Duo is not offered on iOS 26.5, #569). `simctl create` refuses the rest ("Incompatible device"). iOS 27.2
 /// 24B8117 refuses the iPhone Duo: a Duo on it boots, but its SpringBoard predates the Duo and treats the inner screen
 /// as a second display to activate by hand ("Activate Display" / "Power Off Display" on every unfold).
 pub fn runtime_allows(runtime_root: &Path, model_id: &str) -> bool {
     let r = runtime_restricted_to(runtime_root);
-    (r.is_empty() || r.iter().any(|m| m == model_id)) && !runtime_unsupported(runtime_root).iter().any(|m| m == model_id)
+    let min = model_entry(model_id).and_then(|t| t["min"].as_str()).unwrap_or("0");
+    (r.is_empty() || r.iter().any(|m| m == model_id))
+        && !runtime_unsupported(runtime_root).iter().any(|m| m == model_id)
+        && parse_runtime_dir(&rt_dir(runtime_root)).is_none_or(|(_, v, _)| crate::devices::vkey(&v) >= crate::devices::vkey(min))
 }
 
 /// Why a device can't run on its runtime (CoreSimulator lists such a device as unavailable and won't boot it), None
@@ -182,16 +186,21 @@ fn runtime_label(dir: &str) -> String {
     }
 }
 
+/// A model's devicetypes-a64.json entry, by model identifier
+fn model_entry(model_id: &str) -> Option<&'static serde_json::Value> {
+    static M: std::sync::OnceLock<HashMap<String, serde_json::Value>> = std::sync::OnceLock::new();
+    M.get_or_init(|| {
+        let txt = std::fs::read_to_string(repo_root().join("cli/lib/devicetypes-a64.json")).unwrap_or_default();
+        let v: serde_json::Value = serde_json::from_str(&txt).unwrap_or_default();
+        v.as_object().into_iter().flat_map(|o| o.values()).filter_map(|t| Some((t["model"].as_str()?.to_string(), t.clone()))).collect()
+    })
+    .get(model_id)
+}
+
 /// Platforms 1: a model's platform ("ios", "tvos", "watchos"): its devicetypes-a64.json entry's "platform" (by model
 /// identifier), else from the identifier itself
 pub fn model_platform(model_id: &str) -> &'static str {
-    static M: std::sync::OnceLock<HashMap<String, String>> = std::sync::OnceLock::new();
-    let m = M.get_or_init(|| {
-        let txt = std::fs::read_to_string(repo_root().join("cli/lib/devicetypes-a64.json")).unwrap_or_default();
-        let v: serde_json::Value = serde_json::from_str(&txt).unwrap_or_default();
-        v.as_object().into_iter().flat_map(|o| o.values()).filter_map(|t| Some((t["model"].as_str()?.to_string(), t["platform"].as_str()?.to_string()))).collect()
-    });
-    match m.get(model_id).map(|s| s.as_str()) {
+    match model_entry(model_id).and_then(|t| t["platform"].as_str()) {
         Some("tvos") => "tvos",
         Some("watchos") => "watchos",
         Some("xros") => "xros",

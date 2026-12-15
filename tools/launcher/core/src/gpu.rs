@@ -34,6 +34,10 @@ pub struct Gpu {
     pub usable: bool,
     /// what "auto" picks
     pub auto: bool,
+    /// each item of the Metal translator's floor the device lacks, in the runtime's words; empty when usable (and
+    /// from an older GPU helper, which did not name them). `x86sim gpu floor` lists them
+    #[serde(default)]
+    pub missing: Vec<String>,
 }
 
 impl Gpu {
@@ -407,7 +411,7 @@ mod tests {
     fn l() -> Vec<Gpu> {
         let g = |index, id: &str, name: &str, kind: &str, auto| {
             let (uuid, pci) = id.split_once(',').unwrap();
-            Gpu { index, id: id.into(), uuid: uuid.into(), pci: pci.into(), name: name.into(), kind: kind.into(), driver: String::new(), usable: true, auto }
+            Gpu { index, id: id.into(), uuid: uuid.into(), pci: pci.into(), name: name.into(), kind: kind.into(), driver: String::new(), usable: true, auto, missing: Vec::new() }
         };
         vec![
             g(0, "db9f2c19-5281-1700-f6e4-7ed08fa734f0,10de:2b85", "NVIDIA GeForce RTX 5090", "discrete", true),
