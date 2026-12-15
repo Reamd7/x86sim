@@ -32,23 +32,27 @@ pub struct CacheImage {
     pub inode: u64,
 }
 
+/// Numeric subcaches (e.g. .01), excluding the map and atlas sidecars.
+pub(crate) fn is_subcache(name: &str) -> bool {
+    name.strip_prefix(CACHE_NAME).and_then(|s| s.strip_prefix('.')).is_some_and(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
+}
+
 impl Cache {
     pub fn cache_dir(runtime_root: &Path) -> PathBuf {
         runtime_root.join("System/Library/Caches/com.apple.dyld")
     }
 
     pub fn open(runtime_root: &Path) -> Result<Cache> {
-        let dir = Self::cache_dir(runtime_root);
+        Self::open_dir(&Self::cache_dir(runtime_root))
+    }
+
+    pub(crate) fn open_dir(dir: &Path) -> Result<Cache> {
         let main = dir.join(CACHE_NAME);
         let mut paths = vec![main.clone()];
-        let mut subs: Vec<PathBuf> = std::fs::read_dir(&dir)
+        let mut subs: Vec<PathBuf> = std::fs::read_dir(dir)
             .with_context(|| format!("reading {}", dir.display()))?
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.strip_prefix(CACHE_NAME).and_then(|s| s.strip_prefix('.')).is_some_and(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())))
-            })
+            .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(is_subcache))
             .collect();
         subs.sort();
         paths.extend(subs);
@@ -90,13 +94,15 @@ impl Cache {
 
     /// The image table only lists canonical paths. The dylibs trie also contains install-name
     /// aliases. It uses the export trie encoding, with an image index in place of the flags.
-    pub(crate) fn has_dylib_path(&self, path: &str) -> Option<bool> {
+    pub(crate) fn has_dylib_alias(&self, path: &str, target: &str) -> Option<bool> {
         let main = &self.files[0];
         let addr = u64le(main, 0x108); // dyld_cache_header.dylibsTrieAddr
         let size = u64le(main, 0x110);
         addr.checked_add(size)?;
         let trie = self.read(addr, size.try_into().ok()?)?;
-        Some(crate::macho::exports(trie)?.iter().any(|(name, _)| name == path))
+        let paths = crate::macho::exports(trie)?;
+        let Some((_, index)) = paths.iter().find(|(name, _)| name == path) else { return Some(false) };
+        Some(self.images.get(usize::try_from(*index).ok()?)?.path == target)
     }
 
     pub fn header(&self, img: &CacheImage) -> Option<Header> {

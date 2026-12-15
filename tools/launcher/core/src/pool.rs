@@ -39,6 +39,7 @@ use crate::aot::repo_root;
 use crate::boot::proc::ProcId;
 use crate::instance::{self, Instance};
 use crate::queue::{self, Hold, Who};
+use crate::rename2;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -612,18 +613,6 @@ fn sweep_side(name: &str) {
         if side_pid(&f, name).is_some_and(|p| ProcId::of(p).is_none()) {
             let _ = std::fs::remove_dir_all(e.path());
         }
-    }
-}
-
-/// rename(2) with renameat2's flags (RENAME_NOREPLACE, RENAME_EXCHANGE)
-fn rename2(from: &Path, to: &Path, flags: libc::c_uint) -> std::io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let (a, b) = (std::ffi::CString::new(from.as_os_str().as_bytes())?, std::ffi::CString::new(to.as_os_str().as_bytes())?);
-    // SAFETY: two NUL-terminated paths that live across the call
-    if unsafe { libc::renameat2(libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), flags) } == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
     }
 }
 

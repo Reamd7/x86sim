@@ -10,6 +10,18 @@ pub fn hex(b: &[u8]) -> String {
     })
 }
 
+/// rename(2) with renameat2's flags (RENAME_NOREPLACE, RENAME_EXCHANGE)
+pub(crate) fn rename2(from: &std::path::Path, to: &std::path::Path, flags: libc::c_uint) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let (a, b) = (std::ffi::CString::new(from.as_os_str().as_bytes())?, std::ffi::CString::new(to.as_os_str().as_bytes())?);
+    // SAFETY: two NUL-terminated paths that live across the call
+    if unsafe { libc::renameat2(libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), flags) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 pub mod aar;
 pub mod account;
 pub mod aot;

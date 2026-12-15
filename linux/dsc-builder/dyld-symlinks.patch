@@ -1,0 +1,37 @@
+--- a/cache_builder/update_dyld_sim_shared_cache.cpp
++++ b/cache_builder/update_dyld_sim_shared_cache.cpp
+@@ -235,4 +235,15 @@
+                              ^(const std::string& dirPath) { return (skipDirs.count(dirPath) != 0); },
+                              ^(const std::string& path, const struct stat& statBuf) {
++            // Keep install-name aliases (e.g. libswiftNetwork.dylib) in the cache's path trie.
++            // Let the builder resolve relative links against the other inputs, without mapping a second image.
++            if ( S_ISLNK(statBuf.st_mode) ) {
++                char target[PATH_MAX];
++                ssize_t len = ::readlink((rootPath + path).c_str(), target, sizeof(target));
++                if ( len > 0 && (size_t)len < sizeof(target) ) {
++                    target[len] = '\0';
++                    addSymlink(sharedCacheBuilder, path.c_str(), target);
++                }
++                return;
++            }
+             // ignore files that don't have 'x' bit set (all runnable mach-o files do)
+             const bool hasXBit = (statBuf.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0;
+@@ -487,4 +498,9 @@
+ int main(int argc, const char* argv[], const char* envp[])
+ {
++    // A cache that is usable but lacks dylib aliases should only be upgraded by a builder that adds them.
++    if ( argc == 2 && strcmp(argv[1], "-supports_dylib_aliases") == 0 ) {
++        puts("yes");
++        return 0;
++    }
+     std::string                     rootPath;
+     bool                            verbose = false;
+--- a/other-tools/FileUtils.cpp
++++ b/other-tools/FileUtils.cpp
+@@ -90,4 +90,6 @@
+                 // don't follow symlinks, dylib will be found through absolute path
+ #if BUILDING_SIM_CACHE_BUILDER
++                if ( processFiles && dirAndFile.ends_with(".dylib") && ::lstat(fullDirAndFile.c_str(), &statBuf) == 0 && S_ISLNK(statBuf.st_mode) )
++                    fileCallback(dirAndFile, statBuf);
+                 // But special case simulator WebKit and related frameworks that are installed into Cryptex path with symlinks
+                 if ( recurse && dirAndFile.starts_with("/System/Library/") && dirAndFile.ends_with(".framework") ) {
