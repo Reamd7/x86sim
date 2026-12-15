@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize, Default, JsonSchema)]
 pub struct Proc {
@@ -104,31 +104,57 @@ pub(crate) fn linux_path(p: &str) -> String {
 pub(crate) struct Row {
     pub ppid: u32,
     pub comm: String,
-    pub ticks: u64,
+    ticks: u64,
+    sampled: Instant,
     pub start: u64,
     pub state: char,
 }
 
-pub(crate) fn scan() -> HashMap<u32, Row> {
-    let mut m = HashMap::new();
-    for e in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else { continue };
+impl Row {
+    fn read(pid: u32) -> Option<Self> {
         let stat = read(&format!("/proc/{pid}/stat"));
-        let Some((head, rest)) = stat.rsplit_once(')') else { continue };
+        let sampled = Instant::now();
+        let (head, rest) = stat.rsplit_once(')')?;
         let f: Vec<&str> = rest.split_whitespace().collect();
-        let n = |i: usize| f.get(i).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
-        m.insert(
-            pid,
-            Row {
-                ppid: n(1) as u32,
-                comm: head.split_once('(').map(|x| x.1.to_string()).unwrap_or_default(),
-                ticks: n(11) + n(12),
-                start: n(19),
-                state: f.first().and_then(|s| s.chars().next()).unwrap_or('?'),
-            },
-        );
+        let n = |i: usize| f.get(i)?.parse::<u64>().ok();
+        Some(Row {
+            ppid: n(1)? as u32,
+            comm: head.split_once('(').map(|x| x.1.to_string()).unwrap_or_default(),
+            ticks: n(11)? + n(12)?,
+            sampled,
+            start: n(19)?,
+            state: f.first()?.chars().next()?,
+        })
     }
-    m
+
+    // The PID is the map key. A new start time means it belongs to a different process.
+    fn cpu_since(&self, before: &Self, hz: f64) -> Option<f64> {
+        if self.start != before.start {
+            return None;
+        }
+        let secs = self.sampled.duration_since(before.sampled).as_secs_f64();
+        let ticks = self.ticks.saturating_sub(before.ticks);
+        Some(if secs > 0.0 { (ticks as f64 / hz / secs * 100.0).round() } else { 0.0 })
+    }
+}
+
+pub(crate) fn scan() -> HashMap<u32, Row> {
+    crate::boot::proc::Proc::all().filter_map(|p| Some((p.0, Row::read(p.0)?))).collect()
+}
+
+/// Re-read only the processes to be shown. The time between stat reads includes finding the apps,
+/// collecting metadata and scheduling delays as well as the sleep.
+pub(crate) fn sample(procs: &HashMap<u32, Row>, pids: impl Iterator<Item = u32>, hz: f64) -> HashMap<u32, (Row, f64)> {
+    let mut pids = pids.peekable();
+    if pids.peek().is_some() {
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    pids.filter_map(|pid| {
+        let row = Row::read(pid)?;
+        let cpu = row.cpu_since(procs.get(&pid)?, hz)?;
+        Some((pid, (row, cpu)))
+    })
+    .collect()
 }
 
 /// The phone's processes: its launchd_sim (devlife::launchd_pid) and everything below it in `procs` (Linux pids)
@@ -180,7 +206,7 @@ fn app_pids(app: &Value, cmdlines: &[(u32, String)]) -> Vec<u32> {
 /// asking then read "foreground (inactive)" for an app behind the home screen. So an inactive app is asked again
 /// for up to INACTIVE_SETTLE until it is something else; one that stays inactive is on screen under something
 /// (Control Center, an alert, Notification Center) or behind the Lock Screen (`locked`).
-fn ui_state(inst: &Instance, pid: u32, host_pid: u32, procs: &HashMap<u32, Row>, sb: &Springboard, marks: &Path, start: f64) -> String {
+fn ui_state(inst: &Instance, pid: u32, row: &Row, sb: &Springboard, marks: &Path, start: f64) -> String {
     // FrontBoard suspended it: not asked (a request to a suspended app waits in its socket after the client gave up,
     // and its answer went into a closed connection when it came back: SIGPIPE killed it)
     if sb.suspended.contains(&pid) {
@@ -189,7 +215,7 @@ fn ui_state(inst: &Instance, pid: u32, host_pid: u32, procs: &HashMap<u32, Row>,
     let locked = sb.locked;
     let t0 = std::time::Instant::now();
     loop {
-        let st = ui_state_now(inst, pid, host_pid, procs, marks, start);
+        let st = ui_state_now(inst, pid, row, marks, start);
         if st != "foreground (inactive)" {
             return st;
         }
@@ -217,9 +243,9 @@ impl Springboard {
 /// How long an inactive app is given to become active or go to the background (ui_state)
 const INACTIVE_SETTLE: Duration = Duration::from_secs(2);
 
-fn ui_state_now(inst: &Instance, pid: u32, host_pid: u32, procs: &HashMap<u32, Row>, marks: &Path, start: f64) -> String {
+fn ui_state_now(inst: &Instance, pid: u32, row: &Row, marks: &Path, start: f64) -> String {
     let marked = || marked_now(suspend_mark(marks, pid), start);
-    if marked() || procs.get(&host_pid).is_some_and(|r| r.state == 'T' || r.state == 't') {
+    if marked() || matches!(row.state, 'T' | 't') {
         return "suspended".into();
     }
     let has_reader = crate::ax::endpoints(inst).iter().any(|e| crate::ax::pid_of_sock(&e.sock) == pid);
@@ -412,10 +438,6 @@ fn exit_of(l: &str) -> Exit {
     Exit { when, how, line: l.trim().to_string(), reason: None }
 }
 
-fn sample(procs: &HashMap<u32, Row>, pids: &[u32]) -> HashMap<u32, u64> {
-    pids.iter().filter_map(|p| procs.get(p).map(|r| (*p, r.ticks))).collect()
-}
-
 /// The state of one app, or (bundle None) of every app running on the phone
 pub fn app_state(inst: &Instance, bundle: Option<&str>) -> Result<Vec<AppState>> {
     Ok(states(inst, bundle)?.apps)
@@ -445,15 +467,7 @@ pub fn states(inst: &Instance, bundle: Option<&str>) -> Result<AppStates> {
     };
     let found: Vec<(String, Vec<u32>)> = want.iter().map(|b| (b.clone(), apps.get(b).map(|a| app_pids(a, &cmdlines)).unwrap_or_default())).collect();
     // CPU over a short window
-    let all: Vec<u32> = found.iter().flat_map(|f| f.1.iter().copied()).collect();
-    let t0 = sample(&procs, &all);
-    let procs2 = if all.is_empty() {
-        procs
-    } else {
-        std::thread::sleep(Duration::from_millis(300));
-        scan()
-    };
-    let t1 = sample(&procs2, &all);
+    let samples = sample(&procs, found.iter().flat_map(|(_, pids)| pids.iter().copied()), hz);
     let mut out = vec![];
     for (b, hp) in found {
         let app = apps.get(&b);
@@ -462,19 +476,18 @@ pub fn states(inst: &Instance, bundle: Option<&str>) -> Result<AppStates> {
         }
         let processes: Vec<Proc> = hp
             .iter()
-            .filter(|p| procs2.contains_key(p))
-            .map(|&p| {
+            .filter_map(|&p| {
+                let (row, cpu_pct) = samples.get(&p)?;
                 let pid = ns_pid(p);
-                let start = procs2.get(&p).map(|r| r.start).unwrap_or(0) as f64 / hz + btime;
-                let cpu = (t1.get(&p).copied().unwrap_or(0).saturating_sub(t0.get(&p).copied().unwrap_or(0))) as f64 / hz / 0.3 * 100.0;
-                Proc {
+                let start = row.start as f64 / hz + btime;
+                Some(Proc {
                     pid,
                     host_pid: p,
-                    state: ui_state(inst, pid, p, &procs2, &sb, &marks, start),
+                    state: ui_state(inst, pid, row, &sb, &marks, start),
                     memory_mb: mb(status_kb(&read(&format!("/proc/{p}/status")), "VmRSS:")),
-                    cpu_pct: cpu.round(),
+                    cpu_pct: *cpu_pct,
                     uptime_ms: ((now - start).max(0.0) * 1000.0) as u64,
-                }
+                })
             })
             .collect();
         out.push(AppState {
@@ -680,6 +693,26 @@ mod tests {
         // own checks, a reused pid and a zombie, are boot::proc's tests)
         let pid = std::process::id();
         assert_eq!(Some(ProcId { pid, start: scan()[&pid].start }), ProcId::of(pid));
+    }
+
+    #[test]
+    fn cpu_uses_elapsed_time_and_the_same_process() {
+        let now = Instant::now();
+        let row = |start, ticks, ms| Row {
+            ppid: 1,
+            comm: String::new(),
+            ticks,
+            sampled: now + Duration::from_millis(ms),
+            start,
+            state: 'R',
+        };
+        let before = row(12, 50, 0);
+        // 30 ticks at 100 Hz over 600 ms, including time spent matching apps before the 300 ms sleep.
+        assert_eq!(row(12, 80, 600).cpu_since(&before, 100.0), Some(50.0));
+        assert_eq!(row(12, 140, 600).cpu_since(&before, 100.0), Some(150.0));
+        assert_eq!(row(13, 80, 600).cpu_since(&before, 100.0), None);
+        assert_eq!(row(12, 49, 600).cpu_since(&before, 100.0), Some(0.0));
+        assert_eq!(before.cpu_since(&before, 100.0), Some(0.0));
     }
 
     #[test]
