@@ -113,6 +113,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
     let into = opt("--into");
     let submit_tap = opt("--submit-tap");
     let hold = opt("--hold");
+    let wait = opt("--wait");
     let (xlabel, xvalue, xcontains, xcount) = (opt("--label"), opt("--value"), opt("--contains"), opt("--count"));
     // --marks [actionable]: the value is optional (after every opt(): the closure borrows args)
     let marks = match args.iter().position(|a| a == "--marks") {
@@ -290,6 +291,15 @@ fn run(mut args: Vec<String>) -> Result<()> {
             need("a target")?;
             let t = Duration::from_secs_f64(timeout.and_then(|t| t.parse().ok()).unwrap_or(20.0));
             print(ax::wait_for(&inst, &rest, gone, t)?)
+        }
+        "biometric" => {
+            let act = args.first().map_or("", String::as_str);
+            let w = wait.and_then(|w| w.parse().ok()).unwrap_or(0.0);
+            match ax::biometric(&inst, act, args.get(1).map_or("", String::as_str), w)? {
+                Some(true) => println!("biometric {act}: sent to the prompt"),
+                Some(false) => println!("biometric {act}: no prompt pending after {w} s (sent anyway)"),
+                None => {}
+            }
         }
         "press" => {
             let b = args.first().cloned().ok_or_else(|| anyhow!("press: a button (home lock side ...)"))?;

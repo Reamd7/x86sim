@@ -117,8 +117,8 @@ fn tools() -> Value {
         {"name": "sim_shake", "description": "Device > Shake: the app in front gets a shake motion event (e.g. Undo Typing).", "inputSchema": {"type": "object", "properties": {"phone": phone}}},
         {"name": "sim_orientation", "description": "The device orientation (iPhone, iPad), as Rotate Left / Right or devicectl device orientation: set one (portrait, portraitUpsideDown, landscapeLeft, landscapeRight, faceUp, faceDown) or rotate left / right; with neither, just reports it. The screen image stays in the panel's own orientation (as Apple's framebuffer): landscape content is drawn sideways.",
          "inputSchema": {"type": "object", "properties": {"phone": phone, "set": {"type": "string", "enum": ["portrait", "portraitUpsideDown", "landscapeLeft", "landscapeRight", "faceUp", "faceDown"]}, "rotate": {"type": "string", "enum": ["left", "right"]}}}},
-        {"name": "sim_biometric", "description": "Face ID / Touch ID / Optic ID as Apple's simulator: enroll or unenroll (Features > Face ID > Enrolled), then match / nomatch to answer an authentication the app asked for (LAContext.evaluatePolicy). kind: face, touch or optic (default: the device's).",
-         "inputSchema": {"type": "object", "properties": {"phone": phone, "action": {"type": "string", "enum": ["enroll", "unenroll", "match", "nomatch"]}, "kind": {"type": "string", "enum": ["face", "touch", "optic"]}}, "required": ["action"]}},
+        {"name": "sim_biometric", "description": "Face ID / Touch ID / Optic ID as Apple's simulator: enroll or unenroll (Features > Face ID > Enrolled), then match / nomatch to answer an authentication the app asked for (LAContext.evaluatePolicy). kind: face, touch or optic (default: the device's). Only a prompt already up hears a match (on Apple's simulator too: one sent earlier is lost): wait (seconds) first waits up to that long for the Face ID / Touch ID prompt, then sends; prompt says whether it was up (null: no wait).",
+         "inputSchema": {"type": "object", "properties": {"phone": phone, "action": {"type": "string", "enum": ["enroll", "unenroll", "match", "nomatch"]}, "kind": {"type": "string", "enum": ["face", "touch", "optic"]}, "wait": {"type": "number"}}, "required": ["action"]}},
         {"name": "sim_gamepad", "description": "The simulated game controller (\"Gamepad\", an extended gamepad; iPhone, iPad, Apple TV, Vision Pro; GCController.controllers() lists it): press a button (or hold it down / let it up), or set a thumbstick (stick left|right, x, y in -1..1, y up).",
          "inputSchema": {"type": "object", "properties": {"phone": phone, "button": {"type": "string", "enum": ["up", "down", "left", "right", "a", "b", "x", "y", "l1", "r1", "l2", "r2"]}, "action": {"type": "string", "enum": ["press", "down", "up"]}, "stick": {"type": "string", "enum": ["left", "right"]}, "x": {"type": "number"}, "y": {"type": "number"}}}},
         {"name": "sim_pointer", "description": "An iPad's mouse, as Apple's simulator's pointer capture (the iPad gets a mouse at the first call and draws its pointer; remove takes it away), or a Vision Pro's pointer: move by dx, dy points (the iPad speeds large moves up), at: put it at x, y (0..1 of the screen as shown, exact), click, button down / up, scroll by dx, dy (positive dy: down the page).",
@@ -662,9 +662,8 @@ fn call_json(name: &str, a: &Value) -> anyhow::Result<Answer> {
         }
         "sim_biometric" => {
             let act = a["action"].as_str().unwrap_or("");
-            anyhow::ensure!(matches!(act, "enroll" | "unenroll" | "match" | "nomatch"), "action: enroll, unenroll, match or nomatch");
-            x86sim_core::hid::Hid::new(&inst.sock).biometric(act, a["kind"].as_str().unwrap_or(""));
-            json!({"phone": inst.name, "biometric": act})
+            let up = ax::biometric(&inst, act, a["kind"].as_str().unwrap_or(""), a["wait"].as_f64().unwrap_or(0.0))?;
+            json!({"phone": inst.name, "biometric": act, "prompt": up})
         }
         "sim_gamepad" => {
             let mut h = x86sim_core::hid::Hid::new(&inst.sock);
