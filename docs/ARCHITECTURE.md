@@ -282,7 +282,9 @@ libraries where they are wanted: `libsimax` (`X86SIM_AX_DYLIB`) into processes t
 (`X86SIM_NET_DYLIB`) into a third-party app whose network capture is on, and `libsimmotion` (`X86SIM_MOTION_DYLIB`,
 CoreMotion's sensors with the device feature `motion`, [protocols/MOTION.md](protocols/MOTION.md)) into a third-party
 app that has CoreMotion. With the device feature `nfc` (`X86SIM_NFC_DIR`) it fills in CoreNFC's stubs in a third-party
-app that has CoreNFC: reader sessions and virtual tags ([protocols/NFC.md](protocols/NFC.md)). It also records why a process aborted
+app that has CoreNFC: reader sessions and virtual tags ([protocols/NFC.md](protocols/NFC.md)).
+With the device feature `arkit` (`X86SIM_ARKIT`) it makes ARKit's world tracking run in
+third-party apps, its camera turned by device motion (`simshim_arkit.c`, `x86sim arkit`). It also records why a process aborted
 (`abort_with_payload` / `abort_with_reason`: `<data>/var/log/x86sim-exit/<exe>.<pid>.log`), which `app_launch`,
 `app-state` and `logs` show. Optional diagnostic shims (`host/simshim/diag`, `X86SIM_INSERT=...`, built with
 `make mac-diag`) log specific subsystems.
@@ -453,7 +455,9 @@ included), and dyld rebinds their uses through the cache's patch table to an ins
 CoreSimulator does, the device gets `SIMULATOR_AUDIO_SETTINGS_PATH` (audiosettings.plist) and
 `SIMULATOR_AUDIO_DEVICES_PLIST_PATH` (com.apple.coresimulator.audio.plist, the device UIDs Apple's
 CoreSimulatorBridge copies into audiosettings.plist); AudioSession resolves `sim_output_device_uid`
-(`BuiltInSpeakerDevice`, a Mac's speaker) to the output device and sets the process volume (`appv`) on it.
+(`BuiltInSpeakerDevice`, a Mac's speaker) to the output device and sets the process volume (`appv`) on it. System
+sounds (`AudioServicesPlaySystemSound` / `PlayAlertSound`, SpringBoard's notification and lock sounds) are played by the
+runtime's own `systemsoundserver-simd` job (on demand, core `boot/jobs.rs`), through its libsimaudio like any process.
 
 ## Debugging, profiling and web inspection
 

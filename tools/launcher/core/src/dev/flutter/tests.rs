@@ -1,7 +1,7 @@
 //! The fork's Flutter tool tests (test_xcode_settings, test_gen_info_plist, gen-extensions --self-test,
 //! test_shell_package, test_weaklink, test_strip_frameworks) as Rust tests, on the fixtures in
 //! tests/dev/fixtures/flutter (Flutter 3.47.6's template, and the same with flavors).
-use super::{extensions, macho, package, settings};
+use super::{extensions, macho, package, scripts, settings};
 use plist::Value;
 use std::path::{Path, PathBuf};
 
@@ -889,4 +889,94 @@ fn expand_xcconfig_references() {
 fn registrant_flags_pair_only_flags_with_values() {
     let c: Vec<String> = ["-DCOCOAPODS", "-Xcc", "-fmodule-map-file=/b/M.modulemap", "-D", "DEBUG", "-I", "/p/models", "-F", "/b/F", "-Xcc", "-I/h"].map(String::from).into();
     assert_eq!(package::registrant_flags(&c), ["-fmodule-map-file=/b/M.modulemap", "-I", "/p/models", "-F", "/b/F", "-I/h"]);
+}
+
+/// The stock ios/ dir at DEST with PHASES (id, the phase's fields) added to the Runner's script phases, before its
+/// Resources phase
+fn ios_with_phases(dest: &Path, phases: &[(&str, &str)]) -> PathBuf {
+    let ios = stock_ios(dest, &[], &[]);
+    let pbx = ios.join("Runner.xcodeproj/project.pbxproj");
+    let mut text = std::fs::read_to_string(&pbx).unwrap();
+    let objects: String = phases.iter().map(|(id, body)| format!("\t\t{id} = {{\n\t\t\tisa = PBXShellScriptBuildPhase;\n{body}\t\t}};\n")).collect();
+    text = text.replacen("/* Begin PBXShellScriptBuildPhase section */\n", &format!("/* Begin PBXShellScriptBuildPhase section */\n{objects}"), 1);
+    let refs: String = phases.iter().map(|(id, _)| format!("\t\t\t\t{id},\n")).collect();
+    let resources = "\t\t\t\t97C146EC1CF9000F007C117D /* Resources */,\n";
+    assert!(text.contains(resources));
+    text = text.replacen(resources, &format!("{refs}{resources}"), 1);
+    std::fs::write(&pbx, text).unwrap();
+    ios
+}
+
+fn script_phase(name: &str, shell: &str, script: &str, extra: &str) -> String {
+    let q = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n"));
+    format!("\t\t\tname = {};\n\t\t\tshellPath = {shell};\n\t\t\tshellScript = {};\n{extra}", q(name), q(script))
+}
+
+#[test]
+fn runner_script_phases_run_on_the_bundle() {
+    let t = tmp("scripts");
+    let env_dump = "set -eu\nout=\"${BUILT_PRODUCTS_DIR}/${FULL_PRODUCT_NAME}\"\nfor k in CONFIGURATION BUILT_PRODUCTS_DIR FULL_PRODUCT_NAME PROJECT_DIR SRCROOT TARGET_BUILD_DIR PLATFORM_NAME INFOPLIST_PATH CODESIGNING_FOLDER_PATH SCRIPT_OUTPUT_FILE_0; do\n  printf '%s=%s\\n' \"$k\" \"${!k}\" >> \"$out/env.txt\"\ndone\ntest -f \"$out/Info.plist\"\necho first >> \"$out/order.txt\"\n";
+    let phases = [
+        ("AA0000000000000000000001", script_phase("[CP] Check Pods Manifest.lock", "/bin/sh", "exit 1", "")),
+        ("AA0000000000000000000002", script_phase("Dump env", "/bin/bash", env_dump, "\t\t\toutputPaths = (\n\t\t\t\t\"$(DERIVED_FILE_DIR)/dump-${CONFIGURATION}.txt\",\n\t\t\t);\n")),
+        ("AA0000000000000000000003", script_phase("Install only", "/bin/sh", "exit 1", "\t\t\trunOnlyForDeploymentPostprocessing = 1;\n")),
+        ("AA0000000000000000000005", script_phase("[CP-User] Pod script", "/bin/sh", "exit 1", "")),
+        ("AA0000000000000000000004", script_phase("Second", "/bin/sh", "echo second >> \"$TARGET_BUILD_DIR/$WRAPPER_NAME/order.txt\"", "")),
+        ("AA0000000000000000000006", script_phase("[CPU] Not a pod", "/bin/sh", "echo cpu >> \"$TARGET_BUILD_DIR/$WRAPPER_NAME/order.txt\"", "")),
+    ];
+    let refs: Vec<(&str, &str)> = phases.iter().map(|(id, b)| (*id, b.as_str())).collect();
+    let ios = ios_with_phases(&t.join("ios"), &refs);
+    let bundle = t.join("build/ios-linux/Payload/Runner.app");
+    std::fs::create_dir_all(&bundle).unwrap();
+    std::fs::write(bundle.join("Info.plist"), "").unwrap();
+    let st = settings::Settings::new(&ios, "Release", "Runner").unwrap();
+    // FLUTTER_ROOT has no xcode_backend.sh: Flutter's phases fail if they run
+    let b = scripts::Build { bundle: &bundle, sdk: &t.join("iPhoneOS.sdk"), simulator: false, flutter_root: &t.join("no-flutter"), bundle_id: "ly.example.stockApp", min_ios: "15.0" };
+    let work = t.join("stage/scripts");
+    let phases = scripts::prepare(&ios, &st, &b, &work, "/usr/bin:/bin", &t.join("sdk")).unwrap();
+    let got: Vec<(&str, Option<&str>)> = phases.iter().map(|p| (p.name.as_str(), p.run.as_ref().err().copied())).collect();
+    assert_eq!(
+        got,
+        [
+            ("Run Script", Some("Flutter's own phase; this build does its work")),
+            ("[CP] Check Pods Manifest.lock", Some("CocoaPods' phase; this build installs and embeds the pods itself")),
+            ("Dump env", None),
+            ("Install only", Some("runs only when installing")),
+            ("[CP-User] Pod script", Some("CocoaPods' phase; this build installs and embeds the pods itself")),
+            ("Second", None),
+            ("[CPU] Not a pod", None),
+            ("Thin Binary", Some("Flutter's own phase; this build does its work")),
+        ]
+    );
+    for p in &phases {
+        if let Ok(f) = &p.run {
+            assert_eq!(crate::dev::xcbuild::run_step(f).unwrap(), 0, "{}", p.name);
+        }
+    }
+    let dir = std::fs::canonicalize(&t).unwrap();
+    let env = std::fs::read_to_string(bundle.join("env.txt")).unwrap();
+    let payload = dir.join("build/ios-linux/Payload").display().to_string();
+    let ios_abs = dir.join("ios").display().to_string();
+    let want = format!(
+        "CONFIGURATION=Release\nBUILT_PRODUCTS_DIR={payload}\nFULL_PRODUCT_NAME=Runner.app\nPROJECT_DIR={ios_abs}\nSRCROOT={ios_abs}\nTARGET_BUILD_DIR={payload}\nPLATFORM_NAME=iphoneos\nINFOPLIST_PATH=Runner.app/Info.plist\nCODESIGNING_FOLDER_PATH={payload}/Runner.app\nSCRIPT_OUTPUT_FILE_0={}/dump-Release.txt\n",
+        work.display()
+    );
+    assert_eq!(env.replace(&t.display().to_string(), &dir.display().to_string()), want);
+    assert_eq!(std::fs::read_to_string(bundle.join("order.txt")).unwrap(), "first\nsecond\ncpu\n");
+    std::fs::remove_dir_all(&t).ok();
+}
+
+#[test]
+fn a_failing_runner_script_phase_stops_the_build() {
+    let t = tmp("script-fails");
+    let body = script_phase("Copy config", "/bin/bash", "echo \"error: config/x/GoogleService-Info.plist não existe\"\nexit 3", "");
+    let ios = ios_with_phases(&t.join("ios"), &[("AA0000000000000000000009", &body)]);
+    let bundle = t.join("build/ios-linux-sim/Runner.app");
+    std::fs::create_dir_all(&bundle).unwrap();
+    let st = settings::Settings::new(&ios, "Debug", "Runner").unwrap();
+    let b = scripts::Build { bundle: &bundle, sdk: &t.join("sdk"), simulator: true, flutter_root: &t, bundle_id: "x", min_ios: "15.0" };
+    let phases = scripts::prepare(&ios, &st, &b, &t.join("work"), "/usr/bin:/bin", &t).unwrap();
+    let f = phases.iter().find_map(|p| p.run.as_ref().ok()).unwrap();
+    assert_eq!(err(crate::dev::xcbuild::run_step(f)), "error: script phase 'Copy config' of Runner failed (exit 3)");
+    std::fs::remove_dir_all(&t).ok();
 }

@@ -123,6 +123,7 @@ x86sim bluetooth notify HeartSim 2A37 0050    # a notification to the apps subsc
 x86sim motion set landscapeleft               # what apps' CMMotionManager reads: held in an attitude, or play a recording
 x86sim haptics on                             # apps get a virtual haptics device; haptics log shows what they played
 x86sim nfc tap tag.json                       # a virtual NFC tag held to the phone: the app's reader session reads it
+x86sim arkit on                               # apps' ARKit world tracking, the camera turned by x86sim motion
 x86sim account status                         # the Apple Account sign-in (Xcode downloads, signing)
 ```
 
@@ -212,6 +213,17 @@ apps' reader sessions then begin and become active. `tap FILE` holds a tag with 
 `tap` says which app read it, or exits 1 when none did. `log [--follow]` prints what apps did (JSON lines), `clear`
 empties it, `off` turns the feature off. Third-party apps only (system processes keep
 Apple's behaviour); no scan sheet; iOS only. The tap format and how it works: [protocols/NFC.md](protocols/NFC.md).
+
+### ARKit
+
+Apple's simulators have no ARKit tracking (`ARWorldTrackingConfiguration.isSupported` is false and a session fails with
+`ARError.unsupportedConfiguration`), and neither has a device here until its `arkit` feature is on (off by default;
+`x86sim arkit [PHONE] on`, `off`, the hub's features, MCP `feature_set`; from the device's next start). Then
+third-party apps get world, orientation and positional tracking: a session delivers 30 frames a second, its camera at
+the origin turned with the device's attitude, which `x86sim motion set` / `play` drive (without the `motion` feature
+the phone lies face up, the camera looking down). The camera image is grey; there is no position, planes, anchors or
+raycasts, and the runtime's `ARSCNView` (a stub too) does not follow the camera: apps that draw from the frames
+themselves do. iOS only; libsimshim's `simshim_arkit.c`.
 
 ### Apple TV screen size
 

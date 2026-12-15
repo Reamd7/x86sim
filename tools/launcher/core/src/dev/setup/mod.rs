@@ -17,6 +17,7 @@ pub mod nosdk;
 pub mod pods;
 pub mod rust;
 pub mod sdk;
+pub mod sdks;
 pub mod swiftbuild;
 pub mod swiftfe;
 #[cfg(test)]

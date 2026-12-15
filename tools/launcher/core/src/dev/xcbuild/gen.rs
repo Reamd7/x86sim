@@ -229,6 +229,27 @@ pub(super) struct Gen {
     vfs: bool,
 }
 
+/// A script phase's environment file (`export K=V` lines): SETTINGS, then PATH, the Linux hooks CocoaPods' Node and
+/// Ruby need, the SDK bundle and the user's locale, terminal and directories. The Flutter build's Runner phases use
+/// it too.
+pub(crate) fn script_env(mut env: IndexMap<String, String>, path: &str, bundle: &str) -> String {
+    env.retain(|k, _| is_ident(k) && k != "PATH");
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let assets = crate::dev::assets().join("cocoapods");
+    let node = format!("--require \"{}\"", assets.join("node-linux.js").display());
+    env.insert("PATH".into(), path.into());
+    env.insert("NODE_OPTIONS".into(), var("NODE_OPTIONS").map_or(node.clone(), |o| format!("{node} {o}")));
+    env.insert("RUBYOPT".into(), format!("-r{}", assets.join("linux.rb").display()));
+    env.insert("DARWIN_SDK_BUNDLE".into(), bundle.into());
+    env.insert("LANG".into(), std::env::var("LANG").unwrap_or_else(|_| "C.UTF-8".into()));
+    for k in ["TERM", "TMPDIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"] {
+        if let Some(v) = var(k) {
+            env.insert(k.into(), v);
+        }
+    }
+    env.iter().map(|(k, v)| format!("export {k}={}\n", path::quote(v))).collect()
+}
+
 impl Gen {
     pub fn new(b: &Build) -> Result<Gen> {
         let out = path::join(&b.dd, "xcbuild");
@@ -273,25 +294,11 @@ impl Gen {
                 env.insert("HERMES_CLI_PATH".into(), linux);
             }
         }
-        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         let mut path = b.shims.clone();
         path.push(b.tc.clone());
         path.push(std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into()));
-        let assets = crate::dev::assets().join("cocoapods");
-        let node = format!("--require \"{}\"", assets.join("node-linux.js").display());
-        env.insert("PATH".into(), path.join(":"));
-        env.insert("NODE_OPTIONS".into(), var("NODE_OPTIONS").map_or(node.clone(), |o| format!("{node} {o}")));
-        env.insert("RUBYOPT".into(), format!("-r{}", assets.join("linux.rb").display()));
-        env.insert("DARWIN_SDK_BUNDLE".into(), b.bundle.clone());
-        env.insert("LANG".into(), std::env::var("LANG").unwrap_or_else(|_| "C.UTF-8".into()));
-        for k in ["TERM", "TMPDIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"] {
-            if let Some(v) = var(k) {
-                env.insert(k.into(), v);
-            }
-        }
         let p = path::join(&s.get("TARGET_TEMP_DIR"), "xcbuild-env.sh");
-        let text: String = env.iter().map(|(k, v)| format!("export {k}={}\n", path::quote(v))).collect();
-        write_if_changed(&p, text.as_bytes())?;
+        write_if_changed(&p, script_env(env, &path.join(":"), &b.bundle).as_bytes())?;
         Ok(p)
     }
 

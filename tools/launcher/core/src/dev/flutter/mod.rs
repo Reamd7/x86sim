@@ -1,11 +1,12 @@
 //! Flutter apps built on Linux: `x86sim dev flutter build` for real iPhones (build/flutter.rs; `x86sim dev device`
 //! builds and installs) or, with `--simulator`, for the simulator (what `x86sim dev build` / `run` do in a Flutter app),
-//! `x86sim dev flutter ship` (= `x86sim dev ship` in a Flutter app: the App Store .ipa), and the pieces they use: the Runner's build settings and Info.plist (settings.rs), the Runner and plugin package
+//! `x86sim dev flutter ship` (= `x86sim dev ship` in a Flutter app: the App Store .ipa), and the pieces they use: the Runner's build settings and Info.plist (settings.rs), its script phases (scripts.rs), the Runner and plugin package
 //! (package.rs), the app extensions (extensions.rs), Mach-O edits (macho.rs). `x86sim dev setup flutter` builds the
 //! Linux-hosted iOS gen_snapshot Flutter needs (setup/flutter.rs).
 pub mod extensions;
 pub mod macho;
 pub mod package;
+pub mod scripts;
 pub mod settings;
 pub mod ship;
 #[cfg(test)]
