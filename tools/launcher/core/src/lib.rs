@@ -90,6 +90,8 @@ pub mod marks;
 pub mod mksimdevice;
 /// CoreMotion's sensors for apps (host/simmotion): constant samples and recordings apps read
 pub mod motion;
+/// Background work for apps (host/simbg): BGTaskScheduler tasks on demand, content-available pushes
+pub mod bgtask;
 /// Network capture of native apps (host/simnet): records, capture on / off, mocks
 pub mod net;
 /// NFC tag reading with virtual tags for apps (libsimshim's simshim_nfc.c): taps, NDEF records
