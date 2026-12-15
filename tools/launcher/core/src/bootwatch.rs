@@ -30,6 +30,12 @@ const IDLE_CPU: f64 = 5.0;
 const GRACE_S: f64 = 20.0;
 const POLL: Duration = Duration::from_secs(5);
 
+/// The pool and hub also look for a stalled first boot. On a busy host leave that
+/// decision to the watchdog's load-weighted clocks instead of a single CPU sample.
+pub(crate) fn host_loaded() -> bool {
+    crate::limits::load1() >= crate::limits::nproc() as f64
+}
+
 fn env_s(name: &str, default: f64) -> f64 {
     std::env::var(name).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default)
 }
@@ -141,7 +147,7 @@ pub fn watch(inst: &Instance, test: bool) -> Verdict {
             boot = Some(b);
             framed = framed || lit_frame(inst, b - 2.0);
             // the first poll has no CPU figure yet (sampled between polls)
-            let loaded = crate::limits::load1() >= crate::limits::nproc() as f64;
+            let loaded = host_loaded();
             now += last.elapsed().as_secs_f64() / if loaded { 10.0 } else { 1.0 };
             last = Instant::now();
             for p in &st.procs {
