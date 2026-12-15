@@ -1726,6 +1726,9 @@ pub fn delete(inst: &Instance, st: Option<&Status>) -> Result<()> {
         };
         r.with_context(|| format!("removing {}", p.display()))?;
     }
+    if let Some(d) = inst.ring.parent() {
+        crate::mksimdevice::remove_sockets(d, &inst.udid);
+    }
     // its watch / iPhone pairs go with it (as Xcode drops a deleted simulator's pairs)
     for p in crate::pairs::list().into_iter().filter(|p| !inst.udid.is_empty() && p.peer_of(&inst.udid).is_some()) {
         if let Err(e) = crate::pairs::unpair(&p.id) {

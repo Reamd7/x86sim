@@ -1077,15 +1077,29 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     std::fs::write(dev.join("sim.env"), sim.0.iter().map(|(k, v)| format!("{k}={v}\n")).collect::<String>() + &records)?;
     // the last boot's leftovers: its orientation (the device boots upright), Web Inspector and simax sockets
     let _ = std::fs::remove_file(data.join("orientation"));
-    let rwi = rwi_socket(&ring, &udid);
-    let _ = std::fs::remove_file(&rwi);
-    let ax = format!("x86sim-ax-{udid}-");
-    for e in rwi.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
-        if e.file_name().to_string_lossy().starts_with(&ax) {
+    if let Some(d) = rwi_socket(&ring, &udid).parent() {
+        remove_sockets(d, &udid);
+    }
+    Ok(udid)
+}
+
+/// The UDID of a phone's socket in the run dir: Web Inspector's `x86sim-rwi-<udid>.sock`, simax's
+/// `x86sim-ax-<udid>-<pid>.sock` and its `.fg` (one per process that ran)
+pub(crate) fn socket_udid(name: &str) -> Option<&str> {
+    let u = match name.strip_prefix("x86sim-ax-") {
+        Some(r) => r.get(..37)?.strip_suffix('-')?,
+        None => name.strip_prefix("x86sim-rwi-")?.strip_suffix(".sock")?,
+    };
+    (u.len() == 36).then_some(u)
+}
+
+/// Removes the sockets of phone `udid` in run dir `dir` ([`socket_udid`]): at each boot, stop and delete
+pub fn remove_sockets(dir: &Path, udid: &str) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if !udid.is_empty() && socket_udid(&e.file_name().to_string_lossy()) == Some(udid) {
             let _ = std::fs::remove_file(e.path());
         }
     }
-    Ok(udid)
 }
 
 /// Fits the capabilities' main display to the device type's screen (a type sharing a model's capabilities but not its

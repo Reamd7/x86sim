@@ -21,7 +21,8 @@ Devices
                        remove the LaunchAngels folders (runtime/System/Library/LaunchAngels/.x86sim-<hash>-<device>)
                        of devices that are gone; never one of a device that exists or runs. Also removes the prefix
                        work folders (<scratch>/a64prefix-<name>.workdir) whose prefix is gone, root-owned ones through
-                       Darling's launcher (no password), and stops phones that run with no device
+                       Darling's launcher (no password), the run dir's sockets of UDIDs no device has, and stops
+                       phones that run with no device
   runtime list [ios|tvos|watchos|all] | url B | fetch B
                        26.x / 27.x simulator runtimes from Apple (no Mac / Apple ID): fetch downloads build B into runtimes/
   runtime delete B [--all] [--stop] [--yes] [--dry-run] [--json]
