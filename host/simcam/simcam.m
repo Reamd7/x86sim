@@ -718,18 +718,27 @@ static X86SimCamSession* session_for(CFTypeRef ref)
 	@synchronized(g_lock) { return (__bridge X86SimCamSession*) CFDictionaryGetValue(g_sessions, ref); }
 }
 
+// On this thread, before the Fig call returns, as a capture server's notification comes before its reply: a running
+// session's ConfigurationDidBecomeLive, which AVCaptureSession then waits for in the main run loop. Its handler is
+// queued there first and the wait ends at once; posted later, UIKit's pending update runs in that wait instead and can
+// re-enter a SwiftUI preview's makeUIView, which stalls on the session's graph lock until AVFoundation's timeout.
+static void post_now(X86SimCamSession* s, CFStringRef name, NSDictionary* payload)
+{
+	if (g_log > 1)
+		LOG("post %s %s", [(__bridge NSString*) name UTF8String], payload.description.UTF8String);
+	else
+		LOG("post %s", [(__bridge NSString*) name UTF8String]);
+	pCMNotificationCenterPostNotification(pCMNotificationCenterGetDefaultLocalCenter(), name, s.ref, (__bridge CFTypeRef) payload, 0);
+}
+
 static void post(X86SimCamSession* s, CFStringRef name, NSDictionary* payload)
 {
 	CFTypeRef ref = s.ref;
 	if (s.dead)
 		return;
-	if (g_log > 1)
-		LOG("post %s %s", [(__bridge NSString*) name UTF8String], payload.description.UTF8String);
-	else
-		LOG("post %s", [(__bridge NSString*) name UTF8String]);
 	CFRetain(ref);
 	dispatch_async(s.notifyQueue, ^{
-		pCMNotificationCenterPostNotification(pCMNotificationCenterGetDefaultLocalCenter(), name, ref, (__bridge CFTypeRef) payload, 0);
+		post_now(s, name, payload);
 		CFRelease(ref);
 	});
 }
@@ -1273,8 +1282,8 @@ static OSStatus ses_setConfiguration(CFTypeRef ref, id config)
 		s.config = config;
 		post(s, kNConfigCommitted, @{(__bridge NSString*) kPConfigID : @(cid), (__bridge NSString*) kPError : @0});
 		if (s.running) {
+			post_now(s, kNConfigLive, @{(__bridge NSString*) kPConfigID : @(cid)});
 			session_apply(s);
-			post(s, kNConfigLive, @{(__bridge NSString*) kPConfigID : @(cid)});
 		}
 	});
 	return 0;
