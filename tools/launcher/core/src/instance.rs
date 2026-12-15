@@ -862,9 +862,10 @@ pub fn home_marker(dir: &Path) -> PathBuf {
     dir.join(".home-reached")
 }
 
-/// A fresh phone's first boot that sits idle without reaching home: restart it once.
+/// A fresh phone's first boot that sits idle without reaching home: restart it once. One waiting on its disk is not
+/// idle (crate::bootwatch::io_bound, #592).
 pub fn first_boot_stalled(st: &Status) -> bool {
-    st.fresh && st.phase == Phase::Starting && st.launchd_pid.is_some() && st.uptime_s.is_some_and(|u| u > 150.0) && st.cpu_pct < 30.0
+    st.fresh && st.phase == Phase::Starting && st.launchd_pid.is_some() && st.uptime_s.is_some_and(|u| u > 150.0) && st.cpu_pct < 30.0 && !crate::bootwatch::io_bound(&st.state_dir)
 }
 
 fn read(p: &str) -> String {

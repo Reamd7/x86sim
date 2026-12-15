@@ -59,6 +59,17 @@ pub(crate) fn cgroup_pids(dir: &Path) -> Option<Vec<u32>> {
     Some(out)
 }
 
+/// The share of the last 10 s in which some process of the boot's scope (state dir `st`) waited on disk IO, in %
+/// (`io.pressure` "some avg10": page reads and writes under the scope's X86SIM_IO_MAX cap count). None: no scope.
+pub(crate) fn io_pressure(st: &Path) -> Option<f64> {
+    some_avg10(&std::fs::read_to_string(cgroup_dir(&unit(st)?).join("io.pressure")).ok()?)
+}
+
+/// "some avg10=80.33 avg60=… total=…" (a PSI file) -> 80.33
+fn some_avg10(psi: &str) -> Option<f64> {
+    psi.lines().find_map(|l| l.strip_prefix("some ")?.split_whitespace().find_map(|f| f.strip_prefix("avg10=")?.parse().ok()))
+}
+
 /// The scope's OOM kills so far (`memory.events` oom_kill), while it exists
 fn kills(unit: &str) -> Option<u64> {
     std::fs::read_to_string(cgroup_dir(unit).join("memory.events")).ok()?.lines().find_map(|l| l.strip_prefix("oom_kill ")?.trim().parse().ok())
@@ -127,6 +138,17 @@ fn describe(t: f64, kernel: &str, unit: &str, running: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn io_pressure_reads_some_avg10() {
+        // #592's first boot: launchd_sim in page reads at the scope's IO cap
+        let psi = "some avg10=80.33 avg60=75.55 avg300=36.41 total=146729983\nfull avg10=79.38 avg60=74.04 avg300=34.87 total=139268954\n";
+        assert_eq!(some_avg10(psi), Some(80.33));
+        assert_eq!(some_avg10("full avg10=1.00 avg60=0.00 avg300=0.00 total=1\n"), None);
+        assert_eq!(some_avg10(""), None);
+        // no recorded scope: no reading
+        assert_eq!(io_pressure(Path::new("/nonexistent-state-dir")), None);
+    }
 
     const KERNEL: &str = "Hyprland invoked oom-killer: gfp_mask=0x40dc0\n\
 oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=user.slice,mems_allowed=0,global_oom,task_memcg=/user.slice/user-1000.slice/user@1000.service/x86sim.slice/x86sim-1644904.scope,task=darlingserver,pid=1644955,uid=1000\n\
