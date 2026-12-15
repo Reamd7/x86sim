@@ -331,8 +331,8 @@ does the same).
   (MCP `phone_park`, `x86sim limits park NAME`, the hub). A parked device stays its holder's until a take waits:
   then it is reset and handed over. A free member can be stopped for another device's boot when the host is at its
   device limit; the next take that waits boots it again.
-- **Reset on release** (`--reset` at take or release): `apps` (default: uninstall the apps installed during the
-  lease, with their data, then Home), `restart` (a fresh boot), `erase` (re-cloned from the template), `none`. Each
+- **Reset on release** (`--reset` at take or release): `apps` (default: uninstall every app the template does not
+  have, with their data, then Home; an app that was already on the device when the lease began goes too), `restart` (a fresh boot), `erase` (re-cloned from the template), `none`. Each
   also puts the device back in portrait and in the template's appearance (light unless it was made dark). A reset
   that fails says why in the member's note (`pool status`); one that left no device (a re-clone that failed) marks
   the member `broken`: it is never handed out, `pool prune` drops it and `pool up N` makes it again.

@@ -18,9 +18,9 @@
 //!   room (it is stopped, and booted again by the next take that waits). Takes that wait get free members in the
 //!   queue's order; the first in line with none free gets a parked one, or has a member that is off booted for it.
 //! - Reset on release (in a background worker, `x86sim pool _reset`, so release returns at once; the phone is
-//!   "resetting" until the worker is done, and a take never gets it before): none | apps (uninstall the apps installed
-//!   during the lease: their data goes with them, app_state's last exits start over; then Home) | restart (a fresh
-//!   boot) | erase (stop, re-clone from the template, boot).
+//!   "resetting" until the worker is done, and a take never gets it before): none | apps (uninstall every app its
+//!   template does not have: their data goes with them, app_state's last exits start over; then Home) | restart (a
+//!   fresh boot) | erase (stop, re-clone from the template, boot).
 //! - Memory: `up N` boots phones one at a time and each only while MemAvailable stays above a reserve after the
 //!   measured cost of one phone (its processes' PSS plus its share of the GPU helper, re-measured from the pool's
 //!   running phones; 1500 MB until measured). systemd-oomd ends the whole user session when memory runs out, so a
@@ -33,8 +33,8 @@
 //!   "<P>-<n>-watch", cloned from "<P>-watch-template" (the iPhone's watchOS version, the newest model unless one is
 //!   given) and paired with it (crate::pairs, set to start and stop together). A paired take is a member whose phone and
 //!   watch are both at their home screen; a pool without watches gets one for the member taken (it is leased while its
-//!   watch is made and booted). A reset acts on both: apps uninstalls those installed on either during the lease,
-//!   restart boots both again, erase re-clones both (same folders, same UDIDs: the pair stays).
+//!   watch is made and booted). A reset acts on both: apps uninstalls what either has beyond its
+//!   template, restart boots both again, erase re-clones both (same folders, same UDIDs: the pair stays).
 use crate::aot::repo_root;
 use crate::boot::proc::ProcId;
 use crate::instance::{self, Instance};
@@ -68,7 +68,7 @@ pub struct Lease {
     pub expires: u64,
     /// reset mode when it is released (or reaped)
     pub reset: String,
-    /// bundle ids installed when it was taken (reset "apps" removes the others)
+    /// bundle ids installed when it was taken (what reset "apps" keeps when the template is gone)
     pub apps_at_take: Vec<String>,
     /// the same for its paired watch
     #[serde(default)]
@@ -1588,6 +1588,12 @@ fn reset_member(pool: &str, id: &str, mode: &str, apps_at_take: &[String], watch
         clone_into(&t, d.id.strip_prefix("device-a64-").context("not a pool device folder")?, true).map(|_| ())
     };
     let template = instance::find(&format!("device-a64-{}", template_name(pool)));
+    // what a reset keeps on a phone: its template's apps (installed_apps, the same reader). Keeping the apps that were
+    // there when the lease began (apps_at_take) kept an app that an earlier lease had left for good, still running on a
+    // free member (issue #595); those are kept only when the template is gone
+    let keep = |tpl: &str, at_take: &[String]| -> Vec<String> { instance::find(&format!("device-a64-{tpl}")).map(|t| installed_apps(&t.dir)).unwrap_or_else(|| at_take.to_vec()) };
+    let phone_keep = keep(template_name(pool).as_str(), apps_at_take);
+    let watch_keep = keep(watch_template_name(pool).as_str(), watch_apps_at_take);
     // the apps installed on a device during the lease go (it is running)
     let uninstall_new = |d: &Instance, before: &[String]| {
         let now_apps = installed_apps(&d.dir);
@@ -1613,7 +1619,7 @@ fn reset_member(pool: &str, id: &str, mode: &str, apps_at_take: &[String], watch
         // its room went to a waiter while it was parked, and it is stopped: what the lease left on it goes with a
         // fresh clone (it stays off: the next take that waits boots it)
         "clean" => {
-            for (d, before, tpl) in std::iter::once((&inst, apps_at_take, template_name(pool))).chain(watch.as_ref().map(|w| (w, watch_apps_at_take, watch_template_name(pool)))) {
+            for (d, before, tpl) in std::iter::once((&inst, phone_keep.as_slice(), template_name(pool))).chain(watch.as_ref().map(|w| (w, watch_keep.as_slice(), watch_template_name(pool)))) {
                 anyhow::ensure!(wait_stopped(&d.id, 120), "{} did not stop", d.id);
                 wait_gone(&d.dir, 90)?;
                 if new_on(d, before) {
@@ -1626,17 +1632,17 @@ fn reset_member(pool: &str, id: &str, mode: &str, apps_at_take: &[String], watch
         "apps" => {
             let mut watch_up = watch.as_ref().is_some_and(|w| running(&w.id));
             let off = !up || (watch.is_some() && !watch_up);
-            if off && (new_on(&inst, apps_at_take) || watch.as_ref().is_some_and(|w| new_on(w, watch_apps_at_take))) {
+            if off && (new_on(&inst, phone_keep.as_slice()) || watch.as_ref().is_some_and(|w| new_on(w, watch_keep.as_slice()))) {
                 say("off: apps left; booting instead");
                 bring_up(id, watch.as_ref().map(|w| w.id.as_str()))?;
                 up = true;
                 watch_up = watch.is_some();
             }
             if up {
-                uninstall_new(&inst, apps_at_take);
+                uninstall_new(&inst, phone_keep.as_slice());
             }
             if let Some(w) = watch.as_ref().filter(|_| watch_up) {
-                uninstall_new(w, watch_apps_at_take);
+                uninstall_new(w, watch_keep.as_slice());
             }
             tidy(&inst, template.as_ref(), &say);
             say("home");
