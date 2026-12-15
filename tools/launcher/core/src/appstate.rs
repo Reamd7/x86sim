@@ -150,21 +150,26 @@ pub(crate) fn ns_pid(p: u32) -> u32 {
     crate::simctl::nspid(p).unwrap_or(p)
 }
 
+/// Read the phone's command lines once per query, even when matching every installed bundle.
+fn phone_cmdlines(inst: &Instance, procs: &HashMap<u32, Row>) -> Vec<(u32, String)> {
+    phone_pids(inst, procs).into_iter().map(|p| (p, read(&format!("/proc/{p}/cmdline")))).collect()
+}
+
 /// The Linux pids of an app's process(es) on the phone: its executable (or arm64host loading it) by path
-fn app_pids(app: &Value, pids: &[u32]) -> Vec<u32> {
+fn app_pids(app: &Value, cmdlines: &[(u32, String)]) -> Vec<u32> {
     let exe = app["CFBundleExecutable"].as_str().unwrap_or("");
     let path = linux_path(app["Path"].as_str().unwrap_or(""));
     if exe.is_empty() || path.is_empty() {
         return vec![];
     }
     let tail = format!("/{exe}");
-    pids.iter()
-        .copied()
-        .filter(|p| {
-            let cl = read(&format!("/proc/{p}/cmdline"));
+    let matches = |arg: &str| arg.ends_with(&tail) && arg.contains(&path);
+    cmdlines
+        .iter()
+        .filter_map(|(pid, cl)| {
             let mut a = cl.split('\0');
             let a0 = a.next().unwrap_or("");
-            (a0.ends_with(&tail) && a0.contains(&path)) || (a0.ends_with("/arm64host") && a.next().is_some_and(|x| x.ends_with(&tail) && x.contains(&path)))
+            (matches(a0) || (a0.ends_with("/arm64host") && a.next().is_some_and(matches))).then_some(*pid)
         })
         .collect()
 }
@@ -433,12 +438,12 @@ pub fn states(inst: &Instance, bundle: Option<&str>) -> Result<AppStates> {
     let btime: f64 = read("/proc/stat").lines().find_map(|l| l.strip_prefix("btime ")).and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
     let procs = scan();
-    let pids = phone_pids(inst, &procs);
+    let cmdlines = phone_cmdlines(inst, &procs);
     let want: Vec<String> = match bundle {
         Some(b) => vec![b.to_string()],
         None => apps.keys().cloned().collect(),
     };
-    let found: Vec<(String, Vec<u32>)> = want.iter().map(|b| (b.clone(), apps.get(b).map(|a| app_pids(a, &pids)).unwrap_or_default())).collect();
+    let found: Vec<(String, Vec<u32>)> = want.iter().map(|b| (b.clone(), apps.get(b).map(|a| app_pids(a, &cmdlines)).unwrap_or_default())).collect();
     // CPU over a short window
     let all: Vec<u32> = found.iter().flat_map(|f| f.1.iter().copied()).collect();
     let t0 = sample(&procs, &all);
@@ -603,7 +608,7 @@ pub fn kill_app(inst: &Instance, bundle: &str) -> Result<Vec<u32>> {
     let apps = installed(inst)?;
     let app = apps.get(bundle).ok_or_else(|| anyhow::anyhow!("{bundle} is not installed on {}", inst.name))?;
     let procs = scan();
-    let hp = app_pids(app, &phone_pids(inst, &procs));
+    let hp = app_pids(app, &phone_cmdlines(inst, &procs));
     anyhow::ensure!(!hp.is_empty(), "{bundle} is not running");
     let pids: Vec<u32> = hp.iter().map(|p| ns_pid(*p)).collect();
     let targets: Vec<_> = hp.iter().map(|&pid| ProcId { pid, start: procs[&pid].start }).collect();
@@ -648,6 +653,26 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_pids_match_the_bundle_and_executable_in_one_snapshot() {
+        let cmds = vec![
+            (1, "/apps/A.app/Run\0--flag\0".into()),
+            (2, "/bin/arm64host\0/Volumes/SystemRoot/apps/A.app/Run\0".into()),
+            (3, "/apps/B.app/Run\0/apps/A.app/Run\0".into()),
+            (4, "/apps/A.app/Runner\0".into()),
+            (5, "/bin/arm64host\0/apps/B.app/Run\0/apps/A.app/Run\0".into()),
+            (6, String::new()),
+            (7, "/bin/arm64host\0\0/apps/A.app/Run\0".into()),
+            (8, "/apps/C.app/arm64host\0--flag\0".into()),
+        ];
+        let app = |path: &str| json!({"Path": path, "CFBundleExecutable": "Run"});
+        assert_eq!(app_pids(&app("/private/Volumes/SystemRoot/apps/A.app"), &cmds), [1, 2]);
+        assert_eq!(app_pids(&app("/apps/B.app"), &cmds), [3, 5]);
+        assert_eq!(app_pids(&json!({"Path": "/apps/C.app", "CFBundleExecutable": "arm64host"}), &cmds), [8]);
+        assert!(app_pids(&app(""), &cmds).is_empty());
+        assert!(app_pids(&json!({"Path": "/apps/A.app"}), &cmds).is_empty());
+    }
 
     #[test]
     fn scan_rows_give_the_process_identity() {
