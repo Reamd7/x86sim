@@ -220,7 +220,7 @@ build_dyld() {
 	UNITS=$(for s in $SRCS "$@"; do [ -f "$S/$s" ] && echo "$s"; done)
 
 	# Compile in parallel
-	"$CXX" $CXXFLAGS -c "$X/linux/dsc-builder/linux_support.cpp" -o "$O/linux_support.o"
+	for f in linux_support hostdylib; do "$CXX" $CXXFLAGS -c "$X/linux/dsc-builder/$f.cpp" -o "$O/$f.o"; done
 	printf '%s\n' $UNITS | xargs -P "$JOBS" -I {} sh -c '
 		s="$1"; o="$2/$(printf "%s" "$s" | tr "/" "_").o"
 		exec "$3" $4 -c "$5/$s" -o "$o"
@@ -231,7 +231,7 @@ build_dyld() {
 }
 build_dyld "$SRC" x86sim-dsc-builder
 build_dyld "$SRC1323" x86sim-dsc-builder-1323 \
-	mach_o/Header.cpp mach_o_writer/HeaderWriter.cpp common/Cksum.cpp cache_builder/x86sim_hostdylib.cpp
+	mach_o/Header.cpp mach_o_writer/HeaderWriter.cpp common/Cksum.cpp
 
 T=$DEST.tmp$$
 rm -rf "$T"
@@ -244,7 +244,8 @@ strip --strip-unneeded -o "$T/x86sim-dsc-builder-1323" "$WORK/x86sim-dsc-builder
 	echo "  - Apple dyld ($DYLD_TAG and $DYLD1323_TAG), Apple XNU ($XNU_TAG) and cctools ($CCTOOLS_TAG) headers: APSL-2.0"
 	echo "  - LLVM libunwind compact_unwind_encoding.h ($LLVM_TAG): Apache-2.0 WITH LLVM-exception"
 	echo "  - swift-corelibs-libdispatch BlocksRuntime ($DISPATCH_TAG): Apache-2.0"
-	echo "  - Linux compatibility shims and SHA-1/256/384 (linux/dsc-builder/): GPL-3.0-or-later"
+	echo "  - Linux compatibility shims, SHA-1/256/384 and host-dylib placeholders (linux/dsc-builder/): GPL-3.0-or-later,"
+	echo "    except hostdylib.cpp's export lists, from Apple's dyld-1378: APSL-2.0"
 	echo
 	echo "==== dyld ($DYLD_TAG): APPLE_LICENSE"
 	cat "$SRC/APPLE_LICENSE"

@@ -145,7 +145,7 @@ index d615d15..07854eb 100644
      // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
      InputDylibFileSize(int32_t) = delete;
 diff --git a/cache_builder/mrm_shared_cache_builder.cpp b/cache_builder/mrm_shared_cache_builder.cpp
-index 19e0488..f86b476 100644
+index 19e0488..e1330b9 100644
 --- a/cache_builder/mrm_shared_cache_builder.cpp
 +++ b/cache_builder/mrm_shared_cache_builder.cpp
 @@ -42,7 +42,9 @@
@@ -158,436 +158,35 @@ index 19e0488..f86b476 100644
  
  // other_tools
  #include "FileUtils.h"
-@@ -54,6 +56,12 @@
- #include "NewSharedCacheBuilder.h"
- #include "Error.h"
- #include "SharedCacheLinker.h"
-+#include "ExportsTrieWriter.h"
-+#include "Symbol.h"
-+#include <mach-o/loader.h>
-+#include <mach-o/nlist.h>
-+#include <mach-o/fixup-chains.h>
-+#include <CommonCrypto/CommonDigest.h>
- 
- 
- 
-@@ -751,8 +759,10 @@ static bool createBuilders(struct MRMSharedCacheBuilder* builder)
-     return true;
+@@ -2615,6 +2617,10 @@ static std::span<const uint8_t> synthesizeHostDylib(CString installName, mach_o:
+     return std::span<const uint8_t>((const uint8_t*)nullptr, 0);
  }
  
--#if !BUILDING_SIM_CACHE_BUILDER
-+#if 1 // x86sim_synthesize_host_dylib
- static const char* const libPlatformExports[] = {
-+    "___libplatform_init",
-+    "_sys_cache_control",
-     "_OSAtomicAdd64",
-     "_OSAtomicCompareAndSwapLong",
-     "_OSAtomicDecrement32Barrier",
-@@ -2532,24 +2542,115 @@ static const char* const libKernelExports[] = {
- };
- 
- 
-+static uint64_t readUleb128Host(const uint8_t*& p, const uint8_t* end)
-+{
-+    uint64_t result = 0;
-+    int bit = 0;
-+    while ( p < end ) {
-+        uint8_t b = *p++;
-+        result |= (uint64_t)(b & 0x7f) << bit;
-+        if ( (b & 0x80) == 0 ) break;
-+        bit += 7;
-+    }
-+    return result;
-+}
++#else // x86sim: made without Apple's linker, by linux/dsc-builder/hostdylib.cpp
++std::span<const uint8_t> synthesizeHostDylib(CString installName, mach_o::Architecture arch, mach_o::Platform platform);
++#endif // !BUILDING_SIM_CACHE_BUILDER
 +
-+static void walkHostExportsTrie(const uint8_t* start, const uint8_t* end, const uint8_t* p,
-+                                std::string& prefix, std::vector<std::string>& out)
-+{
-+    if ( p >= end ) return;
-+    uint64_t termSize = readUleb128Host(p, end);
-+    if ( termSize != 0 && !prefix.empty() ) {
-+        out.push_back(prefix);
-+    }
-+    p += termSize;
-+    if ( p >= end ) return;
-+    uint8_t childCount = *p++;
-+    for ( uint8_t i = 0; i < childCount && p < end; ++i ) {
-+        size_t prevLen = prefix.size();
-+        while ( p < end && *p != 0 ) prefix.push_back((char)*p++);
-+        if ( p < end ) ++p; // NUL
-+        uint64_t childOff = readUleb128Host(p, end);
-+        if ( start + childOff < end )
-+            walkHostExportsTrie(start, end, start + childOff, prefix, out);
-+        prefix.resize(prevLen);
-+    }
-+}
-+
-+static void readMachOExportsFromFile(const std::string& filePath, std::vector<std::string>& out)
-+{
-+    int fd = ::open(filePath.c_str(), O_RDONLY);
-+    if ( fd < 0 ) return;
-+    struct stat st{};
-+    if ( ::fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(mach_header_64) ) { ::close(fd); return; }
-+    std::vector<uint8_t> buf((size_t)st.st_size);
-+    if ( ::pread(fd, buf.data(), buf.size(), 0) != (ssize_t)buf.size() ) { ::close(fd); return; }
-+    ::close(fd);
-+
-+    const uint8_t* slice = buf.data();
-+    size_t sliceSize = buf.size();
-+    uint32_t magic = 0;
-+    memcpy(&magic, slice, 4);
-+    if ( magic == FAT_CIGAM || magic == FAT_MAGIC ) {
-+        auto swap32 = [magic](uint32_t v) { return (magic == FAT_CIGAM) ? __builtin_bswap32(v) : v; };
-+        const auto* fh = (const fat_header*)slice;
-+        uint32_t nfat = swap32(fh->nfat_arch);
-+        const auto* fa = (const fat_arch*)(fh + 1);
-+        for ( uint32_t i = 0; i < nfat; ++i ) {
-+            uint32_t off = swap32(fa[i].offset);
-+            uint32_t sz  = swap32(fa[i].size);
-+            if ( off + sizeof(mach_header_64) <= buf.size() && off + sz <= buf.size() ) {
-+                uint32_t m2 = 0;
-+                memcpy(&m2, buf.data() + off, 4);
-+                if ( m2 == MH_MAGIC_64 ) { slice = buf.data() + off; sliceSize = sz; break; }
-+            }
-+        }
-+    }
-+    memcpy(&magic, slice, 4);
-+    if ( magic != MH_MAGIC_64 ) return;
-+    const auto* mh = (const mach_header_64*)slice;
-+    const uint8_t* lc = slice + sizeof(mach_header_64);
-+    uint32_t expOff = 0, expSize = 0;
-+    for ( uint32_t i = 0; i < mh->ncmds; ++i ) {
-+        if ( lc + sizeof(load_command) > slice + sliceSize ) break;
-+        const auto* cmd = (const load_command*)lc;
-+        if ( cmd->cmdsize < sizeof(load_command) || lc + cmd->cmdsize > slice + sliceSize ) break;
-+        if ( cmd->cmd == LC_DYLD_EXPORTS_TRIE ) {
-+            const auto* ld = (const linkedit_data_command*)lc;
-+            expOff = ld->dataoff; expSize = ld->datasize;
-+        } else if ( (cmd->cmd == LC_DYLD_INFO || cmd->cmd == LC_DYLD_INFO_ONLY) && expSize == 0 ) {
-+            const auto* di = (const dyld_info_command*)lc;
-+            expOff = di->export_off; expSize = di->export_size;
-+        }
-+        lc += cmd->cmdsize;
-+    }
-+    if ( expSize > 0 && (uint64_t)expOff + expSize <= sliceSize ) {
-+        std::string prefix;
-+        walkHostExportsTrie(slice + expOff, slice + expOff + expSize, slice + expOff, prefix, out);
-+    }
-+}
-+
- // look for what symbols are exported by /usr/lib/system/libsystem_blah.dylib on host
--static void getHostDylibExports(CString path, std::vector<CString>& symbols)
-+static void getHostDylibExports(CString path, std::vector<std::string>& symbols)
- {
-+    std::vector<std::string> raw;
-     if ( path == "/usr/lib/system/libsystem_platform.dylib" ) {
--        for ( const char* sym : libPlatformExports ) {
--            symbols.push_back(sym);
--        }
-+        for ( const char* sym : libPlatformExports ) raw.emplace_back(sym);
-     }
-     else if ( path == "/usr/lib/system/libsystem_pthread.dylib" ) {
--        for ( const char* sym : libPthreadExports ) {
--            symbols.push_back(sym);
--        }
-+        for ( const char* sym : libPthreadExports ) raw.emplace_back(sym);
-     }
-     else if ( path == "/usr/lib/system/libsystem_kernel.dylib" ) {
--        for ( const char* sym : libKernelExports ) {
--            symbols.push_back(sym);
--        }
-+        for ( const char* sym : libKernelExports ) raw.emplace_back(sym);
-+    }
-+    if ( const char* hostDir = getenv("X86SIM_DSC_HOST_LIBS_DIR"); hostDir && hostDir[0] ) {
-+        const char* base = strrchr(path.c_str(), '/');
-+        base = base ? (base + 1) : path.c_str();
-+        readMachOExportsFromFile(std::string(hostDir) + "/" + base, raw);
-     }
-+    std::sort(raw.begin(), raw.end());
-+    raw.erase(std::unique(raw.begin(), raw.end()), raw.end());
-+    symbols = std::move(raw);
- }
- 
- static std::string makeJsonDylib(CString installName, std::vector<CString> exportedNames, mach_o::Architecture arch, mach_o::Platform platform)
-@@ -2583,36 +2684,243 @@ static std::string makeJsonDylib(CString installName, std::vector<CString> expor
- 
- static std::span<const uint8_t> synthesizeHostDylib(CString installName, mach_o::Architecture arch, mach_o::Platform platform)
- {
--    std::vector<CString> exportedNames;
-+    std::vector<std::string> exportedNames;
-     getHostDylibExports(installName, exportedNames);
- 
--    // TODO: support in-memory file buffer
--    std::string outPath;
--    if ( const char* dir = ::getenv("TMPDIR") ) {
--        if ( ::access(dir, W_OK) == 0 ) {
--            outPath = dir;
--            outPath += "/";
--        }
-+    const uint64_t pageSize = arch.sameCpu(mach_o::Architecture::x86_64) ? 0x1000ULL : 0x4000ULL;
-+    const uint64_t codeOff  = 0x1000ULL;
-+    const uint32_t insnSize = 4;
-+    const uint64_t codeSize = (uint64_t)exportedNames.size() * insnSize;
-+    const uint64_t textSize = (codeOff + codeSize + pageSize - 1) & ~(pageSize - 1);
-+
-+    // Build exports trie via mach_o::ExportsTrieWriter
-+    std::vector<mach_o::Symbol> syms;
-+    syms.reserve(exportedNames.size());
-+    for (size_t i = 0; i < exportedNames.size(); ++i) {
-+        syms.push_back(mach_o::Symbol::makeRegularExport(CString(exportedNames[i].c_str()), codeOff + i * insnSize, 1, false, false));
-+    }
-+    mach_o::ExportsTrieWriter trieWriter(syms, true, true);
-+    size_t trieSize = 0;
-+    const uint8_t* triePtr = trieWriter.bytes(trieSize);
-+    const uint64_t trieSizeAligned = (trieSize + 7) & ~7ULL;
-+
-+    // Build empty LC_DYLD_CHAINED_FIXUPS payload (header + seg_count=2 with zero starts)
-+    struct {
-+        dyld_chained_fixups_header hdr;
-+        uint32_t seg_count;
-+        uint32_t seg_info_offset[2];
-+    } chainedFixups = {};
-+    chainedFixups.hdr.fixups_version = 0;
-+    chainedFixups.hdr.starts_offset  = sizeof(dyld_chained_fixups_header);
-+    chainedFixups.hdr.imports_offset = sizeof(chainedFixups);
-+    chainedFixups.hdr.symbols_offset = sizeof(chainedFixups);
-+    chainedFixups.hdr.imports_count  = 0;
-+    chainedFixups.hdr.imports_format = DYLD_CHAINED_IMPORT;
-+    chainedFixups.hdr.symbols_format = 0;
-+    chainedFixups.seg_count = 2;
-+
-+    // Build LC_SEGMENT_SPLIT_INFO (v2 empty: 0x7f, 0x00 padded to 8 bytes)
-+    uint8_t splitSegBytes[8] = { 0x7f, 0, 0, 0, 0, 0, 0, 0 };
-+
-+    // Build nlist_64 + strtab
-+    std::vector<struct nlist_64> nlists;
-+    nlists.reserve(exportedNames.size());
-+    std::string strtab;
-+    strtab.push_back('\0');
-+    for (size_t i = 0; i < exportedNames.size(); ++i) {
-+        struct nlist_64 nl = {};
-+        nl.n_un.n_strx = (uint32_t)strtab.size();
-+        nl.n_type = N_SECT | N_EXT;
-+        nl.n_sect = 1;
-+        nl.n_desc = 0;
-+        nl.n_value = codeOff + i * insnSize;
-+        nlists.push_back(nl);
-+        strtab.append(exportedNames[i].c_str());
-+        strtab.push_back('\0');
-+    }
-+    while (strtab.size() & 7) strtab.push_back('\0');
-+
-+    // LINKEDIT layout
-+    const uint64_t leOff = textSize;
-+    uint64_t curLe = leOff;
-+    const uint64_t fixOff   = curLe; curLe += sizeof(chainedFixups);
-+    const uint64_t splitOff = curLe; curLe += sizeof(splitSegBytes);
-+    const uint64_t expOff   = curLe; curLe += trieSizeAligned;
-+    const uint64_t symOff   = curLe; curLe += nlists.size() * sizeof(struct nlist_64);
-+    const uint64_t strOff   = curLe; curLe += strtab.size();
-+    const uint64_t leFileSize = curLe - leOff;
-+    const uint64_t leVmSize   = (leFileSize + pageSize - 1) & ~(pageSize - 1);
-+    const uint64_t totalSize  = leOff + leFileSize;
-+
-+    // Allocate persistent buffer (kept for duration of build)
-+    uint8_t* buf = (uint8_t*)calloc(1, totalSize);
-+
-+    // Fill __text with arm64 RET (0xD65F03C0) or x86_64 RET (0xC3909090)
-+    uint32_t retInsn = arch.sameCpu(mach_o::Architecture::x86_64) ? 0x909090C3u : 0xD65F03C0u;
-+    for (size_t i = 0; i < exportedNames.size(); ++i) {
-+        memcpy(buf + codeOff + i * 4, &retInsn, 4);
-+    }
-+
-+    // Copy LINKEDIT payloads
-+    memcpy(buf + fixOff, &chainedFixups, sizeof(chainedFixups));
-+    memcpy(buf + splitOff, splitSegBytes, sizeof(splitSegBytes));
-+    memcpy(buf + expOff, triePtr, trieSize);
-+    memcpy(buf + symOff, nlists.data(), nlists.size() * sizeof(struct nlist_64));
-+    memcpy(buf + strOff, strtab.data(), strtab.size());
-+
-+    // Write load commands
-+    uint8_t* lc = buf + sizeof(struct mach_header_64);
-+    uint32_t ncmds = 0;
-+    size_t uuidOff = 0;
-+    auto pushLC = [&](const void* src, size_t sz) {
-+        memcpy(lc, src, sz);
-+        lc += sz;
-+        ++ncmds;
-+    };
-+
-+    // 1. __TEXT + __text
-+    {
-+        struct { struct segment_command_64 seg; struct section_64 sect; } s = {};
-+        s.seg.cmd = LC_SEGMENT_64;
-+        s.seg.cmdsize = sizeof(s);
-+        strcpy(s.seg.segname, "__TEXT");
-+        s.seg.vmaddr = 0;
-+        s.seg.vmsize = textSize;
-+        s.seg.fileoff = 0;
-+        s.seg.filesize = textSize;
-+        s.seg.maxprot = VM_PROT_READ | VM_PROT_EXECUTE;
-+        s.seg.initprot = VM_PROT_READ | VM_PROT_EXECUTE;
-+        s.seg.nsects = 1;
-+        strcpy(s.sect.sectname, "__text");
-+        strcpy(s.sect.segname, "__TEXT");
-+        s.sect.addr = codeOff;
-+        s.sect.size = codeSize;
-+        s.sect.offset = (uint32_t)codeOff;
-+        s.sect.align = 2;
-+        s.sect.flags = S_REGULAR | S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS;
-+        pushLC(&s, sizeof(s));
-+    }
-+    // 2. __LINKEDIT
-+    {
-+        struct segment_command_64 seg = {};
-+        seg.cmd = LC_SEGMENT_64;
-+        seg.cmdsize = sizeof(seg);
-+        strcpy(seg.segname, "__LINKEDIT");
-+        seg.vmaddr = textSize;
-+        seg.vmsize = leVmSize;
-+        seg.fileoff = leOff;
-+        seg.filesize = leFileSize;
-+        seg.maxprot = VM_PROT_READ;
-+        seg.initprot = VM_PROT_READ;
-+        pushLC(&seg, sizeof(seg));
-+    }
-+    // 3. LC_ID_DYLIB
-+    {
-+        size_t nameLen = strlen(installName.c_str()) + 1;
-+        size_t cmdSize = (sizeof(struct dylib_command) + nameLen + 7) & ~7ULL;
-+        std::vector<uint8_t> tmp(cmdSize, 0);
-+        auto* dc = (struct dylib_command*)tmp.data();
-+        dc->cmd = LC_ID_DYLIB;
-+        dc->cmdsize = (uint32_t)cmdSize;
-+        dc->dylib.name.offset = sizeof(struct dylib_command);
-+        dc->dylib.timestamp = 2;
-+        dc->dylib.current_version = 0x00010000;
-+        dc->dylib.compatibility_version = 0x00010000;
-+        memcpy(tmp.data() + sizeof(struct dylib_command), installName.c_str(), nameLen);
-+        pushLC(tmp.data(), cmdSize);
-     }
--    if ( outPath.empty() )
--        outPath = "/tmp/";
--    outPath += installName.leafName();
--    outPath += "-XXXXXX";
--
--    int outFileFd = ::mkstemp(outPath.data());
--    close(outFileFd);
--
--    std::string jsonData = makeJsonDylib(installName, exportedNames, arch, platform);
--    //printf("LOG: json: %s\n", jsonData.c_str());
--    const char* err = ldMakeDylibFromJSON(jsonData, {}, outPath.c_str());
--    if ( err == nullptr ) {
--        size_t mappedSize;
--        const void* mappedFile = mapFileReadOnly(outPath.c_str(), mappedSize);
--        ::unlink(outPath.c_str());
--        return std::span<const uint8_t>((const uint8_t*)mappedFile, mappedSize);
-+    // 3b. LC_DYLD_CHAINED_FIXUPS
-+    {
-+        struct linkedit_data_command ld = {};
-+        ld.cmd = LC_DYLD_CHAINED_FIXUPS;
-+        ld.cmdsize = sizeof(ld);
-+        ld.dataoff = (uint32_t)fixOff;
-+        ld.datasize = sizeof(chainedFixups);
-+        pushLC(&ld, sizeof(ld));
-+    }
-+    // 4. LC_DYLD_EXPORTS_TRIE
-+    {
-+        struct linkedit_data_command ld = {};
-+        ld.cmd = LC_DYLD_EXPORTS_TRIE;
-+        ld.cmdsize = sizeof(ld);
-+        ld.dataoff = (uint32_t)expOff;
-+        ld.datasize = (uint32_t)trieSizeAligned;
-+        pushLC(&ld, sizeof(ld));
-+    }
-+    // 5. LC_SEGMENT_SPLIT_INFO
-+    {
-+        struct linkedit_data_command ld = {};
-+        ld.cmd = LC_SEGMENT_SPLIT_INFO;
-+        ld.cmdsize = sizeof(ld);
-+        ld.dataoff = (uint32_t)splitOff;
-+        ld.datasize = sizeof(splitSegBytes);
-+        pushLC(&ld, sizeof(ld));
-+    }
-+    // 6. LC_SYMTAB
-+    {
-+        struct symtab_command st = {};
-+        st.cmd = LC_SYMTAB;
-+        st.cmdsize = sizeof(st);
-+        st.symoff = (uint32_t)symOff;
-+        st.nsyms = (uint32_t)nlists.size();
-+        st.stroff = (uint32_t)strOff;
-+        st.strsize = (uint32_t)strtab.size();
-+        pushLC(&st, sizeof(st));
-+    }
-+    // 7. LC_DYSYMTAB
-+    {
-+        struct dysymtab_command dst = {};
-+        dst.cmd = LC_DYSYMTAB;
-+        dst.cmdsize = sizeof(dst);
-+        dst.iextdefsym = 0;
-+        dst.nextdefsym = (uint32_t)nlists.size();
-+        dst.iundefsym = (uint32_t)nlists.size();
-+        pushLC(&dst, sizeof(dst));
-+    }
-+    // 8. LC_UUID
-+    {
-+        // zero here, then a hash of the whole image (below), as ld makes it: a random one gave every build of the
-+        // same runtime a different cache UUID (the cache's UUID is a digest of its contents)
-+        struct uuid_command uc = {};
-+        uc.cmd = LC_UUID;
-+        uc.cmdsize = sizeof(uc);
-+        uuidOff = (size_t)(lc - buf) + offsetof(struct uuid_command, uuid);
-+        pushLC(&uc, sizeof(uc));
-+    }
-+    // 9. LC_BUILD_VERSION
-+    {
-+        struct build_version_command bv = {};
-+        bv.cmd = LC_BUILD_VERSION;
-+        bv.cmdsize = sizeof(bv);
-+        bv.platform = platform.value();
-+        bv.minos = 0x000f0000;
-+        bv.sdk   = 0x000f0000;
-+        pushLC(&bv, sizeof(bv));
-+    }
-+    // 10. LC_SOURCE_VERSION
-+    {
-+        struct source_version_command sv = {};
-+        sv.cmd = LC_SOURCE_VERSION;
-+        sv.cmdsize = sizeof(sv);
-+        pushLC(&sv, sizeof(sv));
-     }
- 
--    return std::span<const uint8_t>((const uint8_t*)nullptr, 0);
-+    auto* mh = (struct mach_header_64*)buf;
-+    mh->magic = MH_MAGIC_64;
-+    mh->cputype = arch.sameCpu(mach_o::Architecture::x86_64) ? CPU_TYPE_X86_64 : CPU_TYPE_ARM64;
-+    mh->cpusubtype = arch.sameCpu(mach_o::Architecture::x86_64) ? CPU_SUBTYPE_X86_64_ALL : CPU_SUBTYPE_ARM64_ALL;
-+    mh->filetype = MH_DYLIB;
-+    mh->ncmds = ncmds;
-+    mh->sizeofcmds = (uint32_t)(lc - (buf + sizeof(struct mach_header_64)));
-+    mh->flags = MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_NO_REEXPORTED_DYLIBS | MH_APP_EXTENSION_SAFE;
-+
-+    uint8_t digest[CC_SHA256_DIGEST_LENGTH];
-+    CC_SHA256(buf, (CC_LONG)totalSize, digest);
-+    digest[6] = (digest[6] & 0x0F) | 0x30;
-+    digest[8] = (digest[8] & 0x3F) | 0x80;
-+    memcpy(buf + uuidOff, digest, 16);
-+
-+    return std::span<const uint8_t>(buf, totalSize);
- }
- 
  // there are three lib system dylibs where are not part of sim runtime, instead they come from the mac host
-@@ -2641,7 +2949,7 @@ static void runBuilders(struct MRMSharedCacheBuilder* builder)
+ // when building the dyld cache in B&I we synthesize dummy dylibs for this which are patched
+ // into the sim dyld cache at runtime
+@@ -2623,7 +2629,6 @@ static void addHostSimDylib(SharedCacheBuilder* cacheBuilder, const BuildInstanc
+     std::span<const uint8_t> synthBuff = synthesizeHostDylib(path, buildInstance.options->arch, buildInstance.options->platform);
+     cacheBuilder->addFile(synthBuff.data(), synthBuff.size(), path, 0, 0, 0);
+ }
+-#endif // !BUILDING_SIM_CACHE_BUILDER
+ 
+ 
+ static void runBuilders(struct MRMSharedCacheBuilder* builder)
+@@ -2641,7 +2646,7 @@ static void runBuilders(struct MRMSharedCacheBuilder* builder)
          uint64_t startTimeNanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
          while ( true ) {
              cacheBuilder = std::make_unique<SharedCacheBuilder>(*buildInstance.options.get(), builder->fileSystem);
 -#if !BUILDING_SIM_CACHE_BUILDER
-+#if 1 // x86sim_synthesize_host_dylib
++#if 1 // x86sim: the placeholders above
              if ( buildInstance.options->platform.isSimulator() ) {
                  // there are three lib system dylibs where are not part of sim runtime, instead they come from the mac host
                  // when building the dyld cache in B&I we synthesize dummy dylibs for this which are patched
-@@ -2703,7 +3011,10 @@ static void runBuilders(struct MRMSharedCacheBuilder* builder)
+@@ -2703,7 +2708,10 @@ static void runBuilders(struct MRMSharedCacheBuilder* builder)
              std::span<const std::string_view> newEvictedDylibs = cacheBuilder->getEvictedDylibs();
              if ( !newEvictedDylibs.empty() ) {
                  evictedDylibs.insert(evictedDylibs.end(), newEvictedDylibs.begin(), newEvictedDylibs.end());
@@ -599,7 +198,7 @@ index 19e0488..f86b476 100644
                  retryEvictedDylibs = true;
              }
  
-@@ -3029,6 +3340,7 @@ static void calculateDylibsToDelete(struct MRMSharedCacheBuilder* builder)
+@@ -3029,6 +3037,7 @@ static void calculateDylibsToDelete(struct MRMSharedCacheBuilder* builder)
      }
  }
  
@@ -607,7 +206,7 @@ index 19e0488..f86b476 100644
  static bool runSymbolsCacheBuilder(struct MRMSharedCacheBuilder* builder) {
      __block bool success = false;
      builder->runSync(^() {
-@@ -3211,6 +3523,13 @@ static bool runSymbolsCacheBuilder(struct MRMSharedCacheBuilder* builder) {
+@@ -3211,6 +3220,13 @@ static bool runSymbolsCacheBuilder(struct MRMSharedCacheBuilder* builder) {
      return success;
  }
  

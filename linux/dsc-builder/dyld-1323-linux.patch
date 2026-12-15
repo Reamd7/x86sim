@@ -1,4 +1,5 @@
-diff -ruN a/cache_builder/BuilderConfig.h b/cache_builder/BuilderConfig.h
+diff --git a/cache_builder/BuilderConfig.h b/cache_builder/BuilderConfig.h
+index b145065..1fe45ec 100644
 --- a/cache_builder/BuilderConfig.h
 +++ b/cache_builder/BuilderConfig.h
 @@ -33,17 +33,17 @@
@@ -22,10 +23,148 @@ diff -ruN a/cache_builder/BuilderConfig.h b/cache_builder/BuilderConfig.h
  {
      return (1ULL << 30) * v;
  }
-diff -ruN a/cache_builder/mrm_shared_cache_builder.cpp b/cache_builder/mrm_shared_cache_builder.cpp
+diff --git a/cache_builder/NewSharedCacheBuilder.cpp b/cache_builder/NewSharedCacheBuilder.cpp
+index b537bc8..04ad4ea 100644
+--- a/cache_builder/NewSharedCacheBuilder.cpp
++++ b/cache_builder/NewSharedCacheBuilder.cpp
+@@ -944,7 +944,7 @@ void SharedCacheBuilder::verifySelfContained()
+                 // Break weak edges, but only if we haven't seen the dylib.
+                 if ( isWeak && (allDylibs.count(loadPath) == 0) )
+                     return;
+-                if ( isWeak && allowedMissingWeakDylibs.count(loadPath) )
++                static const std::unordered_set<std::string_view> allowedMissingWeakDylibs; if ( isWeak && allowedMissingWeakDylibs.count(loadPath) )
+                     return;
+ 
+                 if ( badDylibs.count(loadPath) ) {
+@@ -9138,6 +9138,7 @@ bool SharedCacheBuilder::reserveSwiftPrespecializedInputFile()
+ 
+ Error SharedCacheBuilder::createSwiftPrespecializedDylib()
+ {
++#if !BUILDING_CACHE_BUILDER_UNIT_TESTS && !BUILDING_SIM_CACHE_BUILDER
+     if ( !shouldBuildSwiftPrespecializedDylib() )
+         return Error::none();
+ 
+@@ -9228,4 +9229,7 @@ Error SharedCacheBuilder::createSwiftPrespecializedDylib()
+         err = Error("Swift prespecialized dylib must use chained fixups");
+ 
+     return std::move(err);
++#else
++    return Error::none();
++#endif // !BUILDING_CACHE_BUILDER_UNIT_TESTS && !BUILDING_SIM_CACHE_BUILDER
+ }
+diff --git a/cache_builder/Types.h b/cache_builder/Types.h
+index e31cc65..68cdca2 100644
+--- a/cache_builder/Types.h
++++ b/cache_builder/Types.h
+@@ -39,6 +39,7 @@ struct VMOffset
+     inline VMOffset(uint64_t value) : value(value) { }
+ #else
+     explicit inline VMOffset(uint64_t value) : value(value) { }
++    explicit inline VMOffset(unsigned long long value) : value((uint64_t)value) { }
+ #endif
+ 
+     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
+@@ -58,6 +59,7 @@ struct VMAddress
+     __attribute__((nodebug))
+     VMAddress() = default;
+     explicit inline VMAddress(uint64_t value) : value(value) { }
++    explicit inline VMAddress(unsigned long long value) : value((uint64_t)value) { }
+ 
+     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
+     VMAddress(int32_t) = delete;
+@@ -79,6 +81,7 @@ struct CacheVMAddress
+     __attribute__((nodebug))
+     CacheVMAddress() = default;
+     explicit inline CacheVMAddress(uint64_t value) : value(value) { }
++    explicit inline CacheVMAddress(unsigned long long value) : value((uint64_t)value) { }
+ 
+     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
+     CacheVMAddress(int32_t) = delete;
+@@ -99,6 +102,7 @@ struct CacheVMSize
+     __attribute__((nodebug))
+     CacheVMSize() = default;
+     explicit inline CacheVMSize(uint64_t value) : value(value) { }
++    explicit inline CacheVMSize(unsigned long long value) : value((uint64_t)value) { }
+ 
+     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
+     CacheVMSize(int32_t) = delete;
+@@ -117,6 +121,7 @@ struct VMOffsetOrCacheVMSize
+     __attribute__((nodebug))
+     VMOffsetOrCacheVMSize() = default;
+     explicit inline VMOffsetOrCacheVMSize(uint64_t value) : value(value) { }
++    explicit inline VMOffsetOrCacheVMSize(unsigned long long value) : value((uint64_t)value) { }
+ 
+     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
+     VMOffsetOrCacheVMSize(int32_t) = delete;
+@@ -145,6 +150,7 @@ struct CacheFileSize
+     __attribute__((nodebug))
+     CacheFileSize() = default;
+     explicit inline CacheFileSize(uint64_t value) : value(value) { }
++    explicit inline CacheFileSize(unsigned long long value) : value((uint64_t)value) { }
+ 
+     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
+     CacheFileSize(int32_t) = delete;
+@@ -163,6 +169,7 @@ struct CacheFileOffset
+     __attribute__((nodebug))
+     CacheFileOffset() = default;
+     explicit inline CacheFileOffset(uint64_t value) : value(value) { }
++    explicit inline CacheFileOffset(unsigned long long value) : value((uint64_t)value) { }
+ 
+     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
+     CacheFileOffset(int32_t) = delete;
+@@ -182,6 +189,7 @@ struct InputDylibVMAddress
+     __attribute__((nodebug))
+     InputDylibVMAddress() = default;
+     explicit inline InputDylibVMAddress(uint64_t value) : value(value) { }
++    explicit inline InputDylibVMAddress(unsigned long long value) : value((uint64_t)value) { }
+ 
+     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
+     InputDylibVMAddress(int32_t) = delete;
+@@ -200,6 +208,7 @@ struct InputDylibVMSize
+     __attribute__((nodebug))
+     InputDylibVMSize() = default;
+     explicit inline InputDylibVMSize(uint64_t value) : value(value) { }
++    explicit inline InputDylibVMSize(unsigned long long value) : value((uint64_t)value) { }
+ 
+     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
+     InputDylibVMSize(int32_t) = delete;
+@@ -218,6 +227,7 @@ struct InputDylibVMOffset
+     __attribute__((nodebug))
+     InputDylibVMOffset() = default;
+     explicit inline InputDylibVMOffset(uint64_t value) : value(value) { }
++    explicit inline InputDylibVMOffset(unsigned long long value) : value((uint64_t)value) { }
+ 
+     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
+     InputDylibVMOffset(int32_t) = delete;
+@@ -237,6 +247,7 @@ struct InputDylibVMOffsetOrVMSize
+     __attribute__((nodebug))
+     InputDylibVMOffsetOrVMSize() = default;
+     explicit inline InputDylibVMOffsetOrVMSize(uint64_t value) : value(value) { }
++    explicit inline InputDylibVMOffsetOrVMSize(unsigned long long value) : value((uint64_t)value) { }
+ 
+     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
+     InputDylibVMOffsetOrVMSize(int32_t) = delete;
+@@ -270,6 +281,7 @@ struct InputDylibFileOffset
+     __attribute__((nodebug))
+     InputDylibFileOffset() = default;
+     explicit inline InputDylibFileOffset(uint64_t value) : value(value) { }
++    explicit inline InputDylibFileOffset(unsigned long long value) : value((uint64_t)value) { }
+ 
+     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
+     InputDylibFileOffset(int32_t) = delete;
+@@ -288,6 +300,7 @@ struct InputDylibFileSize
+     __attribute__((nodebug))
+     InputDylibFileSize() = default;
+     explicit inline InputDylibFileSize(uint64_t value) : value(value) { }
++    explicit inline InputDylibFileSize(unsigned long long value) : value((uint64_t)value) { }
+ 
+     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
+     InputDylibFileSize(int32_t) = delete;
+diff --git a/cache_builder/mrm_shared_cache_builder.cpp b/cache_builder/mrm_shared_cache_builder.cpp
+index 5debb8e..70fa567 100644
 --- a/cache_builder/mrm_shared_cache_builder.cpp
 +++ b/cache_builder/mrm_shared_cache_builder.cpp
-@@ -739,7 +739,10 @@
+@@ -739,7 +739,10 @@ static void runBuilders(struct MRMSharedCacheBuilder* builder)
              std::span<const std::string_view> newEvictedDylibs = cacheBuilder->getEvictedDylibs();
              if ( !newEvictedDylibs.empty() ) {
                  evictedDylibs.insert(evictedDylibs.end(), newEvictedDylibs.begin(), newEvictedDylibs.end());
@@ -37,7 +176,7 @@ diff -ruN a/cache_builder/mrm_shared_cache_builder.cpp b/cache_builder/mrm_share
                  retryEvictedDylibs = true;
              }
  
-@@ -1090,6 +1093,7 @@
+@@ -1090,6 +1093,7 @@ static void calculateDylibsToDelete(struct MRMSharedCacheBuilder* builder)
      }
  }
  
@@ -45,7 +184,7 @@ diff -ruN a/cache_builder/mrm_shared_cache_builder.cpp b/cache_builder/mrm_share
  static bool runSymbolsCacheBuilder(struct MRMSharedCacheBuilder* builder) {
      __block bool success = false;
      builder->runSync(^() {
-@@ -1269,6 +1273,13 @@
+@@ -1269,6 +1273,13 @@ static bool runSymbolsCacheBuilder(struct MRMSharedCacheBuilder* builder) {
  }
  
  
@@ -59,153 +198,20 @@ diff -ruN a/cache_builder/mrm_shared_cache_builder.cpp b/cache_builder/mrm_share
  bool runSharedCacheBuilder(struct MRMSharedCacheBuilder* builder) {
      if ( builder->options->disposition == SymbolsCache )
          return runSymbolsCacheBuilder(builder);
-diff -ruN a/cache_builder/NewSharedCacheBuilder.cpp b/cache_builder/NewSharedCacheBuilder.cpp
---- a/cache_builder/NewSharedCacheBuilder.cpp
-+++ b/cache_builder/NewSharedCacheBuilder.cpp
-@@ -944,7 +944,7 @@
-                 // Break weak edges, but only if we haven't seen the dylib.
-                 if ( isWeak && (allDylibs.count(loadPath) == 0) )
-                     return;
--                if ( isWeak && allowedMissingWeakDylibs.count(loadPath) )
-+                static const std::unordered_set<std::string_view> allowedMissingWeakDylibs; if ( isWeak && allowedMissingWeakDylibs.count(loadPath) )
-                     return;
- 
-                 if ( badDylibs.count(loadPath) ) {
-@@ -9138,6 +9138,7 @@
- 
- Error SharedCacheBuilder::createSwiftPrespecializedDylib()
- {
-+#if !BUILDING_CACHE_BUILDER_UNIT_TESTS && !BUILDING_SIM_CACHE_BUILDER
-     if ( !shouldBuildSwiftPrespecializedDylib() )
-         return Error::none();
- 
-@@ -9228,4 +9229,7 @@
-         err = Error("Swift prespecialized dylib must use chained fixups");
- 
-     return std::move(err);
-+#else
-+    return Error::none();
-+#endif // !BUILDING_CACHE_BUILDER_UNIT_TESTS && !BUILDING_SIM_CACHE_BUILDER
- }
-diff -ruN a/cache_builder/Types.h b/cache_builder/Types.h
---- a/cache_builder/Types.h
-+++ b/cache_builder/Types.h
-@@ -39,6 +39,7 @@
-     inline VMOffset(uint64_t value) : value(value) { }
- #else
-     explicit inline VMOffset(uint64_t value) : value(value) { }
-+    explicit inline VMOffset(unsigned long long value) : value((uint64_t)value) { }
- #endif
- 
-     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
-@@ -58,6 +59,7 @@
-     __attribute__((nodebug))
-     VMAddress() = default;
-     explicit inline VMAddress(uint64_t value) : value(value) { }
-+    explicit inline VMAddress(unsigned long long value) : value((uint64_t)value) { }
- 
-     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
-     VMAddress(int32_t) = delete;
-@@ -79,6 +81,7 @@
-     __attribute__((nodebug))
-     CacheVMAddress() = default;
-     explicit inline CacheVMAddress(uint64_t value) : value(value) { }
-+    explicit inline CacheVMAddress(unsigned long long value) : value((uint64_t)value) { }
- 
-     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
-     CacheVMAddress(int32_t) = delete;
-@@ -99,6 +102,7 @@
-     __attribute__((nodebug))
-     CacheVMSize() = default;
-     explicit inline CacheVMSize(uint64_t value) : value(value) { }
-+    explicit inline CacheVMSize(unsigned long long value) : value((uint64_t)value) { }
- 
-     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
-     CacheVMSize(int32_t) = delete;
-@@ -117,6 +121,7 @@
-     __attribute__((nodebug))
-     VMOffsetOrCacheVMSize() = default;
-     explicit inline VMOffsetOrCacheVMSize(uint64_t value) : value(value) { }
-+    explicit inline VMOffsetOrCacheVMSize(unsigned long long value) : value((uint64_t)value) { }
- 
-     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
-     VMOffsetOrCacheVMSize(int32_t) = delete;
-@@ -145,6 +150,7 @@
-     __attribute__((nodebug))
-     CacheFileSize() = default;
-     explicit inline CacheFileSize(uint64_t value) : value(value) { }
-+    explicit inline CacheFileSize(unsigned long long value) : value((uint64_t)value) { }
- 
-     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
-     CacheFileSize(int32_t) = delete;
-@@ -163,6 +169,7 @@
-     __attribute__((nodebug))
-     CacheFileOffset() = default;
-     explicit inline CacheFileOffset(uint64_t value) : value(value) { }
-+    explicit inline CacheFileOffset(unsigned long long value) : value((uint64_t)value) { }
- 
-     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
-     CacheFileOffset(int32_t) = delete;
-@@ -182,6 +189,7 @@
-     __attribute__((nodebug))
-     InputDylibVMAddress() = default;
-     explicit inline InputDylibVMAddress(uint64_t value) : value(value) { }
-+    explicit inline InputDylibVMAddress(unsigned long long value) : value((uint64_t)value) { }
- 
-     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
-     InputDylibVMAddress(int32_t) = delete;
-@@ -200,6 +208,7 @@
-     __attribute__((nodebug))
-     InputDylibVMSize() = default;
-     explicit inline InputDylibVMSize(uint64_t value) : value(value) { }
-+    explicit inline InputDylibVMSize(unsigned long long value) : value((uint64_t)value) { }
- 
-     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
-     InputDylibVMSize(int32_t) = delete;
-@@ -218,6 +227,7 @@
-     __attribute__((nodebug))
-     InputDylibVMOffset() = default;
-     explicit inline InputDylibVMOffset(uint64_t value) : value(value) { }
-+    explicit inline InputDylibVMOffset(unsigned long long value) : value((uint64_t)value) { }
- 
-     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
-     InputDylibVMOffset(int32_t) = delete;
-@@ -237,6 +247,7 @@
-     __attribute__((nodebug))
-     InputDylibVMOffsetOrVMSize() = default;
-     explicit inline InputDylibVMOffsetOrVMSize(uint64_t value) : value(value) { }
-+    explicit inline InputDylibVMOffsetOrVMSize(unsigned long long value) : value((uint64_t)value) { }
- 
-     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
-     InputDylibVMOffsetOrVMSize(int32_t) = delete;
-@@ -270,6 +281,7 @@
-     __attribute__((nodebug))
-     InputDylibFileOffset() = default;
-     explicit inline InputDylibFileOffset(uint64_t value) : value(value) { }
-+    explicit inline InputDylibFileOffset(unsigned long long value) : value((uint64_t)value) { }
- 
-     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
-     InputDylibFileOffset(int32_t) = delete;
-@@ -288,6 +300,7 @@
-     __attribute__((nodebug))
-     InputDylibFileSize() = default;
-     explicit inline InputDylibFileSize(uint64_t value) : value(value) { }
-+    explicit inline InputDylibFileSize(unsigned long long value) : value((uint64_t)value) { }
- 
-     // Don't allow implicit int32_t cosntruction, as it will promote to uint64_t incorrectly
-     InputDylibFileSize(int32_t) = delete;
-diff -ruN a/cache_builder/update_dyld_sim_shared_cache.cpp b/cache_builder/update_dyld_sim_shared_cache.cpp
+diff --git a/cache_builder/update_dyld_sim_shared_cache.cpp b/cache_builder/update_dyld_sim_shared_cache.cpp
+index 45bfac7..37d1650 100644
 --- a/cache_builder/update_dyld_sim_shared_cache.cpp
 +++ b/cache_builder/update_dyld_sim_shared_cache.cpp
-@@ -31,6 +31,7 @@
+@@ -31,6 +31,8 @@
  #include "StringUtils.h"
  #include "MachOFile.h"
  #include "mrm_shared_cache_builder.h"
-+#include "x86sim_hostdylib.h"
++// x86sim: linux/dsc-builder/hostdylib.cpp (also in the dyld-1378 builder)
++std::span<const uint8_t> synthesizeHostDylib(CString installName, mach_o::Architecture arch, mach_o::Platform platform);
  
  struct MappedFile
  {
-@@ -208,8 +209,9 @@
+@@ -208,8 +210,9 @@ static void unloadFile(const MappedFile& mappedFile)
  }
  
  static void loadMRMFiles(Diagnostics& diags, struct MRMSharedCacheBuilder* sharedCacheBuilder,
@@ -216,13 +222,13 @@ diff -ruN a/cache_builder/update_dyld_sim_shared_cache.cpp b/cache_builder/updat
      for (const char* path : sMacOSHostLibs) {
          std::optional<MappedFile> mappedFile = loadFile(diags, path);
          if ( !mappedFile.has_value() )
-@@ -220,6 +222,16 @@
+@@ -220,6 +223,16 @@ static void loadMRMFiles(Diagnostics& diags, struct MRMSharedCacheBuilder* share
          addOnDiskFile(sharedCacheBuilder, path, (uint8_t*)mappedFile->buffer, mappedFile->bufferSize,
                        NoFlags, mappedFile->inode, mappedFile->mtime);
      }
 +#else
 +    // x86sim: no macOS host here; dyld-1323 takes these three from the host's /usr/lib/system, so synthesize
-+    // placeholders with their exports (x86sim_hostdylib.cpp), as dyld-1378's builder does in memory
++    // placeholders with their exports (hostdylib.cpp), as dyld-1378's builder does in memory
 +    for (const char* path : sMacOSHostLibs) {
 +        std::span<const uint8_t> buf = synthesizeHostDylib(path, mach_o::Architecture::arm64, platform);
 +        if ( buf.empty() )
@@ -233,7 +239,7 @@ diff -ruN a/cache_builder/update_dyld_sim_shared_cache.cpp b/cache_builder/updat
  
      // Find files by walking the RuntimeRoot
      std::unordered_set<std::string> skipDirs;
-@@ -366,7 +378,9 @@
+@@ -366,7 +379,9 @@ static bool writeMRMResults(bool cacheBuildSuccess, MRMSharedCacheBuilder* share
              }
  
              if ( fileResult.data != nullptr ) {
@@ -244,7 +250,7 @@ diff -ruN a/cache_builder/update_dyld_sim_shared_cache.cpp b/cache_builder/updat
                  std::string pathTemplate = path + "-XXXXXX";
                  size_t templateLen = strlen(pathTemplate.c_str())+2;
                  char pathTemplateSpace[templateLen];
-@@ -497,6 +511,10 @@
+@@ -497,6 +512,10 @@ int main(int argc, const char* argv[], const char* envp[])
          else if (strcmp(arg, "-dylibs_removed_in_mastering") == 0) {
              dylibsRemoved = true;
          }
@@ -255,7 +261,7 @@ diff -ruN a/cache_builder/update_dyld_sim_shared_cache.cpp b/cache_builder/updat
          else if (strcmp(arg, "-dylib_order_file") == 0) {
              TERMINATE_IF_LAST_ARG("-dylib_order_file missing path argument\n");
              dylibOrderFile = argv[++i];
-@@ -583,7 +601,7 @@
+@@ -583,7 +602,7 @@ int main(int argc, const char* argv[], const char* envp[])
      buildOptions.verboseDiagnostics                 = verbose;
      buildOptions.isLocallyBuiltCache                = true;
      buildOptions.optimizeForSize                    = false;
@@ -264,7 +270,7 @@ diff -ruN a/cache_builder/update_dyld_sim_shared_cache.cpp b/cache_builder/updat
      buildOptions.timePasses                         = timePasses;
      buildOptions.printStats                         = printStats;
  
-@@ -593,7 +611,7 @@
+@@ -593,7 +612,7 @@ int main(int argc, const char* argv[], const char* envp[])
  
      {
          uint64_t startTimeNanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -273,2183 +279,11 @@ diff -ruN a/cache_builder/update_dyld_sim_shared_cache.cpp b/cache_builder/updat
          uint64_t endTimeNanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
  
          if ( buildOptions.timePasses ) {
-diff -ruN a/cache_builder/x86sim_hostdylib.cpp b/cache_builder/x86sim_hostdylib.cpp
---- a/cache_builder/x86sim_hostdylib.cpp
-+++ b/cache_builder/x86sim_hostdylib.cpp
-@@ -0,0 +1,2158 @@
-+// x86sim: placeholder host libsystem dylibs (libsystem_kernel/platform/pthread) for a simulator dyld cache built
-+// on Linux. dyld-1323's update_dyld_sim_shared_cache reads them from the macOS host's /usr/lib/system; there is
-+// no macOS host here, so they are synthesized in memory as dyld-1378's builder does (code from linux/dsc-builder's
-+// dyld-1378 port: export lists from Apple's dyld-1378 mrm_shared_cache_builder.cpp, APSL-2.0; Darling's exports
-+// merged from X86SIM_DSC_HOST_LIBS_DIR).
-+#include <algorithm>
-+#include <span>
-+#include <string>
-+#include <vector>
-+#include <fcntl.h>
-+#include <unistd.h>
-+#include <sys/stat.h>
-+#include <mach-o/loader.h>
-+#include <mach-o/nlist.h>
-+#include <mach-o/fat.h>
-+#include <mach-o/fixup-chains.h>
-+#include <CommonCrypto/CommonDigest.h>
-+#include "Architecture.h"
-+#include "Platform.h"
-+#include "Symbol.h"
-+#include "ExportsTrieWriter.h"
-+#include "CString.h"
-+#include "x86sim_hostdylib.h"
-+
-+
-+
-+static const char* const libPlatformExports[] = {
-+    "___libplatform_init",
-+    "_sys_cache_control",
-+    "_OSAtomicAdd64",
-+    "_OSAtomicCompareAndSwapLong",
-+    "_OSAtomicDecrement32Barrier",
-+    "_OSAtomicDequeue",
-+    "_OSAtomicEnqueue",
-+    "_OSAtomicIncrement32",
-+    "_OSAtomicIncrement32Barrier",
-+    "_OSAtomicIncrement64",
-+    "_OSMemoryBarrier",
-+    "_OSSpinLockLock",
-+    "_OSSpinLockUnlock",
-+    "___platform_sigaction",
-+    "__longjmp",
-+    "__os_alloc_once",
-+    "__os_nospin_lock_lock",
-+    "__os_nospin_lock_trylock",
-+    "__os_nospin_lock_unlock",
-+    "__os_once",
-+    "__platform_bzero",
-+    "__platform_memccpy",
-+    "__platform_memchr",
-+    "__platform_memcmp",
-+    "__platform_memcmp_zero_aligned8",
-+    "__platform_memmove",
-+    "__platform_memset",
-+    "__platform_memset_pattern16",
-+    "__platform_memset_pattern4",
-+    "__platform_memset_pattern8",
-+    "__platform_strchr",
-+    "__platform_strcmp",
-+    "__platform_strcpy",
-+    "__platform_strlcat",
-+    "__platform_strlcpy",
-+    "__platform_strlen",
-+    "__platform_strncmp",
-+    "__platform_strncpy",
-+    "__platform_strnlen",
-+    "__platform_strstr",
-+    "__setjmp",
-+    "__simple_asl_log",
-+    "__simple_asl_log_prog",
-+    "__simple_asl_msg_new",
-+    "__simple_asl_msg_set",
-+    "__simple_asl_send",
-+    "__simple_dprintf",
-+    "__simple_esappend",
-+    "__simple_esprintf",
-+    "__simple_getenv",
-+    "__simple_put",
-+    "__simple_putline",
-+    "__simple_salloc",
-+    "__simple_sappend",
-+    "__simple_sfree",
-+    "__simple_sprintf",
-+    "__simple_sresize",
-+    "__simple_string",
-+    "__simple_vdprintf",
-+    "__simple_vesprintf",
-+    "__simple_vsprintf",
-+    "_fls",
-+    "_flsl",
-+    "_flsll",
-+    "_longjmp",
-+    "_os_sync_wait_on_address",
-+    "_os_sync_wait_on_address_with_deadline",
-+    "_os_sync_wait_on_address_with_timeout",
-+    "_os_sync_wake_by_address_all",
-+    "_os_sync_wake_by_address_any",
-+    "_os_unfair_lock_assert_not_owner",
-+    "_os_unfair_lock_assert_owner",
-+    "_os_unfair_lock_lock",
-+    "_os_unfair_lock_lock_with_flags",
-+    "_os_unfair_lock_lock_with_options",
-+    "_os_unfair_lock_trylock",
-+    "_os_unfair_lock_unlock",
-+    "_os_unfair_recursive_lock_lock_with_options",
-+    "_os_unfair_recursive_lock_trylock",
-+    "_os_unfair_recursive_lock_tryunlock4objc",
-+    "_os_unfair_recursive_lock_unlock",
-+    "_os_unfair_recursive_lock_unlock_forked_child",
-+    "_setjmp",
-+    "_siglongjmp",
-+    "_sigsetjmp",
-+    "_sys_dcache_flush",
-+    "_sys_icache_invalidate"
-+};
-+
-+static const char* const libPthreadExports[] = {
-+    "___chkstk_darwin",
-+    "___pthread_init",
-+    "___pthread_late_init",
-+    "___pthread_workqueue_setkill",
-+    "___unix_conforming",
-+    "__pthread_atfork_child",
-+    "__pthread_atfork_child_handlers",
-+    "__pthread_atfork_parent",
-+    "__pthread_atfork_parent_handlers",
-+    "__pthread_atfork_prepare",
-+    "__pthread_atfork_prepare_handlers",
-+    "__pthread_clear_qos_tsd",
-+    "__pthread_exit_if_canceled",
-+    "__pthread_qos_class_decode",
-+    "__pthread_qos_class_encode",
-+    "__pthread_qos_override_end_direct",
-+    "__pthread_qos_override_start_direct",
-+    "__pthread_set_properties_self",
-+    "__pthread_setspecific_static",
-+    "__pthread_workloop_create",
-+    "__pthread_workloop_destroy",
-+    "__pthread_workqueue_add_cooperativethreads",
-+    "__pthread_workqueue_addthreads",
-+    "__pthread_workqueue_allow_send_signals",
-+    "__pthread_workqueue_override_reset",
-+    "__pthread_workqueue_override_start_direct",
-+    "__pthread_workqueue_override_start_direct_check_owner",
-+    "__pthread_workqueue_set_event_manager_priority",
-+    "__pthread_workqueue_supported",
-+    "_posix_spawnattr_set_qos_class_np",
-+    "_pthread_atfork",
-+    "_pthread_attr_destroy",
-+    "_pthread_attr_get_qos_class_np",
-+    "_pthread_attr_getschedparam",
-+    "_pthread_attr_getschedpolicy",
-+    "_pthread_attr_getstacksize",
-+    "_pthread_attr_init",
-+    "_pthread_attr_set_qos_class_np",
-+    "_pthread_attr_setcpupercent_np",
-+    "_pthread_attr_setdetachstate",
-+    "_pthread_attr_setinheritsched",
-+    "_pthread_attr_setschedparam",
-+    "_pthread_attr_setschedpolicy",
-+    "_pthread_attr_setscope",
-+    "_pthread_attr_setstacksize",
-+    "_pthread_attr_setworkinterval_np",
-+    "_pthread_cancel",
-+    "_pthread_chdir_np",
-+    "_pthread_cond_broadcast",
-+    "_pthread_cond_destroy",
-+    "_pthread_cond_init",
-+    "_pthread_cond_signal",
-+    "_pthread_cond_signal_thread_np",
-+    "_pthread_cond_timedwait",
-+    "_pthread_cond_timedwait_relative_np",
-+    "_pthread_cond_wait",
-+    "_pthread_condattr_destroy",
-+    "_pthread_condattr_init",
-+    "_pthread_cpu_number_np",
-+    "_pthread_create",
-+    "_pthread_current_stack_contains_np",
-+    "_pthread_dependency_fulfill_np",
-+    "_pthread_dependency_init_np",
-+    "_pthread_dependency_wait_np",
-+    "_pthread_detach",
-+    "_pthread_equal",
-+    "_pthread_exit",
-+    "_pthread_fchdir_np",
-+    "_pthread_from_mach_thread_np",
-+    "_pthread_get_qos_class_np",
-+    "_pthread_get_stackaddr_np",
-+    "_pthread_get_stacksize_np",
-+    "_pthread_getname_np",
-+    "_pthread_getschedparam",
-+    "_pthread_getspecific",
-+    "_pthread_install_workgroup_functions_np",
-+    "_pthread_introspection_getspecific_np",
-+    "_pthread_introspection_hook_install",
-+    "_pthread_introspection_setspecific_np",
-+    "_pthread_is_threaded_np",
-+    "_pthread_join",
-+    "_pthread_key_create",
-+    "_pthread_key_delete",
-+    "_pthread_key_init_np",
-+    "_pthread_kill",
-+    "_pthread_mach_thread_np",
-+    "_pthread_main_np",
-+    "_pthread_main_thread_np",
-+    "_pthread_mutex_destroy",
-+    "_pthread_mutex_init",
-+    "_pthread_mutex_lock",
-+    "_pthread_mutex_trylock",
-+    "_pthread_mutex_unlock",
-+    "_pthread_mutexattr_destroy",
-+    "_pthread_mutexattr_init",
-+    "_pthread_mutexattr_setpolicy_np",
-+    "_pthread_mutexattr_setprotocol",
-+    "_pthread_mutexattr_setpshared",
-+    "_pthread_mutexattr_settype",
-+    "_pthread_once",
-+    "_pthread_override_qos_class_end_np",
-+    "_pthread_override_qos_class_start_np",
-+    "_pthread_qos_max_parallelism",
-+    "_pthread_rwlock_destroy",
-+    "_pthread_rwlock_init",
-+    "_pthread_rwlock_rdlock",
-+    "_pthread_rwlock_tryrdlock",
-+    "_pthread_rwlock_trywrlock",
-+    "_pthread_rwlock_unlock",
-+    "_pthread_rwlock_wrlock",
-+    "_pthread_rwlockattr_destroy",
-+    "_pthread_rwlockattr_init",
-+    "_pthread_self",
-+    "_pthread_self_is_exiting_np",
-+    "_pthread_set_fixedpriority_self",
-+    "_pthread_set_qos_class_self_np",
-+    "_pthread_setcancelstate",
-+    "_pthread_setcanceltype",
-+    "_pthread_setname_np",
-+    "_pthread_setschedparam",
-+    "_pthread_setspecific",
-+    "_pthread_sigmask",
-+    "_pthread_stack_frame_decode_np",
-+    "_pthread_testcancel",
-+    "_pthread_threadid_np",
-+    "_pthread_time_constraint_max_parallelism",
-+    "_pthread_workqueue_setup",
-+    "_pthread_yield_np",
-+    "_qos_class_main",
-+    "_qos_class_self",
-+    "_sched_get_priority_max",
-+    "_sched_get_priority_min",
-+    "_sched_yield",
-+    "_sigwait"
-+};
-+
-+static const char* const libKernelExports[] = {
-+    "_NDR_record",
-+    "_____sigwait_nocancel",
-+    "____kernelVersionNumber",
-+    "____kernelVersionString",
-+    "___abort_with_payload",
-+    "___accept",
-+    "___accept_nocancel",
-+    "___access_extended",
-+    "___aio_suspend_nocancel",
-+    "___bind",
-+    "___bsdthread_create",
-+    "___bsdthread_ctl",
-+    "___bsdthread_register",
-+    "___bsdthread_terminate",
-+    "___carbon_delete",
-+    "___channel_get_info",
-+    "___channel_get_opt",
-+    "___channel_open",
-+    "___channel_set_opt",
-+    "___channel_sync",
-+    "___chmod",
-+    "___chmod_extended",
-+    "___close_nocancel",
-+    "___coalition",
-+    "___coalition_info",
-+    "___coalition_ledger",
-+    "___commpage_gettimeofday",
-+    "___connect",
-+    "___connect_nocancel",
-+    "___copyfile",
-+    "___crossarch_trap",
-+    "___csrctl",
-+    "___darwin_check_fd_set_overflow",
-+    "___debug_syscall_reject",
-+    "___debug_syscall_reject_config",
-+    "___delete",
-+    "___disable_threadsignal",
-+    "___error",
-+    "___execve",
-+    "___exit",
-+    "___fchmod",
-+    "___fchmod_extended",
-+    "___fcntl",
-+    "___fcntl_nocancel",
-+    "___fork",
-+    "___fs_snapshot",
-+    "___fstat",             // arm64 only
-+    "___fstat64_extended",
-+    "___fstat_extended",
-+    "___fstatat",           // arm64 only
-+    "___fstatfs",           // arm64 only
-+    "___fsync_nocancel",
-+    "___get_remove_counter",
-+    "___getattrlist",
-+    "___getdirentries64",
-+    "___getfsstat",         // arm64 only
-+    "___gethostuuid",
-+    "___getlogin",
-+    "___getpeername",
-+    "___getpid",
-+    "___getrlimit",
-+    "___getsgroups",
-+    "___getsockname",
-+    "___gettid",
-+    "___gettimeofday",
-+    "___getwgroups",
-+    "___guarded_open_dprotected_np",
-+    "___guarded_open_np",
-+    "___identitysvc",
-+    "___inc_remove_counter",
-+    "___initgroups",
-+    "___ioctl",
-+    "___iopolicysys",
-+    "___kdebug_trace",
-+    "___kdebug_trace64",
-+    "___kdebug_trace_string",
-+    "___kdebug_typefilter",
-+    "___kill",
-+    "___kqueue_workloop_ctl",
-+    "___lchown",
-+    "___libkernel_init",
-+    "___libkernel_init_after_boot_tasks",
-+    "___libkernel_init_late",
-+    "___libkernel_platform_init",
-+    "___libkernel_voucher_init",
-+    "___listen",
-+    "___log_data",
-+    "___lseek",
-+    "___lstat",                // arm64 only
-+    "___lstat64_extended",
-+    "___lstat_extended",
-+    "___mac_execve",
-+    "___mac_get_fd",
-+    "___mac_get_file",
-+    "___mac_get_link",
-+    "___mac_get_mount",
-+    "___mac_get_pid",
-+    "___mac_get_proc",
-+    "___mac_getfsstat",
-+    "___mac_mount",
-+    "___mac_set_fd",
-+    "___mac_set_file",
-+    "___mac_set_link",
-+    "___mac_set_proc",
-+    "___mac_syscall",
-+    "___mach_bridge_remote_time",
-+    "___mach_eventlink_signal",
-+    "___mach_eventlink_signal_wait_until",
-+    "___mach_eventlink_wait_until",
-+    "___map_with_linking_np",
-+    "___memorystatus_available_memory",
-+    "___microstackshot",
-+    "___mkdir_extended",
-+    "___mkfifo_extended",
-+    "___mmap",
-+    "___mprotect",
-+    "___msgctl",
-+    "___msgrcv_nocancel",
-+    "___msgsnd_nocancel",
-+    "___msgsys",
-+    "___msync",
-+    "___msync_nocancel",
-+    "___munmap",
-+    "___nexus_create",
-+    "___nexus_deregister",
-+    "___nexus_destroy",
-+    "___nexus_get_opt",
-+    "___nexus_open",
-+    "___nexus_register",
-+    "___nexus_set_opt",
-+    "___open",
-+    "___open_dprotected_np",
-+    "___open_extended",
-+    "___open_nocancel",
-+    "___openat",
-+    "___openat_dprotected_np",
-+    "___openat_nocancel",
-+    "___os_nexus_flow_add",
-+    "___os_nexus_flow_del",
-+    "___os_nexus_get_llink_info",
-+    "___os_nexus_ifattach",
-+    "___os_nexus_ifdetach",
-+    "___oslog_coproc",
-+    "___oslog_coproc_reg",
-+    "___persona",
-+    "___pipe",
-+    "___poll_nocancel",
-+    "___posix_spawn",
-+    "___pread_nocancel",
-+    "___preadv_nocancel",
-+    "___proc_info",
-+    "___proc_info_extended_id",
-+    "___process_policy",
-+    "___pselect",
-+    "___pselect_nocancel",
-+    "___psynch_cvbroad",
-+    "___psynch_cvclrprepost",
-+    "___psynch_cvsignal",
-+    "___psynch_cvwait",
-+    "___psynch_mutexdrop",
-+    "___psynch_mutexwait",
-+    "___psynch_rw_downgrade",
-+    "___psynch_rw_longrdlock",
-+    "___psynch_rw_rdlock",
-+    "___psynch_rw_unlock",
-+    "___psynch_rw_unlock2",
-+    "___psynch_rw_upgrade",
-+    "___psynch_rw_wrlock",
-+    "___psynch_rw_yieldwrlock",
-+    "___pthread_canceled",
-+    "___pthread_chdir",
-+    "___pthread_fchdir",
-+    "___pthread_kill",
-+    "___pthread_markcancel",
-+    "___pthread_sigmask",
-+    "___ptrace",
-+    "___pwrite_nocancel",
-+    "___pwritev_nocancel",
-+    "___read_nocancel",
-+    "___readv_nocancel",
-+    "___reboot",
-+    "___record_system_event",
-+    "___recvfrom",
-+    "___recvfrom_nocancel",
-+    "___recvmsg",
-+    "___recvmsg_nocancel",
-+    "___rename",
-+    "___renameat",
-+    "___renameatx_np",
-+    "___rmdir",
-+    "___sandbox_me",
-+    "___sandbox_mm",
-+    "___sandbox_ms",
-+    "___sandbox_msp",
-+    "___select",
-+    "___select_nocancel",
-+    "___sem_open",
-+    "___sem_wait_nocancel",
-+    "___semctl",
-+    "___semsys",
-+    "___semwait_signal",
-+    "___semwait_signal_nocancel",
-+    "___sendmsg",
-+    "___sendmsg_nocancel",
-+    "___sendto",
-+    "___sendto_nocancel",
-+    "___setattrlist",
-+    "___setlogin",
-+    "___setpriority",
-+    "___setregid",
-+    "___setreuid",
-+    "___setrlimit",
-+    "___setsgroups",
-+    "___settid",
-+    "___settid_with_pid",
-+    "___settimeofday",
-+    "___setwgroups",
-+    "___sfi_ctl",
-+    "___sfi_pidctl",
-+    "___shared_region_check_np",
-+    "___shared_region_map_and_slide_2_np",
-+    "___shm_open",
-+    "___shmctl",
-+    "___shmsys",
-+    "___sigaction",
-+    "___sigaltstack",
-+    "___sigreturn",
-+    "___sigsuspend",
-+    "___sigsuspend_nocancel",
-+    "___sigwait",
-+    "___socketpair",
-+    "___stack_snapshot_with_config",
-+    "___stat",                  // arm64 only
-+    "___stat64_extended",
-+    "___stat_extended",
-+    "___statfs",               // arm64 only
-+    "___syscall",
-+    "___syscall_logger",
-+    "___sysctl",
-+    "___sysctlbyname",
-+    "___telemetry",
-+    "___terminate_with_payload",
-+    "___thread_selfid",
-+    "___thread_selfusage",
-+    "___ulock_wait",
-+    "___ulock_wait2",
-+    "___ulock_wake",
-+    "___umask_extended",
-+    "___unlink",
-+    "___unlinkat",
-+    "___vfork",
-+    "___wait4",
-+    "___wait4_nocancel",
-+    "___waitid_nocancel",
-+    "___work_interval_ctl",
-+    "___workq_kernreturn",
-+    "___workq_open",
-+    "___write_nocancel",
-+    "___writev_nocancel",
-+    "__cpu_capabilities",
-+    "__cpu_has_altivec",
-+    "__current_pid",         // arm64 only
-+    "__exclaves_ctl_trap",
-+    "__exit",
-+    "__get_cpu_capabilities",
-+    "__getprivatesystemidentifier",
-+    "__host_page_size",
-+    "__init_cpu_capabilities",
-+    "__kernelrpc_host_create_mach_voucher",
-+    "__kernelrpc_mach_port_allocate",
-+    "__kernelrpc_mach_port_allocate_full",
-+    "__kernelrpc_mach_port_allocate_name",
-+    "__kernelrpc_mach_port_allocate_qos",
-+    "__kernelrpc_mach_port_allocate_trap",
-+    "__kernelrpc_mach_port_assert_attributes",
-+    "__kernelrpc_mach_port_construct",
-+    "__kernelrpc_mach_port_construct_trap",
-+    "__kernelrpc_mach_port_deallocate",
-+    "__kernelrpc_mach_port_deallocate_trap",
-+    "__kernelrpc_mach_port_destroy",
-+    "__kernelrpc_mach_port_destruct",
-+    "__kernelrpc_mach_port_destruct_trap",
-+    "__kernelrpc_mach_port_dnrequest_info",
-+    "__kernelrpc_mach_port_extract_member",
-+    "__kernelrpc_mach_port_extract_member_trap",
-+    "__kernelrpc_mach_port_extract_right",
-+    "__kernelrpc_mach_port_get_attributes",
-+    "__kernelrpc_mach_port_get_attributes_trap",
-+    "__kernelrpc_mach_port_get_context",
-+    "__kernelrpc_mach_port_get_refs",
-+    "__kernelrpc_mach_port_get_service_port_info",
-+    "__kernelrpc_mach_port_get_set_status",
-+    "__kernelrpc_mach_port_get_srights",
-+    "__kernelrpc_mach_port_guard",
-+    "__kernelrpc_mach_port_guard_trap",
-+    "__kernelrpc_mach_port_guard_with_flags",
-+    "__kernelrpc_mach_port_insert_member",
-+    "__kernelrpc_mach_port_insert_member_trap",
-+    "__kernelrpc_mach_port_insert_right",
-+    "__kernelrpc_mach_port_insert_right_trap",
-+    "__kernelrpc_mach_port_is_connection_for_service",
-+    "__kernelrpc_mach_port_kernel_object",
-+    "__kernelrpc_mach_port_kobject",
-+    "__kernelrpc_mach_port_kobject_description",
-+    "__kernelrpc_mach_port_mod_refs",
-+    "__kernelrpc_mach_port_mod_refs_trap",
-+    "__kernelrpc_mach_port_move_member",
-+    "__kernelrpc_mach_port_move_member_trap",
-+    "__kernelrpc_mach_port_names",
-+    "__kernelrpc_mach_port_peek",
-+    "__kernelrpc_mach_port_rename",
-+    "__kernelrpc_mach_port_request_notification",
-+    "__kernelrpc_mach_port_request_notification_trap",
-+    "__kernelrpc_mach_port_set_attributes",
-+    "__kernelrpc_mach_port_set_context",
-+    "__kernelrpc_mach_port_set_mscount",
-+    "__kernelrpc_mach_port_set_seqno",
-+    "__kernelrpc_mach_port_space_basic_info",
-+    "__kernelrpc_mach_port_space_info",
-+    "__kernelrpc_mach_port_special_reply_port_reset_link",
-+    "__kernelrpc_mach_port_swap_guard",
-+    "__kernelrpc_mach_port_type",
-+    "__kernelrpc_mach_port_type_trap",
-+    "__kernelrpc_mach_port_unguard",
-+    "__kernelrpc_mach_port_unguard_trap",
-+    "__kernelrpc_mach_ports_lookup3",
-+    "__kernelrpc_mach_ports_register3",
-+    "__kernelrpc_mach_task_is_self",
-+    "__kernelrpc_mach_vm_allocate",
-+    "__kernelrpc_mach_vm_allocate_trap",
-+    "__kernelrpc_mach_vm_deallocate",
-+    "__kernelrpc_mach_vm_deallocate_trap",
-+    "__kernelrpc_mach_vm_map",
-+    "__kernelrpc_mach_vm_map_trap",
-+    "__kernelrpc_mach_vm_protect",
-+    "__kernelrpc_mach_vm_protect_trap",
-+    "__kernelrpc_mach_vm_purgable_control",
-+    "__kernelrpc_mach_vm_purgable_control_trap",
-+    "__kernelrpc_mach_vm_read",
-+    "__kernelrpc_mach_vm_remap",
-+    "__kernelrpc_mach_vm_remap_new",
-+    "__kernelrpc_mach_voucher_extract_attr_recipe",
-+    "__kernelrpc_task_set_port_space",
-+    "__kernelrpc_thread_policy",
-+    "__kernelrpc_thread_policy_set",
-+    "__kernelrpc_thread_set_policy",
-+    "__kernelrpc_vm_map",
-+    "__kernelrpc_vm_purgable_control",
-+    "__kernelrpc_vm_read",
-+    "__kernelrpc_vm_remap",
-+    "__kernelrpc_vm_remap_new",
-+    "__mach_errors",
-+    "__mach_fork_child",
-+    "__mach_snprintf",
-+    "__mach_vsnprintf",
-+    "__os_alloc_once_table",
-+    "__os_xbs_chrooted",
-+    "__register_gethostuuid_callback",
-+    "__thread_set_tsd_base",
-+    "_abort_with_payload",
-+    "_abort_with_reason",
-+    "_accept",
-+    "_accept$NOCANCEL",
-+    "_access",
-+    "_accessx_np",
-+    "_acct",
-+    "_act_get_state",
-+    "_act_set_state",
-+    "_adjtime",
-+    "_aio_cancel",
-+    "_aio_error",
-+    "_aio_fsync",
-+    "_aio_read",
-+    "_aio_return",
-+    "_aio_suspend",
-+    "_aio_suspend$NOCANCEL",
-+    "_aio_write",
-+    "_audit",
-+    "_audit_session_join",
-+    "_audit_session_port",
-+    "_audit_session_self",
-+    "_auditctl",
-+    "_auditon",
-+    "_bind",
-+    "_bootstrap_port",
-+    "_cerror",
-+    "_cerror_nocancel",
-+    "_change_fdguard_np",
-+    "_chdir",
-+    "_chflags",
-+    "_chmod",
-+    "_chown",
-+    "_chroot",
-+    "_clock_alarm",
-+    "_clock_alarm_reply",
-+    "_clock_get_attributes",
-+    "_clock_get_time",
-+    "_clock_set_attributes",
-+    "_clock_set_time",
-+    "_clock_sleep",
-+    "_clock_sleep_trap",
-+    "_clonefile",
-+    "_clonefileat",
-+    "_close",
-+    "_close$NOCANCEL",
-+    "_coalition_create",
-+    "_coalition_info_debug_info",
-+    "_coalition_info_resource_usage",
-+    "_coalition_info_set_efficiency",
-+    "_coalition_info_set_name",
-+    "_coalition_ledger_set_logical_writes_limit",
-+    "_coalition_policy_get",
-+    "_coalition_policy_set",
-+    "_coalition_reap",
-+    "_coalition_terminate",
-+    "_connect",
-+    "_connect$NOCANCEL",
-+    "_connectx",
-+    "_csops",
-+    "_csops_audittoken",
-+    "_csr_check",
-+    "_csr_get_active_config",
-+    "_debug_control_port_for_pid",
-+    "_debug_syscall_reject",
-+    "_debug_syscall_reject_config",
-+    "_denap_boost_assertion_token",
-+    "_disconnectx",
-+    "_dup",
-+    "_dup2",
-+    "_errno",
-+    "_etap_trace_thread",
-+    "_exc_server",
-+    "_exc_server_routine",
-+    "_exception_raise",
-+    "_exception_raise_state",
-+    "_exception_raise_state_identity",
-+    "_exchangedata",
-+    "_exclaves_audio_buffer_copyout",
-+    "_exclaves_audio_buffer_copyout_with_status",
-+    "_exclaves_audio_buffer_create",
-+    "_exclaves_boot",
-+    "_exclaves_endpoint_call",
-+    "_exclaves_inbound_buffer_copyin",
-+    "_exclaves_inbound_buffer_create",
-+    "_exclaves_launch_conclave",
-+    "_exclaves_lookup_service",
-+    "_exclaves_named_buffer_copyin",
-+    "_exclaves_named_buffer_copyout",
-+    "_exclaves_named_buffer_create",
-+    "_exclaves_notification_create",
-+    "_exclaves_outbound_buffer_copyout",
-+    "_exclaves_outbound_buffer_create",
-+    "_exclaves_sensor_create",
-+    "_exclaves_sensor_start",
-+    "_exclaves_sensor_status",
-+    "_exclaves_sensor_stop",
-+    "_execve",
-+    "_faccessat",
-+    "_fchdir",
-+    "_fchflags",
-+    "_fchmod",
-+    "_fchmodat",
-+    "_fchown",
-+    "_fchownat",
-+    "_fclonefileat",
-+    "_fcntl",
-+    "_fcntl$NOCANCEL",
-+    "_fdatasync",
-+    "_ffsctl",
-+    "_fgetattrlist",
-+    "_fgetxattr",
-+    "_fhopen",
-+    "_fileport_makefd",
-+    "_fileport_makeport",
-+    "_flistxattr",
-+    "_flock",
-+    "_fmount",
-+    "_fpathconf",
-+    "_freadlink",
-+    "_fremovexattr",
-+    "_fs_snapshot_create",
-+    "_fs_snapshot_delete",
-+    "_fs_snapshot_list",
-+    "_fs_snapshot_mount",
-+    "_fs_snapshot_rename",
-+    "_fs_snapshot_revert",
-+    "_fs_snapshot_root",
-+    "_fsctl",
-+    "_fsetattrlist",
-+    "_fsetxattr",
-+    "_fsgetpath",
-+    "_fsgetpath_ext",
-+    "_fstat",
-+    "_fstat$INODE64",       // x86_64 only
-+    "_fstat64",
-+    "_fstatat",
-+    "_fstatat$INODE64",     // x86_64 only
-+    "_fstatat64",
-+    "_fstatfs",
-+    "_fstatfs$INODE64",     // x86_64 only
-+    "_fstatfs64",
-+    "_fstatfs_ext",
-+    "_fsync",
-+    "_fsync$NOCANCEL",
-+    "_ftruncate",
-+    "_futimens",
-+    "_futimes",
-+    "_getattrlist",
-+    "_getattrlistat",
-+    "_getattrlistbulk",
-+    "_getaudit",
-+    "_getaudit_addr",
-+    "_getauid",
-+    "_getdirentries",
-+    "_getdirentriesattr",
-+    "_getdtablesize",
-+    "_getegid",
-+    "_getentropy",
-+    "_geteuid",
-+    "_getfh",
-+    "_getfsstat",
-+    "_getfsstat$INODE64",   // x86_64 only
-+    "_getfsstat64",
-+    "_getgid",
-+    "_getgroups",
-+    "_gethostuuid",
-+    "_getiopolicy_np",
-+    "_getitimer",
-+    "_getpeername",
-+    "_getpgid",
-+    "_getpgrp",
-+    "_getpid",
-+    "_getppid",
-+    "_getpriority",
-+    "_getrlimit",
-+    "_getrusage",
-+    "_getsgroups_np",
-+    "_getsid",
-+    "_getsockname",
-+    "_getsockopt",
-+    "_getuid",
-+    "_getwgroups_np",
-+    "_getxattr",
-+    "_grab_pgo_data",
-+    "_graftdmg",
-+    "_guarded_close_np",
-+    "_guarded_kqueue_np",
-+    "_guarded_open_dprotected_np",
-+    "_guarded_open_np",
-+    "_guarded_pwrite_np",
-+    "_guarded_write_np",
-+    "_guarded_writev_np",
-+    "_host_check_multiuser_mode",
-+    "_host_create_mach_voucher",
-+    "_host_create_mach_voucher_trap",
-+    "_host_default_memory_manager",
-+    "_host_get_UNDServer",
-+    "_host_get_atm_diagnostic_flag",
-+    "_host_get_boot_info",
-+    "_host_get_clock_control",
-+    "_host_get_clock_service",
-+    "_host_get_exception_ports",
-+    "_host_get_io_main",
-+    "_host_get_io_master",
-+    "_host_get_multiuser_config_flags",
-+    "_host_get_special_port",
-+    "_host_info",
-+    "_host_kernel_version",
-+    "_host_lockgroup_info",
-+    "_host_page_size",
-+    "_host_priv_statistics",
-+    "_host_processor_info",
-+    "_host_processor_set_priv",
-+    "_host_processor_sets",
-+    "_host_processors",
-+    "_host_reboot",
-+    "_host_register_mach_voucher_attr_manager",
-+    "_host_register_well_known_mach_voucher_attr_manager",
-+    "_host_request_notification",
-+    "_host_security_create_task_token",
-+    "_host_security_set_task_token",
-+    "_host_self",
-+    "_host_self_trap",
-+    "_host_set_UNDServer",
-+    "_host_set_atm_diagnostic_flag",
-+    "_host_set_exception_ports",
-+    "_host_set_multiuser_config_flags",
-+    "_host_set_special_port",
-+    "_host_statistics",
-+    "_host_statistics64",
-+    "_host_swap_exception_ports",
-+    "_host_virtual_physical_table_info",
-+    "_important_boost_assertion_token",
-+    "_internal_catch_exc_subsystem",
-+    "_ioctl",
-+    "_issetugid",
-+    "_kas_info",
-+    "_kdebug_is_enabled",
-+    "_kdebug_signpost",
-+    "_kdebug_signpost_end",
-+    "_kdebug_signpost_start",
-+    "_kdebug_timestamp",
-+    "_kdebug_timestamp_from_absolute",
-+    "_kdebug_timestamp_from_continuous",
-+    "_kdebug_trace",
-+    "_kdebug_trace_string",
-+    "_kdebug_typefilter",
-+    "_kdebug_using_continuous_time",
-+    "_kevent",
-+    "_kevent64",
-+    "_kevent_id",
-+    "_kevent_qos",
-+    "_kext_request",
-+    "_kill",
-+    "_kmod_control",
-+    "_kmod_create",
-+    "_kmod_destroy",
-+    "_kmod_get_info",
-+    "_kpersona_alloc",
-+    "_kpersona_dealloc",
-+    "_kpersona_find",
-+    "_kpersona_find_by_type",
-+    "_kpersona_get",
-+    "_kpersona_getpath",
-+    "_kpersona_info",
-+    "_kpersona_palloc",
-+    "_kpersona_pidinfo",
-+    "_kqueue",
-+    "_lchown",
-+    "_ledger",
-+    "_link",
-+    "_linkat",
-+    "_lio_listio",
-+    "_listen",
-+    "_listxattr",
-+    "_lock_set_create",
-+    "_lock_set_destroy",
-+    "_log_data_as_kernel",
-+    "_lseek",
-+    "_lstat",
-+    "_lstat$INODE64",               // x86_64 only
-+    "_lstat64",
-+    "_mach_absolute_time",
-+    "_mach_absolute_time_kernel",   // arm64 only
-+    "_mach_approximate_time",
-+    "_mach_boottime_usec",
-+    "_mach_continuous_approximate_time",
-+    "_mach_continuous_time",
-+    "_mach_continuous_time_kernel", // arm64_only
-+    "_mach_error",
-+    "_mach_error_full_diag",
-+    "_mach_error_string",
-+    "_mach_error_type",
-+    "_mach_eventlink_associate",
-+    "_mach_eventlink_create",
-+    "_mach_eventlink_destroy",
-+    "_mach_eventlink_disassociate",
-+    "_mach_eventlink_signal",
-+    "_mach_eventlink_signal_wait_until",
-+    "_mach_eventlink_wait_until",
-+    "_mach_generate_activity_id",
-+    "_mach_get_times",
-+    "_mach_host_self",
-+    "_mach_host_special_port_description",
-+    "_mach_host_special_port_for_id",
-+    "_mach_init",
-+    "_mach_make_memory_entry",
-+    "_mach_make_memory_entry_64",
-+    "_mach_memory_entry_access_tracking",
-+    "_mach_memory_entry_ownership",
-+    "_mach_memory_entry_purgable_control",
-+    "_mach_memory_info",
-+    "_mach_memory_object_memory_entry",
-+    "_mach_memory_object_memory_entry_64",
-+    "_mach_msg",
-+    "_mach_msg2_internal",
-+    "_mach_msg2_trap",
-+    "_mach_msg_destroy",
-+    "_mach_msg_overwrite",
-+    "_mach_msg_overwrite_trap",
-+    "_mach_msg_priority_encode",
-+    "_mach_msg_priority_is_pthread_priority",
-+    "_mach_msg_priority_overide_qos",
-+    "_mach_msg_priority_qos",
-+    "_mach_msg_priority_relpri",
-+    "_mach_msg_receive",
-+    "_mach_msg_send",
-+    "_mach_msg_server",
-+    "_mach_msg_server_importance",
-+    "_mach_msg_server_once",
-+    "_mach_msg_trap",
-+    "_mach_notify_dead_name",
-+    "_mach_notify_no_senders",
-+    "_mach_notify_port_deleted",
-+    "_mach_notify_port_destroyed",
-+    "_mach_notify_send_once",
-+    "_mach_port_allocate",
-+    "_mach_port_allocate_full",
-+    "_mach_port_allocate_name",
-+    "_mach_port_allocate_qos",
-+    "_mach_port_assert_attributes",
-+    "_mach_port_construct",
-+    "_mach_port_deallocate",
-+    "_mach_port_destroy",
-+    "_mach_port_destruct",
-+    "_mach_port_dnrequest_info",
-+    "_mach_port_extract_member",
-+    "_mach_port_extract_right",
-+    "_mach_port_get_attributes",
-+    "_mach_port_get_context",
-+    "_mach_port_get_refs",
-+    "_mach_port_get_service_port_info",
-+    "_mach_port_get_set_status",
-+    "_mach_port_get_srights",
-+    "_mach_port_guard",
-+    "_mach_port_guard_with_flags",
-+    "_mach_port_insert_member",
-+    "_mach_port_insert_right",
-+    "_mach_port_is_connection_for_service",
-+    "_mach_port_kernel_object",
-+    "_mach_port_kobject",
-+    "_mach_port_kobject_description",
-+    "_mach_port_mod_refs",
-+    "_mach_port_move_member",
-+    "_mach_port_names",
-+    "_mach_port_peek",
-+    "_mach_port_rename",
-+    "_mach_port_request_notification",
-+    "_mach_port_set_attributes",
-+    "_mach_port_set_context",
-+    "_mach_port_set_mscount",
-+    "_mach_port_set_seqno",
-+    "_mach_port_space_basic_info",
-+    "_mach_port_space_info",
-+    "_mach_port_swap_guard",
-+    "_mach_port_type",
-+    "_mach_port_unguard",
-+    "_mach_ports_lookup",
-+    "_mach_ports_register",
-+    "_mach_reply_port",
-+    "_mach_right_recv_construct",
-+    "_mach_right_recv_destruct",
-+    "_mach_right_send_create",
-+    "_mach_right_send_once_consume",
-+    "_mach_right_send_once_create",
-+    "_mach_right_send_release",
-+    "_mach_right_send_retain",
-+    "_mach_sync_ipc_link_monitoring_start",
-+    "_mach_sync_ipc_link_monitoring_stop",
-+    "_mach_task_is_self",
-+    "_mach_task_self",
-+    "_mach_task_self_",
-+    "_mach_task_special_port_description",
-+    "_mach_task_special_port_for_id",
-+    "_mach_thread_self",
-+    "_mach_thread_special_port_description",
-+    "_mach_thread_special_port_for_id",
-+    "_mach_timebase_info",
-+    "_mach_timebase_info_trap",
-+    "_mach_vm_allocate",
-+    "_mach_vm_behavior_set",
-+    "_mach_vm_copy",
-+    "_mach_vm_deallocate",
-+    "_mach_vm_deferred_reclamation_buffer_allocate",
-+    "_mach_vm_deferred_reclamation_buffer_flush",
-+    "_mach_vm_deferred_reclamation_buffer_resize",
-+    "_mach_vm_deferred_reclamation_buffer_update_reclaimable_bytes",
-+    "_mach_vm_inherit",
-+    "_mach_vm_machine_attribute",
-+    "_mach_vm_map",
-+    "_mach_vm_msync",
-+    "_mach_vm_page_info",
-+    "_mach_vm_page_query",
-+    "_mach_vm_page_range_query",
-+    "_mach_vm_protect",
-+    "_mach_vm_purgable_control",
-+    "_mach_vm_range_create",
-+    "_mach_vm_read",
-+    "_mach_vm_read_list",
-+    "_mach_vm_read_overwrite",
-+    "_mach_vm_reclaim_is_reusable",
-+    "_mach_vm_reclaim_query_state",
-+    "_mach_vm_reclaim_ring_allocate",
-+    "_mach_vm_reclaim_ring_capacity",
-+    "_mach_vm_reclaim_ring_flush",
-+    "_mach_vm_reclaim_ring_resize",
-+    "_mach_vm_reclaim_round_capacity",
-+    "_mach_vm_reclaim_try_cancel",
-+    "_mach_vm_reclaim_try_enter",
-+    "_mach_vm_reclaim_update_kernel_accounting",
-+    "_mach_vm_region",
-+    "_mach_vm_region_recurse",
-+    "_mach_vm_remap",
-+    "_mach_vm_remap_new",
-+    "_mach_vm_wire",
-+    "_mach_vm_write",
-+    "_mach_voucher_attr_command",
-+    "_mach_voucher_deallocate",
-+    "_mach_voucher_debug_info",
-+    "_mach_voucher_extract_all_attr_recipes",
-+    "_mach_voucher_extract_attr_content",
-+    "_mach_voucher_extract_attr_recipe",
-+    "_mach_voucher_extract_attr_recipe_trap",
-+    "_mach_wait_until",
-+    "_mach_zone_force_gc",
-+    "_mach_zone_get_btlog_records",
-+    "_mach_zone_get_zlog_zones",
-+    "_mach_zone_info",
-+    "_mach_zone_info_for_largest_zone",
-+    "_mach_zone_info_for_zone",
-+    "_macx_backing_store_recovery",
-+    "_macx_backing_store_suspend",
-+    "_macx_swapoff",
-+    "_macx_swapon",
-+    "_macx_triggers",
-+    "_madvise",
-+    "_memorystatus_control",
-+    "_memorystatus_get_level",
-+    "_mig_allocate",
-+    "_mig_dealloc_reply_port",
-+    "_mig_dealloc_special_reply_port",
-+    "_mig_deallocate",
-+    "_mig_get_reply_port",
-+    "_mig_get_special_reply_port",
-+    "_mig_put_reply_port",
-+    "_mig_reply_setup",
-+    "_mig_strncpy",
-+    "_mig_strncpy_zerofill",
-+    "_mincore",
-+    "_minherit",
-+    "_mk_timer_arm",
-+    "_mk_timer_arm_leeway",
-+    "_mk_timer_cancel",
-+    "_mk_timer_create",
-+    "_mk_timer_destroy",
-+    "_mkdir",
-+    "_mkdirat",
-+    "_mkfifo",
-+    "_mkfifoat",
-+    "_mknod",
-+    "_mknodat",
-+    "_mlock",
-+    "_mlockall",
-+    "_mmap",
-+    "_mount",
-+    "_mprotect",
-+    "_mremap_encrypted",
-+    "_msg_receive",
-+    "_msg_rpc",
-+    "_msg_send",
-+    "_msgctl",
-+    "_msgget",
-+    "_msgrcv",
-+    "_msgrcv$NOCANCEL",
-+    "_msgsnd",
-+    "_msgsnd$NOCANCEL",
-+    "_msgsys",
-+    "_msync",
-+    "_msync$NOCANCEL",
-+    "_munlock",
-+    "_munlockall",
-+    "_munmap",
-+    "_necp_client_action",
-+    "_necp_match_policy",
-+    "_necp_open",
-+    "_necp_session_action",
-+    "_necp_session_open",
-+    "_net_qos_guideline",
-+    "_netagent_trigger",
-+    "_netname_check_in",
-+    "_netname_check_out",
-+    "_netname_look_up",
-+    "_netname_version",
-+    "_nfsclnt",
-+    "_nfssvc",
-+    "_non_boost_assertion_token",
-+    "_normal_boost_assertion_token",
-+    "_ntp_adjtime",
-+    "_ntp_gettime",
-+    "_objc_bp_assist_cfg_np",
-+    "_open",
-+    "_open$NOCANCEL",
-+    "_open_dprotected_np",
-+    "_openat",
-+    "_openat$NOCANCEL",
-+    "_openat_authenticated_np",
-+    "_openat_dprotected_np",
-+    "_openbyid_np",
-+    "_os_buflet_get_data_address",
-+    "_os_buflet_get_data_length",
-+    "_os_buflet_get_data_limit",
-+    "_os_buflet_get_data_offset",
-+    "_os_buflet_get_object_address",
-+    "_os_buflet_get_object_limit",
-+    "_os_buflet_set_data_length",
-+    "_os_buflet_set_data_offset",
-+    "_os_channel_advance_slot",
-+    "_os_channel_attr_clone",
-+    "_os_channel_attr_create",
-+    "_os_channel_attr_destroy",
-+    "_os_channel_attr_get",
-+    "_os_channel_attr_get_key",
-+    "_os_channel_attr_set",
-+    "_os_channel_attr_set_key",
-+    "_os_channel_available_slot_count",
-+    "_os_channel_buflet_alloc",
-+    "_os_channel_buflet_free",
-+    "_os_channel_configure_interface_advisory",
-+    "_os_channel_create",
-+    "_os_channel_create_extended",
-+    "_os_channel_destroy",
-+    "_os_channel_event_free",
-+    "_os_channel_event_get_event_data",
-+    "_os_channel_event_get_next_event",
-+    "_os_channel_flow_admissible",
-+    "_os_channel_flow_adv_get_ce_count",
-+    "_os_channel_get_advisory_region",
-+    "_os_channel_get_fd",
-+    "_os_channel_get_interface_advisory",
-+    "_os_channel_get_next_event_handle",
-+    "_os_channel_get_next_slot",
-+    "_os_channel_get_stats_region",
-+    "_os_channel_is_defunct",
-+    "_os_channel_large_packet_alloc",
-+    "_os_channel_packet_alloc",
-+    "_os_channel_packet_free",
-+    "_os_channel_packet_pool_purge",
-+    "_os_channel_pending",
-+    "_os_channel_read_attr",
-+    "_os_channel_read_nexus_extension_info",
-+    "_os_channel_ring_id",
-+    "_os_channel_ring_notify_time",
-+    "_os_channel_ring_sync_time",
-+    "_os_channel_rx_ring",
-+    "_os_channel_set_slot_properties",
-+    "_os_channel_slot_attach_packet",
-+    "_os_channel_slot_detach_packet",
-+    "_os_channel_slot_get_packet",
-+    "_os_channel_sync",
-+    "_os_channel_tx_ring",
-+    "_os_channel_write_attr",
-+    "_os_copy_and_inet_checksum",
-+    "_os_cpu_copy_in_cksum",
-+    "_os_cpu_in_cksum",
-+    "_os_cpu_in_cksum_mbuf",
-+    "_os_fault_with_payload",
-+    "_os_inet_checksum",
-+    "_os_log_coprocessor_as_kernel",
-+    "_os_log_coprocessor_register_as_kernel",
-+    "_os_nexus_attr_clone",
-+    "_os_nexus_attr_create",
-+    "_os_nexus_attr_destroy",
-+    "_os_nexus_attr_get",
-+    "_os_nexus_attr_set",
-+    "_os_nexus_controller_add_traffic_rule",
-+    "_os_nexus_controller_alloc_provider_instance",
-+    "_os_nexus_controller_bind_provider_instance",
-+    "_os_nexus_controller_create",
-+    "_os_nexus_controller_deregister_provider",
-+    "_os_nexus_controller_destroy",
-+    "_os_nexus_controller_free_provider_instance",
-+    "_os_nexus_controller_get_fd",
-+    "_os_nexus_controller_iterate_traffic_rules",
-+    "_os_nexus_controller_read_provider_attr",
-+    "_os_nexus_controller_register_provider",
-+    "_os_nexus_controller_remove_traffic_rule",
-+    "_os_nexus_controller_unbind_provider_instance",
-+    "_os_nexus_flow_set_wake_from_sleep",
-+    "_os_packet_add_buflet",
-+    "_os_packet_add_inet_csum_flags",
-+    "_os_packet_clear_flow_uuid",
-+    "_os_packet_decrement_use_count",
-+    "_os_packet_finalize",
-+    "_os_packet_get_aggregation_type",
-+    "_os_packet_get_buflet_count",
-+    "_os_packet_get_compression_generation_count",
-+    "_os_packet_get_data_length",
-+    "_os_packet_get_expire_time",
-+    "_os_packet_get_expiry_action",
-+    "_os_packet_get_flow_uuid",
-+    "_os_packet_get_group_end",
-+    "_os_packet_get_group_start",
-+    "_os_packet_get_headroom",
-+    "_os_packet_get_inet_checksum",
-+    "_os_packet_get_keep_alive",
-+    "_os_packet_get_link_broadcast",
-+    "_os_packet_get_link_ethfcs",
-+    "_os_packet_get_link_header_length",
-+    "_os_packet_get_link_multicast",
-+    "_os_packet_get_next_buflet",
-+    "_os_packet_get_packetid",
-+    "_os_packet_get_segment_count",
-+    "_os_packet_get_service_class",
-+    "_os_packet_get_token",
-+    "_os_packet_get_trace_id",
-+    "_os_packet_get_traffic_class",
-+    "_os_packet_get_transport_retransmit",
-+    "_os_packet_get_transport_traffic_background",
-+    "_os_packet_get_transport_traffic_realtime",
-+    "_os_packet_get_truncated",
-+    "_os_packet_get_vlan_id",
-+    "_os_packet_get_vlan_priority",
-+    "_os_packet_get_vlan_tag",
-+    "_os_packet_get_wake_flag",
-+    "_os_packet_increment_use_count",
-+    "_os_packet_set_app_metadata",
-+    "_os_packet_set_compression_generation_count",
-+    "_os_packet_set_expire_time",
-+    "_os_packet_set_expiry_action",
-+    "_os_packet_set_flow_uuid",
-+    "_os_packet_set_group_end",
-+    "_os_packet_set_group_start",
-+    "_os_packet_set_headroom",
-+    "_os_packet_set_inet_checksum",
-+    "_os_packet_set_keep_alive",
-+    "_os_packet_set_l4s_flag",
-+    "_os_packet_set_link_broadcast",
-+    "_os_packet_set_link_ethfcs",
-+    "_os_packet_set_link_header_length",
-+    "_os_packet_set_link_multicast",
-+    "_os_packet_set_packetid",
-+    "_os_packet_set_protocol_segment_size",
-+    "_os_packet_set_service_class",
-+    "_os_packet_set_token",
-+    "_os_packet_set_trace_id",
-+    "_os_packet_set_traffic_class",
-+    "_os_packet_set_transport_last_packet",
-+    "_os_packet_set_transport_retransmit",
-+    "_os_packet_set_transport_traffic_background",
-+    "_os_packet_set_transport_traffic_realtime",
-+    "_os_packet_set_tso_flags",
-+    "_os_packet_set_tx_timestamp",
-+    "_os_packet_set_vlan_tag",
-+    "_os_packet_trace_event",
-+    "_os_proc_available_memory",
-+    "_panic",
-+    "_panic_init",
-+    "_panic_with_data",
-+    "_pathconf",
-+    "_peeloff",
-+    "_pid_for_task",
-+    "_pid_hibernate",
-+    "_pid_resume",
-+    "_pid_shutdown_networking",
-+    "_pid_shutdown_sockets",
-+    "_pid_suspend",
-+    "_pipe",
-+    "_pivot_root",
-+    "_pkt_subtype_assert_fail",
-+    "_pkt_type_assert_fail",
-+    "_poll",
-+    "_poll$NOCANCEL",
-+    "_port_obj_init",
-+    "_port_obj_table",
-+    "_port_obj_table_size",
-+    "_posix_madvise",
-+    "_posix_spawn",
-+    "_posix_spawn_file_actions_add_fileportdup2_np",
-+    "_posix_spawn_file_actions_addchdir_np",
-+    "_posix_spawn_file_actions_addclose",
-+    "_posix_spawn_file_actions_adddup2",
-+    "_posix_spawn_file_actions_addfchdir_np",
-+    "_posix_spawn_file_actions_addinherit_np",
-+    "_posix_spawn_file_actions_addopen",
-+    "_posix_spawn_file_actions_destroy",
-+    "_posix_spawn_file_actions_init",
-+    "_posix_spawnattr_destroy",
-+    "_posix_spawnattr_disable_ptr_auth_a_keys_np",
-+    "_posix_spawnattr_get_darwin_role_np",
-+    "_posix_spawnattr_get_qos_clamp_np",
-+    "_posix_spawnattr_getarchpref_np",
-+    "_posix_spawnattr_getbinpref_np",
-+    "_posix_spawnattr_getcpumonitor",
-+    "_posix_spawnattr_getflags",
-+    "_posix_spawnattr_getmacpolicyinfo_np",
-+    "_posix_spawnattr_getpcontrol_np",
-+    "_posix_spawnattr_getpgroup",
-+    "_posix_spawnattr_getprocesstype_np",
-+    "_posix_spawnattr_getsigdefault",
-+    "_posix_spawnattr_getsigmask",
-+    "_posix_spawnattr_init",
-+    "_posix_spawnattr_set_alt_rosetta_np",
-+    "_posix_spawnattr_set_conclave_id_np",
-+    "_posix_spawnattr_set_crash_behavior_deadline_np",
-+    "_posix_spawnattr_set_crash_behavior_np",
-+    "_posix_spawnattr_set_crash_count_np",
-+    "_posix_spawnattr_set_csm_np",
-+    "_posix_spawnattr_set_darwin_role_np",
-+    "_posix_spawnattr_set_filedesclimit_ext",
-+    "_posix_spawnattr_set_gid_np",
-+    "_posix_spawnattr_set_groups_np",
-+    "_posix_spawnattr_set_importancewatch_port_np",
-+    "_posix_spawnattr_set_jetsam_ttr_np",
-+    "_posix_spawnattr_set_kqworklooplimit_ext",
-+    "_posix_spawnattr_set_launch_type_np",
-+    "_posix_spawnattr_set_login_np",
-+    "_posix_spawnattr_set_max_addr_np",
-+    "_posix_spawnattr_set_persona_gid_np",
-+    "_posix_spawnattr_set_persona_groups_np",
-+    "_posix_spawnattr_set_persona_np",
-+    "_posix_spawnattr_set_persona_uid_np",
-+    "_posix_spawnattr_set_platform_np",
-+    "_posix_spawnattr_set_portlimits_ext",
-+    "_posix_spawnattr_set_ptrauth_task_port_np",
-+    "_posix_spawnattr_set_qos_clamp_np",
-+    "_posix_spawnattr_set_registered_ports_np",
-+    "_posix_spawnattr_set_subsystem_root_path_np",
-+    "_posix_spawnattr_set_threadlimit_ext",
-+    "_posix_spawnattr_set_uid_np",
-+    "_posix_spawnattr_set_use_sec_transition_shims_np",
-+    "_posix_spawnattr_setarchpref_np",
-+    "_posix_spawnattr_setauditsessionport_np",
-+    "_posix_spawnattr_setbinpref_np",
-+    "_posix_spawnattr_setcoalition_np",
-+    "_posix_spawnattr_setcpumonitor",
-+    "_posix_spawnattr_setcpumonitor_default",
-+    "_posix_spawnattr_setdataless_iopolicy_np",
-+    "_posix_spawnattr_setexceptionports_np",
-+    "_posix_spawnattr_setflags",
-+    "_posix_spawnattr_setjetsam_ext",
-+    "_posix_spawnattr_setmacpolicyinfo_np",
-+    "_posix_spawnattr_setnosmt_np",
-+    "_posix_spawnattr_setpcontrol_np",
-+    "_posix_spawnattr_setpgroup",
-+    "_posix_spawnattr_setprocesstype_np",
-+    "_posix_spawnattr_setsigdefault",
-+    "_posix_spawnattr_setsigmask",
-+    "_posix_spawnattr_setspecialport_np",
-+    "_pread",
-+    "_pread$NOCANCEL",
-+    "_preadv",
-+    "_preadv$NOCANCEL",
-+    "_proc_clear_cpulimits",
-+    "_proc_clear_delayidlesleep",
-+    "_proc_clear_dirty",
-+    "_proc_clear_vmpressure",
-+    "_proc_current_thread_schedinfo",
-+    "_proc_denap_assertion_begin_with_msg",
-+    "_proc_denap_assertion_complete",
-+    "_proc_disable_apptype",
-+    "_proc_disable_cpumon",
-+    "_proc_disable_wakemon",
-+    "_proc_donate_importance_boost",
-+    "_proc_enable_apptype",
-+    "_proc_get_cpumon_params",
-+    "_proc_get_dirty",
-+    "_proc_get_wakemon_params",
-+    "_proc_importance_assertion_begin_with_msg",
-+    "_proc_importance_assertion_complete",
-+    "_proc_kmsgbuf",
-+    "_proc_libversion",
-+    "_proc_list_dynkqueueids",
-+    "_proc_list_uptrs",
-+    "_proc_listallpids",
-+    "_proc_listchildpids",
-+    "_proc_listcoalitions",
-+    "_proc_listpgrppids",
-+    "_proc_listpids",
-+    "_proc_listpidspath",
-+    "_proc_name",
-+    "_proc_pid_rusage",
-+    "_proc_piddynkqueueinfo",
-+    "_proc_pidfdinfo",
-+    "_proc_pidfileportinfo",
-+    "_proc_pidinfo",
-+    "_proc_pidoriginatorinfo",
-+    "_proc_pidpath",
-+    "_proc_pidpath_audittoken",
-+    "_proc_regionfilename",
-+    "_proc_reset_footprint_interval",
-+    "_proc_resume_cpumon",
-+    "_proc_rlimit_control",
-+    "_proc_set_cpumon_defaults",
-+    "_proc_set_cpumon_params",
-+    "_proc_set_cpumon_params_fatal",
-+    "_proc_set_csm",
-+    "_proc_set_delayidlesleep",
-+    "_proc_set_dirty",
-+    "_proc_set_no_smt",
-+    "_proc_set_owner_vmpressure",
-+    "_proc_set_wakemon_defaults",
-+    "_proc_set_wakemon_params",
-+    "_proc_setcpu_percentage",
-+    "_proc_setpcontrol",
-+    "_proc_setthread_cpupercent",
-+    "_proc_setthread_csm",
-+    "_proc_setthread_no_smt",
-+    "_proc_signal_delegate",
-+    "_proc_signal_with_audittoken",
-+    "_proc_suppress",
-+    "_proc_terminate",
-+    "_proc_terminate_all_rsr",
-+    "_proc_terminate_delegate",
-+    "_proc_terminate_with_audittoken",
-+    "_proc_trace_log",
-+    "_proc_track_dirty",
-+    "_proc_udata_info",
-+    "_proc_uuid_policy",
-+    "_processor_assign",
-+    "_processor_control",
-+    "_processor_exit",
-+    "_processor_get_assignment",
-+    "_processor_info",
-+    "_processor_set_create",
-+    "_processor_set_default",
-+    "_processor_set_destroy",
-+    "_processor_set_info",
-+    "_processor_set_max_priority",
-+    "_processor_set_policy_control",
-+    "_processor_set_policy_disable",
-+    "_processor_set_policy_enable",
-+    "_processor_set_stack_usage",
-+    "_processor_set_statistics",
-+    "_processor_set_tasks",
-+    "_processor_set_tasks_with_flavor",
-+    "_processor_set_threads",
-+    "_processor_start",
-+    "_pselect",
-+    "_pselect$1050",
-+    "_pselect$DARWIN_EXTSN",
-+    "_pselect$DARWIN_EXTSN$NOCANCEL",
-+    "_pselect$NOCANCEL",
-+    "_pthread_getugid_np",
-+    "_pthread_setugid_np",
-+    "_ptrace",
-+    "_pwrite",
-+    "_pwrite$NOCANCEL",
-+    "_pwritev",
-+    "_pwritev$NOCANCEL",
-+    "_quota",
-+    "_quotactl",
-+    "_read",
-+    "_read$NOCANCEL",
-+    "_readlink",
-+    "_readlinkat",
-+    "_readv",
-+    "_readv$NOCANCEL",
-+    "_reboot",
-+    "_reboot_np",
-+    "_record_system_event_as_kernel",
-+    "_recvfrom",
-+    "_recvfrom$NOCANCEL",
-+    "_recvmsg",
-+    "_recvmsg$NOCANCEL",
-+    "_recvmsg_x",
-+    "_register_uexc_handler",
-+    "_removexattr",
-+    "_rename",
-+    "_rename_ext",
-+    "_renameat",
-+    "_renameatx_np",
-+    "_renamex_np",
-+    "_revoke",
-+    "_rmdir",
-+    "_searchfs",
-+    "_select",
-+    "_select$1050",
-+    "_select$DARWIN_EXTSN",
-+    "_select$DARWIN_EXTSN$NOCANCEL",
-+    "_select$NOCANCEL",
-+    "_sem_close",
-+    "_sem_destroy",
-+    "_sem_getvalue",
-+    "_sem_init",
-+    "_sem_open",
-+    "_sem_post",
-+    "_sem_trywait",
-+    "_sem_unlink",
-+    "_sem_wait",
-+    "_sem_wait$NOCANCEL",
-+    "_semaphore_create",
-+    "_semaphore_destroy",
-+    "_semaphore_signal",
-+    "_semaphore_signal_all",
-+    "_semaphore_signal_all_trap",
-+    "_semaphore_signal_thread",
-+    "_semaphore_signal_thread_trap",
-+    "_semaphore_signal_trap",
-+    "_semaphore_timedwait",
-+    "_semaphore_timedwait_signal",
-+    "_semaphore_timedwait_signal_trap",
-+    "_semaphore_timedwait_trap",
-+    "_semaphore_wait",
-+    "_semaphore_wait_signal",
-+    "_semaphore_wait_signal_trap",
-+    "_semaphore_wait_trap",
-+    "_semctl",
-+    "_semget",
-+    "_semop",
-+    "_semsys",
-+    "_sendfile",
-+    "_sendmsg",
-+    "_sendmsg$NOCANCEL",
-+    "_sendmsg_x",
-+    "_sendto",
-+    "_sendto$NOCANCEL",
-+    "_setattrlist",
-+    "_setattrlistat",
-+    "_setaudit",
-+    "_setaudit_addr",
-+    "_setauid",
-+    "_setegid",
-+    "_seteuid",
-+    "_setgid",
-+    "_setgroups",
-+    "_setiopolicy_np",
-+    "_setitimer",
-+    "_setpgid",
-+    "_setpriority",
-+    "_setprivexec",
-+    "_setquota",
-+    "_setregid",
-+    "_setreuid",
-+    "_setrlimit",
-+    "_setsgroups_np",
-+    "_setsid",
-+    "_setsockopt",
-+    "_setuid",
-+    "_setwgroups_np",
-+    "_setxattr",
-+    "_sfi_get_class_offtime",
-+    "_sfi_process_get_flags",
-+    "_sfi_process_set_flags",
-+    "_sfi_set_class_offtime",
-+    "_shm_open",
-+    "_shm_unlink",
-+    "_shmat",
-+    "_shmctl",
-+    "_shmdt",
-+    "_shmget",
-+    "_shmsys",
-+    "_shutdown",
-+    "_sigpending",
-+    "_sigprocmask",
-+    "_sigsuspend",
-+    "_sigsuspend$NOCANCEL",
-+    "_socket",
-+    "_socket_delegate",
-+    "_socketpair",
-+    "_stackshot_capture_with_config",
-+    "_stackshot_config_create",
-+    "_stackshot_config_dealloc",
-+    "_stackshot_config_dealloc_buffer",
-+    "_stackshot_config_get_stackshot_buffer",
-+    "_stackshot_config_get_stackshot_size",
-+    "_stackshot_config_set_delta_timestamp",
-+    "_stackshot_config_set_flags",
-+    "_stackshot_config_set_pagetable_mask",
-+    "_stackshot_config_set_pid",
-+    "_stackshot_config_set_size_hint",
-+    "_stat",
-+    "_stat$INODE64",        // x86_64 only
-+    "_stat64",
-+    "_statfs",
-+    "_statfs$INODE64",      // x86_64 only
-+    "_statfs64",
-+    "_statfs_ext",
-+    "_swapon",
-+    "_swtch",
-+    "_swtch_pri",
-+    "_symlink",
-+    "_symlinkat",
-+    "_sync",
-+    "_syscall",
-+    "_syscall_thread_switch",
-+    "_system_get_sfi_window",
-+    "_system_override",
-+    "_system_set_sfi_window",
-+    "_system_version_compat_mode",
-+    "_task_assign",
-+    "_task_assign_default",
-+    "_task_create",
-+    "_task_create_identity_token",
-+    "_task_dyld_process_info_notify_deregister",
-+    "_task_dyld_process_info_notify_get",
-+    "_task_dyld_process_info_notify_register",
-+    "_task_for_pid",
-+    "_task_generate_corpse",
-+    "_task_get_assignment",
-+    "_task_get_dyld_image_infos",
-+    "_task_get_emulation_vector",
-+    "_task_get_exc_guard_behavior",
-+    "_task_get_exception_ports",
-+    "_task_get_exception_ports_info",
-+    "_task_get_mach_voucher",
-+    "_task_get_special_port",
-+    "_task_get_state",
-+    "_task_identity_token_get_task_port",
-+    "_task_info",
-+    "_task_inspect",
-+    "_task_inspect_for_pid",
-+    "_task_map_corpse_info",
-+    "_task_map_corpse_info_64",
-+    "_task_map_kcdata_object_64",
-+    "_task_name_for_pid",
-+    "_task_policy",
-+    "_task_policy_get",
-+    "_task_policy_set",
-+    "_task_purgable_info",
-+    "_task_read_for_pid",
-+    "_task_register_dyld_get_process_state",
-+    "_task_register_dyld_image_infos",
-+    "_task_register_dyld_set_dyld_state",
-+    "_task_register_dyld_shared_cache_image_info",
-+    "_task_register_hardened_exception_handler",
-+    "_task_restartable_ranges_register",
-+    "_task_restartable_ranges_synchronize",
-+    "_task_resume",
-+    "_task_resume2",
-+    "_task_sample",
-+    "_task_self_",
-+    "_task_self_trap",
-+    "_task_set_corpse_forking_behavior",
-+    "_task_set_emulation",
-+    "_task_set_emulation_vector",
-+    "_task_set_exc_guard_behavior",
-+    "_task_set_exception_ports",
-+    "_task_set_info",
-+    "_task_set_mach_voucher",
-+    "_task_set_phys_footprint_limit",
-+    "_task_set_policy",
-+    "_task_set_port_space",
-+    "_task_set_ras_pc",
-+    "_task_set_special_port",
-+    "_task_set_state",
-+    "_task_suspend",
-+    "_task_suspend2",
-+    "_task_swap_exception_ports",
-+    "_task_swap_mach_voucher",
-+    "_task_terminate",
-+    "_task_test_async_upcall_propagation",
-+    "_task_test_sync_upcall",
-+    "_task_threads",
-+    "_task_unregister_dyld_image_infos",
-+    "_task_zone_info",
-+    "_terminate_with_payload",
-+    "_terminate_with_reason",
-+    "_thread_abort",
-+    "_thread_abort_safely",
-+    "_thread_adopt_exception_handler",
-+    "_thread_assign",
-+    "_thread_assign_default",
-+    "_thread_convert_thread_state",
-+    "_thread_create",
-+    "_thread_create_running",
-+    "_thread_depress_abort",
-+    "_thread_destruct_special_reply_port",
-+    "_thread_get_assignment",
-+    "_thread_get_exception_ports",
-+    "_thread_get_exception_ports_info",
-+    "_thread_get_mach_voucher",
-+    "_thread_get_register_pointer_values",
-+    "_thread_get_special_port",
-+    "_thread_get_special_reply_port",
-+    "_thread_get_state",
-+    "_thread_info",
-+    "_thread_policy",
-+    "_thread_policy_get",
-+    "_thread_policy_set",
-+    "_thread_resume",
-+    "_thread_sample",
-+    "_thread_self_trap",
-+    "_thread_selfcounts",
-+    "_thread_set_exception_ports",
-+    "_thread_set_mach_voucher",
-+    "_thread_set_policy",
-+    "_thread_set_special_port",
-+    "_thread_set_state",
-+    "_thread_suspend",
-+    "_thread_swap_exception_ports",
-+    "_thread_swap_mach_voucher",
-+    "_thread_switch",
-+    "_thread_terminate",
-+    "_thread_wire",
-+    "_tracker_action",
-+    "_truncate",
-+    "_umask",
-+    "_undelete",
-+    "_ungraftdmg",
-+    "_unlink",
-+    "_unlinkat",
-+    "_unmount",
-+    "_usrctl",
-+    "_utimensat",
-+    "_utimes",
-+    "_vfs_purge",
-+    "_vm_allocate",
-+    "_vm_allocate_cpm",
-+    "_vm_behavior_set",
-+    "_vm_copy",
-+    "_vm_deallocate",
-+    "_vm_inherit",
-+    "_vm_kernel_page_mask",
-+    "_vm_kernel_page_shift",
-+    "_vm_kernel_page_size",
-+    "_vm_machine_attribute",
-+    "_vm_map",
-+    "_vm_map_page_query",
-+    "_vm_msync",
-+    "_vm_page_mask",
-+    "_vm_page_shift",
-+    "_vm_page_size",
-+    "_vm_pressure_monitor",
-+    "_vm_protect",
-+    "_vm_purgable_control",
-+    "_vm_read",
-+    "_vm_read_list",
-+    "_vm_read_overwrite",
-+    "_vm_region_64",
-+    "_vm_region_recurse_64",
-+    "_vm_remap",
-+    "_vm_remap_new",
-+    "_vm_wire",
-+    "_vm_write",
-+    "_voucher_mach_msg_adopt",
-+    "_voucher_mach_msg_clear",
-+    "_voucher_mach_msg_revert",
-+    "_voucher_mach_msg_set",
-+    "_vprintf_stderr_func",
-+    "_wait4",
-+    "_waitid",
-+    "_waitid$NOCANCEL",
-+    "_work_interval_copy_port",
-+    "_work_interval_create",
-+    "_work_interval_destroy",
-+    "_work_interval_get_flags_from_port",
-+    "_work_interval_instance_alloc",
-+    "_work_interval_instance_clear",
-+    "_work_interval_instance_finish",
-+    "_work_interval_instance_free",
-+    "_work_interval_instance_get_complexity",
-+    "_work_interval_instance_get_deadline",
-+    "_work_interval_instance_get_finish",
-+    "_work_interval_instance_get_id",
-+    "_work_interval_instance_get_start",
-+    "_work_interval_instance_get_telemetry_data",
-+    "_work_interval_instance_set_complexity",
-+    "_work_interval_instance_set_deadline",
-+    "_work_interval_instance_set_finish",
-+    "_work_interval_instance_set_start",
-+    "_work_interval_instance_start",
-+    "_work_interval_instance_update",
-+    "_work_interval_join",
-+    "_work_interval_join_port",
-+    "_work_interval_leave",
-+    "_work_interval_notify",
-+    "_work_interval_notify_simple",
-+    "_write",
-+    "_write$NOCANCEL",
-+    "_writev",
-+    "_writev$NOCANCEL"
-+};
-+
-+static uint64_t readUleb128Host(const uint8_t*& p, const uint8_t* end)
-+{
-+    uint64_t result = 0;
-+    int bit = 0;
-+    while ( p < end ) {
-+        uint8_t b = *p++;
-+        result |= (uint64_t)(b & 0x7f) << bit;
-+        if ( (b & 0x80) == 0 ) break;
-+        bit += 7;
-+    }
-+    return result;
-+}
-+
-+static void walkHostExportsTrie(const uint8_t* start, const uint8_t* end, const uint8_t* p,
-+                                std::string& prefix, std::vector<std::string>& out)
-+{
-+    if ( p >= end ) return;
-+    uint64_t termSize = readUleb128Host(p, end);
-+    if ( termSize != 0 && !prefix.empty() ) {
-+        out.push_back(prefix);
-+    }
-+    p += termSize;
-+    if ( p >= end ) return;
-+    uint8_t childCount = *p++;
-+    for ( uint8_t i = 0; i < childCount && p < end; ++i ) {
-+        size_t prevLen = prefix.size();
-+        while ( p < end && *p != 0 ) prefix.push_back((char)*p++);
-+        if ( p < end ) ++p; // NUL
-+        uint64_t childOff = readUleb128Host(p, end);
-+        if ( start + childOff < end )
-+            walkHostExportsTrie(start, end, start + childOff, prefix, out);
-+        prefix.resize(prevLen);
-+    }
-+}
-+
-+static void readMachOExportsFromFile(const std::string& filePath, std::vector<std::string>& out)
-+{
-+    int fd = ::open(filePath.c_str(), O_RDONLY);
-+    if ( fd < 0 ) return;
-+    struct stat st{};
-+    if ( ::fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(mach_header_64) ) { ::close(fd); return; }
-+    std::vector<uint8_t> buf((size_t)st.st_size);
-+    if ( ::pread(fd, buf.data(), buf.size(), 0) != (ssize_t)buf.size() ) { ::close(fd); return; }
-+    ::close(fd);
-+
-+    const uint8_t* slice = buf.data();
-+    size_t sliceSize = buf.size();
-+    uint32_t magic = 0;
-+    memcpy(&magic, slice, 4);
-+    if ( magic == FAT_CIGAM || magic == FAT_MAGIC ) {
-+        auto swap32 = [magic](uint32_t v) { return (magic == FAT_CIGAM) ? __builtin_bswap32(v) : v; };
-+        const auto* fh = (const fat_header*)slice;
-+        uint32_t nfat = swap32(fh->nfat_arch);
-+        const auto* fa = (const fat_arch*)(fh + 1);
-+        for ( uint32_t i = 0; i < nfat; ++i ) {
-+            uint32_t off = swap32(fa[i].offset);
-+            uint32_t sz  = swap32(fa[i].size);
-+            if ( off + sizeof(mach_header_64) <= buf.size() && off + sz <= buf.size() ) {
-+                uint32_t m2 = 0;
-+                memcpy(&m2, buf.data() + off, 4);
-+                if ( m2 == MH_MAGIC_64 ) { slice = buf.data() + off; sliceSize = sz; break; }
-+            }
-+        }
-+    }
-+    memcpy(&magic, slice, 4);
-+    if ( magic != MH_MAGIC_64 ) return;
-+    const auto* mh = (const mach_header_64*)slice;
-+    const uint8_t* lc = slice + sizeof(mach_header_64);
-+    uint32_t expOff = 0, expSize = 0;
-+    for ( uint32_t i = 0; i < mh->ncmds; ++i ) {
-+        if ( lc + sizeof(load_command) > slice + sliceSize ) break;
-+        const auto* cmd = (const load_command*)lc;
-+        if ( cmd->cmdsize < sizeof(load_command) || lc + cmd->cmdsize > slice + sliceSize ) break;
-+        if ( cmd->cmd == LC_DYLD_EXPORTS_TRIE ) {
-+            const auto* ld = (const linkedit_data_command*)lc;
-+            expOff = ld->dataoff; expSize = ld->datasize;
-+        } else if ( (cmd->cmd == LC_DYLD_INFO || cmd->cmd == LC_DYLD_INFO_ONLY) && expSize == 0 ) {
-+            const auto* di = (const dyld_info_command*)lc;
-+            expOff = di->export_off; expSize = di->export_size;
-+        }
-+        lc += cmd->cmdsize;
-+    }
-+    if ( expSize > 0 && (uint64_t)expOff + expSize <= sliceSize ) {
-+        std::string prefix;
-+        walkHostExportsTrie(slice + expOff, slice + expOff + expSize, slice + expOff, prefix, out);
-+    }
-+}
-+
-+// look for what symbols are exported by /usr/lib/system/libsystem_blah.dylib on host
-+static void getHostDylibExports(CString path, std::vector<std::string>& symbols)
-+{
-+    std::vector<std::string> raw;
-+    if ( path == "/usr/lib/system/libsystem_platform.dylib" ) {
-+        for ( const char* sym : libPlatformExports ) raw.emplace_back(sym);
-+    }
-+    else if ( path == "/usr/lib/system/libsystem_pthread.dylib" ) {
-+        for ( const char* sym : libPthreadExports ) raw.emplace_back(sym);
-+    }
-+    else if ( path == "/usr/lib/system/libsystem_kernel.dylib" ) {
-+        for ( const char* sym : libKernelExports ) raw.emplace_back(sym);
-+    }
-+    if ( const char* hostDir = getenv("X86SIM_DSC_HOST_LIBS_DIR"); hostDir && hostDir[0] ) {
-+        const char* base = strrchr(path.c_str(), '/');
-+        base = base ? (base + 1) : path.c_str();
-+        readMachOExportsFromFile(std::string(hostDir) + "/" + base, raw);
-+    }
-+    std::sort(raw.begin(), raw.end());
-+    raw.erase(std::unique(raw.begin(), raw.end()), raw.end());
-+    symbols = std::move(raw);
-+}
-+
-+std::span<const uint8_t> synthesizeHostDylib(CString installName, mach_o::Architecture arch, mach_o::Platform platform)
-+{
-+    std::vector<std::string> exportedNames;
-+    getHostDylibExports(installName, exportedNames);
-+
-+    const uint64_t pageSize = arch.sameCpu(mach_o::Architecture::x86_64) ? 0x1000ULL : 0x4000ULL;
-+    const uint64_t codeOff  = 0x1000ULL;
-+    const uint32_t insnSize = 4;
-+    const uint64_t codeSize = (uint64_t)exportedNames.size() * insnSize;
-+    const uint64_t textSize = (codeOff + codeSize + pageSize - 1) & ~(pageSize - 1);
-+
-+    // Build exports trie via mach_o::ExportsTrieWriter
-+    std::vector<mach_o::Symbol> syms;
-+    syms.reserve(exportedNames.size());
-+    for (size_t i = 0; i < exportedNames.size(); ++i) {
-+        syms.push_back(mach_o::Symbol::makeRegularExport(CString(exportedNames[i].c_str()), codeOff + i * insnSize, 1, false, false));
-+    }
-+    mach_o::ExportsTrieWriter trieWriter(syms, true, true);
-+    size_t trieSize = 0;
-+    const uint8_t* triePtr = trieWriter.bytes(trieSize);
-+    const uint64_t trieSizeAligned = (trieSize + 7) & ~7ULL;
-+
-+    // Build empty LC_DYLD_CHAINED_FIXUPS payload (header + seg_count=2 with zero starts)
-+    struct {
-+        dyld_chained_fixups_header hdr;
-+        uint32_t seg_count;
-+        uint32_t seg_info_offset[2];
-+    } chainedFixups = {};
-+    chainedFixups.hdr.fixups_version = 0;
-+    chainedFixups.hdr.starts_offset  = sizeof(dyld_chained_fixups_header);
-+    chainedFixups.hdr.imports_offset = sizeof(chainedFixups);
-+    chainedFixups.hdr.symbols_offset = sizeof(chainedFixups);
-+    chainedFixups.hdr.imports_count  = 0;
-+    chainedFixups.hdr.imports_format = DYLD_CHAINED_IMPORT;
-+    chainedFixups.hdr.symbols_format = 0;
-+    chainedFixups.seg_count = 2;
-+
-+    // Build LC_SEGMENT_SPLIT_INFO (v2 empty: 0x7f, 0x00 padded to 8 bytes)
-+    uint8_t splitSegBytes[8] = { 0x7f, 0, 0, 0, 0, 0, 0, 0 };
-+
-+    // Build nlist_64 + strtab
-+    std::vector<struct nlist_64> nlists;
-+    nlists.reserve(exportedNames.size());
-+    std::string strtab;
-+    strtab.push_back('\0');
-+    for (size_t i = 0; i < exportedNames.size(); ++i) {
-+        struct nlist_64 nl = {};
-+        nl.n_un.n_strx = (uint32_t)strtab.size();
-+        nl.n_type = N_SECT | N_EXT;
-+        nl.n_sect = 1;
-+        nl.n_desc = 0;
-+        nl.n_value = codeOff + i * insnSize;
-+        nlists.push_back(nl);
-+        strtab.append(exportedNames[i].c_str());
-+        strtab.push_back('\0');
-+    }
-+    while (strtab.size() & 7) strtab.push_back('\0');
-+
-+    // LINKEDIT layout
-+    const uint64_t leOff = textSize;
-+    uint64_t curLe = leOff;
-+    const uint64_t fixOff   = curLe; curLe += sizeof(chainedFixups);
-+    const uint64_t splitOff = curLe; curLe += sizeof(splitSegBytes);
-+    const uint64_t expOff   = curLe; curLe += trieSizeAligned;
-+    const uint64_t symOff   = curLe; curLe += nlists.size() * sizeof(struct nlist_64);
-+    const uint64_t strOff   = curLe; curLe += strtab.size();
-+    const uint64_t leFileSize = curLe - leOff;
-+    const uint64_t leVmSize   = (leFileSize + pageSize - 1) & ~(pageSize - 1);
-+    const uint64_t totalSize  = leOff + leFileSize;
-+
-+    // Allocate persistent buffer (kept for duration of build)
-+    uint8_t* buf = (uint8_t*)calloc(1, totalSize);
-+
-+    // Fill __text with arm64 RET (0xD65F03C0) or x86_64 RET (0xC3909090)
-+    uint32_t retInsn = arch.sameCpu(mach_o::Architecture::x86_64) ? 0x909090C3u : 0xD65F03C0u;
-+    for (size_t i = 0; i < exportedNames.size(); ++i) {
-+        memcpy(buf + codeOff + i * 4, &retInsn, 4);
-+    }
-+
-+    // Copy LINKEDIT payloads
-+    memcpy(buf + fixOff, &chainedFixups, sizeof(chainedFixups));
-+    memcpy(buf + splitOff, splitSegBytes, sizeof(splitSegBytes));
-+    memcpy(buf + expOff, triePtr, trieSize);
-+    memcpy(buf + symOff, nlists.data(), nlists.size() * sizeof(struct nlist_64));
-+    memcpy(buf + strOff, strtab.data(), strtab.size());
-+
-+    // Write load commands
-+    uint8_t* lc = buf + sizeof(struct mach_header_64);
-+    uint32_t ncmds = 0;
-+    size_t uuidOff = 0;
-+    auto pushLC = [&](const void* src, size_t sz) {
-+        memcpy(lc, src, sz);
-+        lc += sz;
-+        ++ncmds;
-+    };
-+
-+    // 1. __TEXT + __text
-+    {
-+        struct { struct segment_command_64 seg; struct section_64 sect; } s = {};
-+        s.seg.cmd = LC_SEGMENT_64;
-+        s.seg.cmdsize = sizeof(s);
-+        strcpy(s.seg.segname, "__TEXT");
-+        s.seg.vmaddr = 0;
-+        s.seg.vmsize = textSize;
-+        s.seg.fileoff = 0;
-+        s.seg.filesize = textSize;
-+        s.seg.maxprot = VM_PROT_READ | VM_PROT_EXECUTE;
-+        s.seg.initprot = VM_PROT_READ | VM_PROT_EXECUTE;
-+        s.seg.nsects = 1;
-+        strcpy(s.sect.sectname, "__text");
-+        strcpy(s.sect.segname, "__TEXT");
-+        s.sect.addr = codeOff;
-+        s.sect.size = codeSize;
-+        s.sect.offset = (uint32_t)codeOff;
-+        s.sect.align = 2;
-+        s.sect.flags = S_REGULAR | S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS;
-+        pushLC(&s, sizeof(s));
-+    }
-+    // 2. __LINKEDIT
-+    {
-+        struct segment_command_64 seg = {};
-+        seg.cmd = LC_SEGMENT_64;
-+        seg.cmdsize = sizeof(seg);
-+        strcpy(seg.segname, "__LINKEDIT");
-+        seg.vmaddr = textSize;
-+        seg.vmsize = leVmSize;
-+        seg.fileoff = leOff;
-+        seg.filesize = leFileSize;
-+        seg.maxprot = VM_PROT_READ;
-+        seg.initprot = VM_PROT_READ;
-+        pushLC(&seg, sizeof(seg));
-+    }
-+    // 3. LC_ID_DYLIB
-+    {
-+        size_t nameLen = strlen(installName.c_str()) + 1;
-+        size_t cmdSize = (sizeof(struct dylib_command) + nameLen + 7) & ~7ULL;
-+        std::vector<uint8_t> tmp(cmdSize, 0);
-+        auto* dc = (struct dylib_command*)tmp.data();
-+        dc->cmd = LC_ID_DYLIB;
-+        dc->cmdsize = (uint32_t)cmdSize;
-+        dc->dylib.name.offset = sizeof(struct dylib_command);
-+        dc->dylib.timestamp = 2;
-+        dc->dylib.current_version = 0x00010000;
-+        dc->dylib.compatibility_version = 0x00010000;
-+        memcpy(tmp.data() + sizeof(struct dylib_command), installName.c_str(), nameLen);
-+        pushLC(tmp.data(), cmdSize);
-+    }
-+    // 3b. LC_DYLD_CHAINED_FIXUPS
-+    {
-+        struct linkedit_data_command ld = {};
-+        ld.cmd = LC_DYLD_CHAINED_FIXUPS;
-+        ld.cmdsize = sizeof(ld);
-+        ld.dataoff = (uint32_t)fixOff;
-+        ld.datasize = sizeof(chainedFixups);
-+        pushLC(&ld, sizeof(ld));
-+    }
-+    // 4. LC_DYLD_EXPORTS_TRIE
-+    {
-+        struct linkedit_data_command ld = {};
-+        ld.cmd = LC_DYLD_EXPORTS_TRIE;
-+        ld.cmdsize = sizeof(ld);
-+        ld.dataoff = (uint32_t)expOff;
-+        ld.datasize = (uint32_t)trieSizeAligned;
-+        pushLC(&ld, sizeof(ld));
-+    }
-+    // 5. LC_SEGMENT_SPLIT_INFO
-+    {
-+        struct linkedit_data_command ld = {};
-+        ld.cmd = LC_SEGMENT_SPLIT_INFO;
-+        ld.cmdsize = sizeof(ld);
-+        ld.dataoff = (uint32_t)splitOff;
-+        ld.datasize = sizeof(splitSegBytes);
-+        pushLC(&ld, sizeof(ld));
-+    }
-+    // 6. LC_SYMTAB
-+    {
-+        struct symtab_command st = {};
-+        st.cmd = LC_SYMTAB;
-+        st.cmdsize = sizeof(st);
-+        st.symoff = (uint32_t)symOff;
-+        st.nsyms = (uint32_t)nlists.size();
-+        st.stroff = (uint32_t)strOff;
-+        st.strsize = (uint32_t)strtab.size();
-+        pushLC(&st, sizeof(st));
-+    }
-+    // 7. LC_DYSYMTAB
-+    {
-+        struct dysymtab_command dst = {};
-+        dst.cmd = LC_DYSYMTAB;
-+        dst.cmdsize = sizeof(dst);
-+        dst.iextdefsym = 0;
-+        dst.nextdefsym = (uint32_t)nlists.size();
-+        dst.iundefsym = (uint32_t)nlists.size();
-+        pushLC(&dst, sizeof(dst));
-+    }
-+    // 8. LC_UUID
-+    {
-+        // zero here, then a hash of the whole image (below), as ld makes it: a random one gave every build of the
-+        // same runtime a different cache UUID (the cache's UUID is a digest of its contents)
-+        struct uuid_command uc = {};
-+        uc.cmd = LC_UUID;
-+        uc.cmdsize = sizeof(uc);
-+        uuidOff = (size_t)(lc - buf) + offsetof(struct uuid_command, uuid);
-+        pushLC(&uc, sizeof(uc));
-+    }
-+    // 9. LC_BUILD_VERSION
-+    {
-+        struct build_version_command bv = {};
-+        bv.cmd = LC_BUILD_VERSION;
-+        bv.cmdsize = sizeof(bv);
-+        bv.platform = platform.value();
-+        bv.minos = 0x000f0000;
-+        bv.sdk   = 0x000f0000;
-+        pushLC(&bv, sizeof(bv));
-+    }
-+    // 10. LC_SOURCE_VERSION
-+    {
-+        struct source_version_command sv = {};
-+        sv.cmd = LC_SOURCE_VERSION;
-+        sv.cmdsize = sizeof(sv);
-+        pushLC(&sv, sizeof(sv));
-+    }
-+
-+    auto* mh = (struct mach_header_64*)buf;
-+    mh->magic = MH_MAGIC_64;
-+    mh->cputype = arch.sameCpu(mach_o::Architecture::x86_64) ? CPU_TYPE_X86_64 : CPU_TYPE_ARM64;
-+    mh->cpusubtype = arch.sameCpu(mach_o::Architecture::x86_64) ? CPU_SUBTYPE_X86_64_ALL : CPU_SUBTYPE_ARM64_ALL;
-+    mh->filetype = MH_DYLIB;
-+    mh->ncmds = ncmds;
-+    mh->sizeofcmds = (uint32_t)(lc - (buf + sizeof(struct mach_header_64)));
-+    mh->flags = MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_NO_REEXPORTED_DYLIBS | MH_APP_EXTENSION_SAFE;
-+
-+    uint8_t digest[CC_SHA256_DIGEST_LENGTH];
-+    CC_SHA256(buf, (CC_LONG)totalSize, digest);
-+    digest[6] = (digest[6] & 0x0F) | 0x30;
-+    digest[8] = (digest[8] & 0x3F) | 0x80;
-+    memcpy(buf + uuidOff, digest, 16);
-+
-+    return std::span<const uint8_t>(buf, totalSize);
-+}
-diff -ruN a/cache_builder/x86sim_hostdylib.h b/cache_builder/x86sim_hostdylib.h
---- a/cache_builder/x86sim_hostdylib.h
-+++ b/cache_builder/x86sim_hostdylib.h
-@@ -0,0 +1,7 @@
-+#pragma once
-+#include <span>
-+#include <cstdint>
-+#include "CString.h"
-+#include "Architecture.h"
-+#include "Platform.h"
-+std::span<const uint8_t> synthesizeHostDylib(CString installName, mach_o::Architecture arch, mach_o::Platform platform);
-diff -ruN a/common/CString.h b/common/CString.h
+diff --git a/common/CString.h b/common/CString.h
+index 361f137..debec80 100644
 --- a/common/CString.h
 +++ b/common/CString.h
-@@ -99,7 +99,7 @@
+@@ -99,7 +99,7 @@ struct VIS_HIDDEN CString: public std::string_view
      // Substring from an offset will still be a valid C string, as the end pointer doesn't change.
      CString substr(size_type pos) const
      {
@@ -2458,10 +292,11 @@ diff -ruN a/common/CString.h b/common/CString.h
      }
  
      std::string_view substr(size_type pos, size_type n) const
-diff -ruN a/common/DyldSharedCache.cpp b/common/DyldSharedCache.cpp
+diff --git a/common/DyldSharedCache.cpp b/common/DyldSharedCache.cpp
+index 054eca4..6d849ef 100644
 --- a/common/DyldSharedCache.cpp
 +++ b/common/DyldSharedCache.cpp
-@@ -648,7 +648,7 @@
+@@ -648,7 +648,7 @@ void DyldSharedCache::forEachPatchableUseOfExport(uint32_t imageIndex, uint32_t
      auto getDylibAddress = ^(uint32_t dylibImageIndex) {
          auto* clientHdr = (const Header*)(this->getIndexedImageEntry(dylibImageIndex));
          if ( clientHdr == nullptr )
@@ -2470,7 +305,7 @@ diff -ruN a/common/DyldSharedCache.cpp b/common/DyldSharedCache.cpp
          return clientHdr->preferredLoadAddress();
      };
      PatchTable patchTable(this->patchTable(), header.patchInfoAddr);
-@@ -2243,8 +2243,8 @@
+@@ -2243,8 +2243,8 @@ FileIdTuple::FileIdTuple(const struct stat& sb)
  void FileIdTuple::init(const struct stat& sb)
  {
      memcpy(&fsobjid, &sb.st_ino, 8);
@@ -2481,7 +316,7 @@ diff -ruN a/common/DyldSharedCache.cpp b/common/DyldSharedCache.cpp
  }
  
  FileIdTuple::FileIdTuple(uint64_t fsidScalar, uint64_t fsobjidScalar) {
-@@ -2261,17 +2261,17 @@
+@@ -2261,17 +2261,17 @@ uint64_t FileIdTuple::inode() const
  
  uint64_t FileIdTuple::fsID() const
  {
@@ -2502,10 +337,11 @@ diff -ruN a/common/DyldSharedCache.cpp b/common/DyldSharedCache.cpp
          && (fsobjid.fid_objno == other.fsobjid.fid_objno) && (fsobjid.fid_generation == other.fsobjid.fid_generation);
  }
  
-diff -ruN a/common/FileManager.cpp b/common/FileManager.cpp
+diff --git a/common/FileManager.cpp b/common/FileManager.cpp
+index fadfaee..7f63145 100644
 --- a/common/FileManager.cpp
 +++ b/common/FileManager.cpp
-@@ -88,6 +88,9 @@
+@@ -88,6 +88,9 @@ FileRecord  FileManager::fileRecordForFileID(const FileID& fileID) {
  
  
  void FileManager::reloadFSInfos() const {
@@ -2515,7 +351,7 @@ diff -ruN a/common/FileManager.cpp b/common/FileManager.cpp
      struct VolAttrBuf {
          u_int32_t       length;
          dev_t           dev;
-@@ -144,6 +147,7 @@
+@@ -144,6 +147,7 @@ void FileManager::reloadFSInfos() const {
          ephemeralAllocator.free((void*)fsInfos);
          break;
      }
@@ -2523,7 +359,7 @@ diff -ruN a/common/FileManager.cpp b/common/FileManager.cpp
  }
  
  const UUID FileManager::uuidForFileSystem(uint64_t fsid) const {
-@@ -181,7 +185,7 @@
+@@ -181,7 +185,7 @@ uint64_t FileManager::fsidForUUID(const UUID& uuid) const {
                  return i.first;
              }
          }
@@ -2532,10 +368,11 @@ diff -ruN a/common/FileManager.cpp b/common/FileManager.cpp
      });
  }
  
-diff -ruN a/dyld/DyldRuntimeState.cpp b/dyld/DyldRuntimeState.cpp
+diff --git a/dyld/DyldRuntimeState.cpp b/dyld/DyldRuntimeState.cpp
+index fa7a8fc..9ed3b8a 100644
 --- a/dyld/DyldRuntimeState.cpp
 +++ b/dyld/DyldRuntimeState.cpp
-@@ -717,7 +717,7 @@
+@@ -717,7 +717,7 @@ void RuntimeState::setMainLoader(const Loader* ldr)
                      ino_t      inode     = sb.st_ino;
                      fsobj.fid_objno      = (uint32_t)inode;
                      fsobj.fid_generation = (uint32_t)(inode >> 32);
@@ -2544,10 +381,11 @@ diff -ruN a/dyld/DyldRuntimeState.cpp b/dyld/DyldRuntimeState.cpp
                      dyld3::kdebug_trace_dyld_image(DBG_DYLD_UUID_MAP_A, image_info.imageFilePath, &(uuid_info.imageUUID), fsobj, fsid,
                                                     image_info.imageLoadAddress, image_info.imageLoadAddress->cpusubtype);
                  }
-diff -ruN a/include/mach-o/dyld_priv.h b/include/mach-o/dyld_priv.h
+diff --git a/include/mach-o/dyld_priv.h b/include/mach-o/dyld_priv.h
+index e4b410c..0d05285 100644
 --- a/include/mach-o/dyld_priv.h
 +++ b/include/mach-o/dyld_priv.h
-@@ -848,7 +848,7 @@
+@@ -848,7 +848,7 @@ typedef char* (*_dyld_pseudodylib_initialize)(void* pd_ctx, const void* mh);
  typedef char* (*_dyld_pseudodylib_deinitialize)(void* pd_ctx, const void* mh);
  typedef char* (*_dyld_pseudodylib_lookup_symbols)(void* pd_ctx, const void* mh, const char *names[], size_t num_names,
                                                     void* addrs[], _dyld_pseudodylib_symbol_flags flags[]);
@@ -2556,10 +394,11 @@ diff -ruN a/include/mach-o/dyld_priv.h b/include/mach-o/dyld_priv.h
  typedef char* (*_dyld_pseudodylib_find_unwind_sections)(void* pd_ctx, const void* mh, const void* addr, bool* found, struct dyld_unwind_sections* info);
  typedef char* (*_dyld_pseudodylib_loadable_at_path)(void* pd_ctx, const void* mh, const char* possible_path);
  typedef char* (*_dyld_pseudodylib_finalize_requested_symbols)(void* pd_ctx, const void* mh, const char *names[], size_t num_names);
-diff -ruN a/mach_o/LinkerOptimizationHints.cpp b/mach_o/LinkerOptimizationHints.cpp
+diff --git a/mach_o/LinkerOptimizationHints.cpp b/mach_o/LinkerOptimizationHints.cpp
+index f18535f..73fbeb8 100644
 --- a/mach_o/LinkerOptimizationHints.cpp
 +++ b/mach_o/LinkerOptimizationHints.cpp
-@@ -122,7 +122,7 @@
+@@ -122,7 +122,7 @@ static Error validFPAC(const char* name, std::span<const uint64_t> addrs,
  Error LinkerOptimizationHints::valid(std::span<const MappedSegment> segments, uint64_t loadAddress) const
  {
  
@@ -2568,10 +407,11 @@ diff -ruN a/mach_o/LinkerOptimizationHints.cpp b/mach_o/LinkerOptimizationHints.
  }
  
  } // namespace mach_o
-diff -ruN a/mach_o/Universal.cpp b/mach_o/Universal.cpp
+diff --git a/mach_o/Universal.cpp b/mach_o/Universal.cpp
+index 758f89d..3b7c3ec 100644
 --- a/mach_o/Universal.cpp
 +++ b/mach_o/Universal.cpp
-@@ -78,7 +78,7 @@
+@@ -78,7 +78,7 @@ Error Universal::valid(uint64_t fileSize) const
      // 32-bit FAT file must fit n+1 slice headers to possbily account for the past-end arm64 slice.
      // Theoretically a 32-bit FAT file that fits only n slice headers could be valid too, but that'd be a file with empty slices, so we can ignore that.
      const uint32_t archHeadersSize = (isFat64 ? (sliceCount * sizeof(fat_arch_64)) : ((sliceCount + 1) * sizeof(fat_arch)));
@@ -2580,10 +420,11 @@ diff -ruN a/mach_o/Universal.cpp b/mach_o/Universal.cpp
          return Error("slice headers extend beyond end of file");
  
      struct SliceRange { uint64_t start; uint64_t end; };
-diff -ruN a/mach_o_writer/ChainedFixupsWriter.cpp b/mach_o_writer/ChainedFixupsWriter.cpp
+diff --git a/mach_o_writer/ChainedFixupsWriter.cpp b/mach_o_writer/ChainedFixupsWriter.cpp
+index 661a7e7..4c89884 100644
 --- a/mach_o_writer/ChainedFixupsWriter.cpp
 +++ b/mach_o_writer/ChainedFixupsWriter.cpp
-@@ -657,7 +657,7 @@
+@@ -657,7 +657,7 @@ void ChainedFixupsWriter::buildLinkeditFixups(std::span<const Fixup::BindTarget>
                              intptr_t delta = chain - (uint8_t*)(prev->location);
                              if ( (delta % minNext) != 0 ) {
                                  uint64_t segOffset = (uint8_t*)fixup->location - (uint8_t*)segment.content;

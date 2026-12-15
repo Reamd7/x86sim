@@ -247,13 +247,16 @@ fn is_exec_file(p: &Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
 }
 
-/// `name`: x86sim-dsc-builder (dyld-1378) or x86sim-dsc-builder-1323 (build/dsc-builder.sh builds both);
-/// X86SIM_DSC_BUILDER overrides the first
+/// The builder for a dyld_sim that needs the on-disk style (`wants_on_disk_cache`): x86sim-dsc-builder-1323, else
+/// x86sim-dsc-builder (dyld-1378); build/dsc-builder.sh builds both
+fn dsc_builder_name(on_disk: bool) -> &'static str {
+    if on_disk { "x86sim-dsc-builder-1323" } else { "x86sim-dsc-builder" }
+}
+
+/// X86SIM_DSC_BUILDER (x86sim-dsc-builder) or X86SIM_DSC_BUILDER_1323 (x86sim-dsc-builder-1323) overrides the search
 fn find_dsc_builder(name: &str) -> Option<PathBuf> {
-    if name == "x86sim-dsc-builder" {
-        if let Some(p) = std::env::var_os("X86SIM_DSC_BUILDER").map(PathBuf::from).filter(|p| is_exec_file(p)) {
-            return Some(p);
-        }
+    if let Some(p) = std::env::var_os(name.to_uppercase().replace('-', "_")).map(PathBuf::from).filter(|p| is_exec_file(p)) {
+        return Some(p);
     }
     let root = repo_root();
     for cand in [root.join("bin").join(name), root.join("linux/dsc-builder/target").join(name)] {
@@ -310,8 +313,10 @@ fn find_darling_system_libs() -> Option<PathBuf> {
     .find(|d| d.join("libsystem_kernel.dylib").is_file())
 }
 
-const NO_DSC_BUILDER: &str = "this runtime does not include a prebuilt dyld_sim_shared_cache_arm64 and x86sim-dsc-builder \
-     was not found (build it with `make dsc-builder` or set X86SIM_DSC_BUILDER)";
+fn no_dsc_builder(name: &str) -> String {
+    let var = name.to_uppercase().replace('-', "_");
+    format!("this runtime does not include a prebuilt dyld_sim_shared_cache_arm64 and {name} was not found (build it with `make dsc-builder` or set {var})")
+}
 
 /// iOS 26.x runtimes ship no dyld shared cache: fetch builds one (ensure_shared_cache)
 fn needs_own_cache(key: &str, version: &str) -> bool {
@@ -339,7 +344,8 @@ pub fn ensure_shared_cache(runtime_root: &Path) -> Result<()> {
         println!("The runtime's dyld shared cache does not fit its dyld_sim or its files (moved?): building it again...");
     }
     let on_disk = wants_on_disk_cache(dyld_sim_project(runtime_root));
-    let builder = find_dsc_builder(if on_disk { "x86sim-dsc-builder-1323" } else { "x86sim-dsc-builder" }).context(NO_DSC_BUILDER)?;
+    let name = dsc_builder_name(on_disk);
+    let builder = find_dsc_builder(name).with_context(|| no_dsc_builder(name))?;
     let canonical_root = runtime_root.canonicalize().unwrap_or_else(|_| runtime_root.to_path_buf());
     let stage = cache_dir.with_file_name("com.apple.dyld.building");
     let _ = std::fs::remove_dir_all(&stage);
@@ -389,8 +395,11 @@ pub fn ensure_shared_cache(runtime_root: &Path) -> Result<()> {
 pub fn fetch(build: &str) -> Result<PathBuf> {
     let (version, a, key) = asset(build)?;
     // before the 8 GB download: without the builder the runtime could not be used
-    if needs_own_cache(key, &version) && (find_dsc_builder("x86sim-dsc-builder").is_none() || find_dsc_builder("x86sim-dsc-builder-1323").is_none()) {
-        bail!("{NO_DSC_BUILDER}");
+    // (dyld_sim is not here yet: iOS 26.0-26.3 ship dyld-1323 to 1340, `wants_on_disk_cache`)
+    let older = version.split('.').nth(1).and_then(|m| m.parse::<u32>().ok()).is_some_and(|m| m < 4);
+    let builder = dsc_builder_name(older);
+    if needs_own_cache(key, &version) && find_dsc_builder(builder).is_none() {
+        bail!("{}", no_dsc_builder(builder));
     }
     let name = platform(key).map_or("iOS", |p| p.3);
     let dst = repo_root().join(format!("runtimes/{key}-{version}-{build}-arm64"));
