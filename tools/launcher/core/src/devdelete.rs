@@ -195,6 +195,9 @@ pub struct Pruned {
     /// prefix work folders whose prefix is gone ([`prune_workdirs`])
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workdirs: Vec<PathBuf>,
+    /// phones' sockets in the run dir whose UDID is no device's ([`prune_sockets`])
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sockets: Vec<PathBuf>,
 }
 
 /// Stops the phones that run with no device (`instance::orphans`: a pool clone cut short, a folder removed under a
@@ -291,6 +294,27 @@ pub fn prune_workdirs(dry_run: bool) -> Result<Vec<PathBuf>> {
     Ok(v)
 }
 
+/// The socket names (crate::mksimdevice::socket_udid) whose UDID is not in `keep`
+fn stale_sockets(names: impl IntoIterator<Item = String>, keep: &std::collections::HashSet<String>) -> Vec<String> {
+    names.into_iter().filter(|n| crate::mksimdevice::socket_udid(n).is_some_and(|u| !keep.contains(u))).collect()
+}
+
+/// Removes the phones' sockets in the run dir (crate::mksimdevice::remove_sockets: stop and delete remove their own)
+/// whose UDID is no device of this root's and no phone's a process boots or runs (another root's, which shares the
+/// run dir); with `dry_run` only lists them
+pub fn prune_sockets(dry_run: bool) -> Result<Vec<PathBuf>> {
+    let live = crate::boot::proc::Proc::all().flat_map(|p| [p.var("A64_DEVICE"), p.var("X86SIM_DEVICE")]).flatten();
+    let keep = instance::list().into_iter().map(|i| i.udid).chain(live.map(|d| crate::mksimdevice::udid(&crate::devlife::realpath(Path::new(&d))))).collect();
+    let dir = crate::rundir::run_dir();
+    let names = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
+    let mut v: Vec<PathBuf> = stale_sockets(names, &keep).into_iter().map(|n| dir.join(n)).collect();
+    v.sort();
+    if !dry_run {
+        v.iter().try_for_each(|p| std::fs::remove_file(p).with_context(|| format!("removing {}", p.display())))?;
+    }
+    Ok(v)
+}
+
 impl Deleted {
     pub fn text(&self) -> String {
         let mut s = format!("deleted {}{}: {} path(s), {:.1} MB freed\n", self.phone, if self.stopped { " (stopped first)" } else { "" }, self.removed.len(), self.freed_bytes as f64 / 1e6);
@@ -317,6 +341,15 @@ mod tests {
         assert!(!safe_workdir(&sc.join("jc-24B8117.workdir")));
         // a missing folder is not one either (nothing to run pkexec for)
         assert!(!safe_workdir(&sc.join("a64prefix-does-not-exist-zz.workdir")));
+    }
+
+    #[test]
+    fn prune_keeps_the_sockets_of_devices() {
+        let (a, b) = ("76E63ACC-8BC8-5A30-87CC-2B61CF49BE85", "953C23EF-0210-5B35-A80A-27FDBDB54B97");
+        let names = [format!("x86sim-ax-{a}-12.sock"), format!("x86sim-ax-{a}-12.fg"), format!("x86sim-rwi-{a}.sock"), format!("x86sim-ax-{b}-7.sock"), format!("x86sim-ax-{b}-7.fg"), format!("x86sim-rwi-{b}.sock")];
+        let others = ["x86sim-ax-phone-3.sock".to_string(), "x86sim-st-0123abcd".into(), format!("x86sim-ax-{a}.sock"), format!("x86sim-ax-{a}x5.sock")];
+        let keep = [b.to_string()].into();
+        assert_eq!(stale_sockets(names.iter().chain(&others).cloned(), &keep), names[..3]);
     }
 
     #[test]

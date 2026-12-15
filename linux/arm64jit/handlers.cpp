@@ -1099,6 +1099,17 @@ template <bool Variadic> static void h_openat_dprotected(GuestThread &t, u32 i) 
     t.set_x(3, Variadic ? t.stack_slot(0) : t.x(5));
     h_generic(t, i);
 }
+// x86sim#264: shared_region_check_np(uint64_t *start) stores the address of the process's shared cache and returns 0
+// (XNU vm_unix.c; EINVAL without a shared region, EFAULT for a bad pointer). Darling had no shared region: EINVAL
+// always. A simulator process on a Mac gets the base of the cache the kernel mapped; here the one mapped is the
+// runtime's, whose base dyld_sim records in dyld_all_image_infos (sharedCacheBaseAddress, word 22).
+static void h_shared_region_check(GuestThread &t, u32) {
+    const u64 infos = a64_all_image_infos(), base = infos ? ((const u64 *)infos)[22] : 0;
+    iovec l{(void *)&base, 8}, r{(void *)t.x(0), 8};
+    const int e = !base ? EINVAL : process_vm_writev(getpid(), &l, 1, &r, 1, 0) != 8 ? EFAULT : 0;
+    if (e) *g_darwin->error() = e;
+    t.set_x(0, e ? ~0ull : 0);
+}
 
 // x86sim#264: a guest's own XNU system call, "svc #0x80". Darwin arm64 code may trap itself instead of calling
 // libsystem_kernel: a Unity player's UnityFramework has a helper "mov x16, #0; svc #0x80" (the indirect form) for
@@ -1117,9 +1128,10 @@ constexpr XnuRoute kBsdRoutes[] = {
     {1, {"___exit", "__exit"}}, {37, {"___kill", "_kill"}}, {46, {"___sigaction", nullptr}},
     {48, {"_sigprocmask", nullptr}}, {53, {"___sigaltstack", "_sigaltstack"}}, {73, {"___munmap", "_munmap"}},
     {74, {"___mprotect", "_mprotect"}}, {75, {"___madvise", "_madvise"}}, {78, {"_mincore", nullptr}},
-    {197, {"___mmap", "_mmap"}}, {328, {"___pthread_kill", nullptr}}, {329, {"___pthread_sigmask", "_pthread_sigmask"}},
-    {331, {"___disable_threadsignal", nullptr}}, {363, {"_kevent", nullptr}}, {369, {"_kevent64", nullptr}},
-    {374, {"_kevent_qos", nullptr}}, {375, {"_kevent_id", nullptr}}, {521, {"___abort_with_payload", "_abort_with_payload"}},
+    {197, {"___mmap", "_mmap"}}, {294, {"___shared_region_check_np", nullptr}}, {328, {"___pthread_kill", nullptr}},
+    {329, {"___pthread_sigmask", "_pthread_sigmask"}}, {331, {"___disable_threadsignal", nullptr}}, {363, {"_kevent", nullptr}},
+    {369, {"_kevent64", nullptr}}, {374, {"_kevent_qos", nullptr}}, {375, {"_kevent_id", nullptr}},
+    {521, {"___abort_with_payload", "_abort_with_payload"}},
 };
 // osfmk/mach/syscall_sw.h (-3 / -4: arm64's fast time traps). The vm traps go to the exports with handlers of their
 // own (same arguments as the traps).
@@ -1251,7 +1263,7 @@ void h_xnu_syscall(GuestThread &t, u32) {
 bool special_needs_native(const std::string &n) {
     static const char *own[] = {"___libkernel_init", "_pthread_create_with_workgroup_np", "__simple_dprintf", "__simple_vdprintf",
                                 "__simple_sprintf", "__simple_vsprintf", "__simple_esprintf", "__simple_vesprintf",
-                                "____chkstk_darwin", "_thread_chkstk_darwin"};
+                                "____chkstk_darwin", "_thread_chkstk_darwin", "___shared_region_check_np"};
     for (const char *o : own) if (n == o) return false;
     return true;
 }
@@ -1314,7 +1326,7 @@ Handler special_handler(const std::string &n, int *nfixed, const char **native_n
     if (ren != renamed.end()) return h_generic;
     static const std::map<std::string, Handler> special = {
         {"____chkstk_darwin", h_noop}, {"_thread_chkstk_darwin", h_noop}, {"_geteuid", h_geteuid},
-        {"_task_info", h_task_info},
+        {"_task_info", h_task_info}, {"___shared_region_check_np", h_shared_region_check},
         {"_sys_icache_invalidate", h_icache_invalidate}, {"_sys_cache_control", h_cache_control}, {"_sys_dcache_flush", h_noop},
         {"___libkernel_init", h_libkernel_init}, {"___libkernel_platform_init", h_zero}, {"___libkernel_voucher_init", h_zero},
         {"___libkernel_init_after_boot_tasks", h_zero}, {"___libplatform_init", h_zero}, {"___pthread_init", h_zero},

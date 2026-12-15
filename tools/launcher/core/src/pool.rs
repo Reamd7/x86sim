@@ -286,7 +286,7 @@ pub fn ensure_watch(pool: &str, id: &str, log: &mut dyn FnMut(&str)) -> Result<S
         Ok(())
     })?;
     anyhow::ensure!(!running(&tpl.id), "{} is running: stop it first (watches are copied from it)", tpl.name);
-    prepare_template(&tpl, log)?;
+    prepare_template(&tpl, 0, log)?;
     wait_gone(&tpl.dir, 30)?;
     let wname = watch_name_of(id);
     // a watch folder left half made: made again
@@ -851,14 +851,15 @@ fn wait_gone(dev: &Path, secs: u64) -> Result<()> {
     bail!("{}: {} process(es) still run after its stop", dev.display(), crate::devlife::data_procs(dev))
 }
 
-/// Boots the pool's template once to its home screen and stops it: clones start from a phone that booted
-pub fn prepare_template(tpl: &Instance, log: &mut dyn FnMut(&str)) -> Result<()> {
+/// Boots the pool's template once to its home screen and stops it: clones start from a phone that booted. At a host
+/// limit its boot waits up to `wait_s` for room, as the members' do (`pool up --wait`)
+pub fn prepare_template(tpl: &Instance, wait_s: u64, log: &mut dyn FnMut(&str)) -> Result<()> {
     if instance::home_marker(&tpl.dir).exists() {
         return Ok(());
     }
     log(&format!("preparing {}: first boot (once; its clones skip it)", tpl.name));
     opt_in_ksm();
-    crate::sim::start(&tpl.dir)?;
+    crate::sim::start_as(&tpl.dir, wait_s, &Who::me("pool"))?;
     let r = wait_home(&tpl.id, 1200, log);
     crate::sim::stop(&tpl.dir)?;
     r?;
@@ -953,7 +954,7 @@ pub fn up(pool: &str, n: usize, o: &UpOpts, log: &mut dyn FnMut(&str)) -> Result
         }
     };
     anyhow::ensure!(!running(&tpl.id), "{} is running: stop it first (clones are copied from it)", tpl.name);
-    prepare_template(&tpl, log)?;
+    prepare_template(&tpl, o.wait_s, log)?;
     wait_gone(&tpl.dir, 30)?;
     // members 1..n (clones)
     let reflink = reflink_supported();

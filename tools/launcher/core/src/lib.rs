@@ -25,6 +25,8 @@ pub mod axreset;
 pub mod axinspect;
 pub mod boot;
 pub mod bootwatch;
+/// The virtual camera (host/simcam): its source (an image, a video, a webcam) and what streams to the phone
+pub mod camera;
 // ---- captures: a device's screen, last seconds, snapshot and logs in one folder (x86sim capture, sim_capture) ----
 pub mod capture;
 pub mod appcache;
@@ -90,8 +92,12 @@ pub mod marks;
 pub mod mksimdevice;
 /// CoreMotion's sensors for apps (host/simmotion): constant samples and recordings apps read
 pub mod motion;
+/// Background work for apps (host/simbg): BGTaskScheduler tasks on demand, content-available pushes
+pub mod bgtask;
 /// Network capture of native apps (host/simnet): records, capture on / off, mocks
 pub mod net;
+/// NFC tag reading with virtual tags for apps (libsimshim's simshim_nfc.c): taps, NDEF records
+pub mod nfc;
 /// Text in pixels: OCR of frames (snapshot ocr=true, views with no elements)
 pub mod ocr;
 pub mod oom;

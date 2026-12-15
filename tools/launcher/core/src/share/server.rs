@@ -401,6 +401,34 @@ pub fn peer_uid(peer: SocketAddr, local: SocketAddr) -> Option<u32> {
     None
 }
 
+/// Whether `osrelease` (from `/proc/sys/kernel/osrelease`) is a WSL kernel.
+fn is_wsl_osrelease(osrelease: &str) -> bool {
+    osrelease.to_ascii_lowercase().contains("microsoft")
+}
+
+/// Whether this process runs inside WSL, where a Windows browser reaching `127.0.0.1`
+/// crosses the VM boundary and has no client socket in Linux `/proc/net/tcp`.
+pub fn is_wsl() -> bool {
+    static WSL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WSL.get_or_init(|| std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|s| is_wsl_osrelease(&s)))
+}
+
+fn local_owner_with(uid: Option<u32>, my_uid: u32, wsl: bool, owner_token: bool) -> bool {
+    match uid {
+        Some(u) => u == my_uid,
+        // WSL 2's relay: any Windows process (another Windows account, a background app) reaches 127.0.0.1 this way,
+        // so the connection alone says nothing about who it is; the owner's token, kept in this user's Linux home, does
+        None => wsl && owner_token,
+    }
+}
+
+/// Whether a request is the server's user at this machine (local_trusted plus the peer's uid): their own process, or
+/// on WSL 2 the Windows host's loopback relay (no /proc/net/tcp entry) when the request carries the owner's token.
+/// Another Linux user's socket is listed in /proc/net/tcp with its own uid and is refused either way.
+pub fn local_owner(req: &Req, owner_token: bool) -> bool {
+    local_trusted(req) && local_owner_with(peer_uid(req.peer, req.local), unsafe { libc::getuid() }, is_wsl(), owner_token)
+}
+
 /// A browser on the owner's own tailnet, through this machine's `tailscale serve` (not Funnel, not cloudflared): the
 /// connection is tailscaled's (its uid, which no browser on this machine has unless it runs as tailscaled's user),
 /// tailscaled's identity header names this machine's own Tailscale user (tailscaled replaces any copy a client sends),
@@ -1956,11 +1984,34 @@ mod tests {
         assert_eq!(peer_uid(a.peer_addr().unwrap(), a.local_addr().unwrap()), Some(unsafe { libc::getuid() }));
         assert_eq!(peer_uid("127.0.0.1:1".parse().unwrap(), a.local_addr().unwrap()), None);
         drop(c);
-        // a peer that is not ours (no such socket: e.g. another user's, which /proc/net/tcp lists with its uid) is refused
+        // a peer that is not ours (no such socket: e.g. another user's, which /proc/net/tcp lists with its uid, or on
+        // WSL 2 any Windows process) is refused: no token, no grant
         let mut r = req("127.0.0.1:1", &[("host", "127.0.0.1:7380")]);
         r.local = "127.0.0.1:2".parse().unwrap();
         assert!(srv.grant(&r).is_none());
+        // and it is not the local browser (Apple Account, installs) without the owner's token, on WSL or not
+        assert!(!local_owner(&r, false));
+        assert_eq!(local_owner(&r, true), is_wsl());
         srv.stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn local_owner_on_linux_and_the_wsl_relay() {
+        assert!(is_wsl_osrelease("6.18.58.1-microsoft-standard-WSL2"));
+        assert!(is_wsl_osrelease("5.15.167.4-Microsoft-Standard-WSL2"));
+        assert!(!is_wsl_osrelease("6.12.10-arch1-1"));
+        for tok in [false, true] {
+            for wsl in [false, true] {
+                // the server's own uid is the owner; another uid never is, token or not
+                assert!(local_owner_with(Some(1000), 1000, wsl, tok));
+                assert!(!local_owner_with(Some(1001), 1000, wsl, tok));
+            }
+            // no socket of ours on Linux: never
+            assert!(!local_owner_with(None, 1000, false, tok));
+        }
+        // the WSL 2 relay (any Windows process): only with the owner's token
+        assert!(!local_owner_with(None, 1000, true, false));
+        assert!(local_owner_with(None, 1000, true, true));
     }
 
     #[test]

@@ -40,6 +40,8 @@ $SIM -Wall -o "$O/dyldscan.sim" "$S/dyldscan.c"
 $SIM -Wall -o "$O/memshare.sim" "$S/memshare.c"
 # GitHub issue #439: a memory entry over a ring whose data pages are remapped onto a mirror shares the data pages
 $SIM -Wall -o "$O/ringshare.sim" "$S/ringshare.c"
+# GitHub issue #375: the message of a deleted mach port knote's last event is still readable by its receiver
+$SIM -Wall -o "$O/machlate.sim" "$S/machlate.c"
 # and a null-dereference handler that edits the context while a GC suspends and reads the faulting threads
 $SIM -Wall -o "$O/sigctxgc.sim" "$S/sigctxgc.c"
 xcrun -sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.0 -mcpu=apple-m1 -O1 -o "$O/fp16x.sim" "$S/fp16x.c"

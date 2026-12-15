@@ -15,7 +15,7 @@ esac; done
 if [ -n "$verify" ]; then
 	# rcodesign verifies Mach-O files only: for a bundle, verify its main executable (CFBundleExecutable)
 	if [ -d "$path" ]; then
-		exe=$(python3 -I -c 'import plistlib,sys; print(plistlib.load(open(sys.argv[1],"rb"))["CFBundleExecutable"])' "$path/Info.plist") || exit 1
+		exe=$("$(dirname "$0")/plutil" -extract CFBundleExecutable raw "$path/Info.plist") || exit 1
 		path=$path/$exe
 	fi
 	# rcodesign also wants a CMS (certificate) blob, which an ad-hoc signature never has: accept an ADHOC signature

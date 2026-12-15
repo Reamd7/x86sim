@@ -422,8 +422,29 @@ pub fn push(dev: &Dev, bid: Option<&str>, payload: &Value) -> Result<String> {
     if !payload["aps"].is_object() {
         return Err(fail(2, "x86sim push: the payload has no \"aps\" dictionary"));
     }
+    // content-available: the runtime's usernotificationsd delivers none (only on a device), and a payload with nothing to
+    // show is refused (UNErrorDomain 1401). With the device feature "bgtask", libsimbg in the app hands it to its
+    // delegate as a device would (crate::bgtask); without it, as in Apple's simulator
+    let fetch = crate::bgtask::content_available(payload) && crate::bgtask::active(dev);
+    if crate::bgtask::content_available(payload) && !fetch {
+        eprintln!("x86sim push: no content-available push reaches the app, as in Apple's simulator, without the phone's bgtask feature (x86sim bgtask)");
+    }
+    if fetch && !crate::bgtask::visible(payload) {
+        crate::bgtask::push(dev, bid, payload)?;
+        return Ok(format!("Notification sent to '{bid}'"));
+    }
     // (a content-available payload launches the app in the background first: a launch's wait, then the notification's)
-    check_bridge(request(dev, "push", json!({"bundle": bid, "payload": payload}), LAUNCH_WAIT + 30)?, "push", None)?;
+    let shown = check_bridge(request(dev, "push", json!({"bundle": bid, "payload": payload}), LAUNCH_WAIT + 30)?, "push", None);
+    if !fetch {
+        shown?;
+    } else {
+        // the background part needs no permission: a device delivers it also when the alert is refused (an app that never
+        // asked to notify: UNErrorDomain 2003)
+        crate::bgtask::push(dev, bid, payload)?;
+        if let Err(e) = shown {
+            eprintln!("x86sim push: delivered to the app in the background, but its alert, sound or badge was refused:\n{e:#}");
+        }
+    }
     Ok(format!("Notification sent to '{bid}'"))
 }
 
@@ -531,7 +552,7 @@ pub fn location_cmd(dev: &Dev, a: &[String], stdin: &mut dyn Read) -> Result<Opt
 
 /// simctl privacy's services
 pub const PRIVACY_SERVICES: &[&str] =
-    &["all", "location", "location-always", "calendar", "contacts", "contacts-limited", "photos", "photos-add", "media-library", "microphone", "motion", "reminders", "siri", "camera", "homekit", "alarmkit"];
+    &["all", "location", "location-always", "calendar", "contacts", "contacts-limited", "photos", "photos-add", "media-library", "microphone", "motion", "reminders", "siri", "camera", "homekit", "alarmkit", "passes"];
 
 /// `x86sim privacy grant|revoke|reset SERVICE [BUNDLEID]` (as simctl privacy), its arguments checked
 pub fn privacy_cmd(dev: &Dev, a: &[String]) -> Result<()> {
@@ -962,7 +983,7 @@ pub fn runtime_program(root: &str, prog: &str) -> Option<String> {
 }
 
 /// Runs a program in the device (InDevice), its stdout + stderr passed to `out` as they come. Its wait status; None
-/// when it outlived `timeout` (a line on `err`; it is left running, as before).
+/// when it outlived `timeout` (then ended as by Ctrl-C, SIGKILL if it stays, and a line on `err`; #572).
 pub fn run_in_device(dev: &Dev, path: &str, args: &[String], env: &Map<String, Value>, timeout: f64, out: &mut dyn FnMut(&[u8]), err: &mut dyn FnMut(&str)) -> Result<Option<i32>> {
     let mut p = InDevice::start(dev, path, args, env, false)?;
     let end = Instant::now() + Duration::from_secs_f64(timeout.max(0.0));
@@ -971,6 +992,7 @@ pub fn run_in_device(dev: &Dev, path: &str, args: &[String], env: &Map<String, V
             return Ok(Some(st));
         }
         if Instant::now() > end {
+            p.interrupt(dev, Duration::from_secs(3), out, err);
             err(&format!("x86sim spawn: still running after {} s (pid {})", timeout as i64, p.pid));
             return Ok(None);
         }
