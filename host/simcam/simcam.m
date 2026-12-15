@@ -79,8 +79,7 @@ static CFStringRef K(const char* name)
 static CFStringRef kNConfigCommitted, kNConfigLive, kNDidStart, kNDidStop, kNLocalQueue, kNImageQueue, kNDidStartPreviewing,
 	kNDidStopPreviewing, kNFirstPreviewFrame, kNPrepared, kNWillBegin, kNWillCapture, kNDidCapture, kNStillComplete, kNReady;
 static CFStringRef kPConfigID, kPError, kPSection, kPSettings, kPSurface, kPSurfaceSize, kPCodec, kPFileType, kPMetadata,
-	kPPTS, kPPreviewSurface, kPHostTime, kPLocalQueue, kPImageQueue, kPRotation, kPIQWidth, kPIQHeight, kPStillW, kPStillH,
-	kPPreviewW, kPPreviewH, kPManifest;
+	kPPTS, kPHostTime, kPLocalQueue, kPImageQueue, kPRotation, kPIQWidth, kPIQHeight, kPStillW, kPStillH, kPManifest;
 static CFStringRef kSAttributes, kSFormats, kSLocked, kFMinRate, kFMaxRate, kFSensorW, kFSensorH, kTCCCamera;
 static CFStringRef kBCount, kBArray, kBTimestamp, kBRect, kBCorners, kBDecode, kBType, kBRaw, kBQRVersion, kBQRECC, kBQRMask,
 	kBarcodeTypeQR;
@@ -131,7 +130,6 @@ static int resolve(void)
 	kPFileType = K("kFigCaptureSessionNotificationPayloadKey_PhotoFileType");
 	kPMetadata = K("kFigCaptureSessionNotificationPayloadKey_Metadata");
 	kPPTS = K("kFigCaptureSessionNotificationPayloadKey_PresentationTimestamp");
-	kPPreviewSurface = K("kFigCaptureSessionNotificationPayloadKey_PreviewSurface");
 	kPHostTime = K("kFigCaptureSessionNotificationPayloadKey_HostTimeUs");
 	kPLocalQueue = K("kFigCaptureSessionLocalQueueUpdatedNotificationPayloadKey_LocalQueue");
 	kPImageQueue = K("kFigCaptureSessionImageQueueUpdatedNotificationPayloadKey_ImageQueue");
@@ -140,8 +138,6 @@ static int resolve(void)
 	kPIQHeight = K("kFigCaptureSessionImageQueueUpdatedNotificationPayloadKey_ImageQueueHeight");
 	kPStillW = K("kFigCaptureSessionWillBeginCaptureNotificationPayloadKey_StillWidth");
 	kPStillH = K("kFigCaptureSessionWillBeginCaptureNotificationPayloadKey_StillHeight");
-	kPPreviewW = K("kFigCaptureSessionWillBeginCaptureNotificationPayloadKey_PreviewWidth");
-	kPPreviewH = K("kFigCaptureSessionWillBeginCaptureNotificationPayloadKey_PreviewHeight");
 	kPManifest = K("kFigCaptureSessionWillBeginCaptureNotificationPayloadKey_PhotoManifest");
 	kSAttributes = K("kFigCaptureSourceProperty_Attributes");
 	kSFormats = K("kFigCaptureSourceProperty_Formats");

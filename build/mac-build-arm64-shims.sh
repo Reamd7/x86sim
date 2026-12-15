@@ -62,7 +62,7 @@ simcam)
 	# loads CMCapture, with the device feature "camera"; frames from the host's x86sim ctl simcam. iOS only, as simmotion
 	[ -z "$SUF" ] || { echo "simcam: iOS only" >&2; exit 1; }
 	tar cf - -C "$X/host/simcam" simcam.m | build a64cam "$X/host/simcam/arm64/libsimcam.dylib" "$CC \
-		-O1 -Wall -Wno-unused-function -Wno-deprecated-declarations -Wno-unguarded-availability-new -fobjc-arc -dynamiclib \
+		-O1 -Wall -fobjc-arc -dynamiclib \
 		-framework Foundation -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework IOSurface \
 		-framework QuartzCore -framework ImageIO -framework VideoToolbox -o libsimcam.dylib simcam.m" ;;
 simbg)

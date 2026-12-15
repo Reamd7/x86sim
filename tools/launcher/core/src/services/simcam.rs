@@ -5,7 +5,8 @@
 //! With no source there is no camera (the guest lists no device), as in Apple's simulator; a source change applies to
 //! running streams within a second, and with none a running stream gets black frames. The protocol (one connection per
 //! request: `info`, or `stream` and then frames with the QR reader's results) is docs/protocols/CAMERA.md.
-//! `simcam.status` beside the socket (JSON, crate::camera::Status) says what streams and why a source failed.
+//! `simcam.status` beside the socket (JSON, crate::camera::Status) says what streams and why a source failed. At most
+//! MAX_STREAMS streams run at once, so a guest cannot start any number of ffmpegs.
 use crate::camera::{config_path, is_image, load, Config, Status, StreamStatus};
 use anyhow::{Context, Result};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -17,6 +18,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use tracing::{info, warn};
 
+/// Streams one phone runs at once, each an ffmpeg: a guest cannot start any number of them
+const MAX_STREAMS: usize = 4;
+
 struct Server {
     dev: PathBuf,
     status_file: PathBuf,
@@ -26,15 +30,12 @@ struct Server {
 
 impl Server {
     fn save_status(&self) {
-        let s = self.status.lock().unwrap();
-        let tmp = self.status_file.with_extension("status.tmp");
-        if std::fs::write(&tmp, serde_json::to_vec_pretty(&*s).unwrap_or_default()).is_ok() {
-            let _ = std::fs::rename(&tmp, &self.status_file);
-        }
+        let _ = crate::net::write_atomic(&self.status_file, &serde_json::to_vec_pretty(&*self.status.lock().unwrap()).unwrap_or_default());
     }
-    fn update(&self, f: impl FnOnce(&mut Status)) {
-        f(&mut self.status.lock().unwrap());
+    fn update<T>(&self, f: impl FnOnce(&mut Status) -> T) -> T {
+        let r = f(&mut self.status.lock().unwrap());
         self.save_status();
+        r
     }
 }
 
@@ -62,40 +63,32 @@ fn handle(srv: &Arc<Server>, s: UnixStream) -> Result<()> {
     BufReader::new(&s).read_line(&mut line)?;
     s.set_read_timeout(None)?;
     let w: Vec<&str> = line.split_whitespace().collect();
-    let mut out = &s;
     match w.as_slice() {
-        ["x86C", "1", "info"] => {
-            let a = match load(&srv.dev) {
-                Some(c) => format!("on {}\n", c.describe()),
-                None => "off\n".into(),
-            };
-            out.write_all(a.as_bytes())?;
-        }
+        ["x86C", "1", "info"] => reply(&s, &load(&srv.dev).map_or("off".into(), |c| format!("on {}", c.describe()))),
         ["x86C", "1", "stream", w, h, fcc, fps, facing, rest @ ..] => {
             let rot = rest.first().and_then(|r| r.parse::<u32>().ok()).unwrap_or(0) % 360 / 90 * 90;
             let mirror = rest.get(1) == Some(&"1");
-            let (Ok(w), Ok(h), Ok(fps)) = (w.parse::<u32>(), h.parse::<u32>(), fps.parse::<u32>()) else {
-                out.write_all(b"err bad request\n")?;
-                return Ok(());
-            };
-            let fmt = match *fcc {
-                "420f" | "420v" | "BGRA" => fcc.to_string(),
-                _ => {
-                    out.write_all(b"err formats: 420v 420f BGRA\n")?;
-                    return Ok(());
-                }
-            };
+            let (Ok(w), Ok(h), Ok(fps)) = (w.parse::<u32>(), h.parse::<u32>(), fps.parse::<u32>()) else { return reply(&s, "err bad request") };
+            if !matches!(*fcc, "420f" | "420v" | "BGRA") {
+                return reply(&s, "err formats: 420v 420f BGRA");
+            }
             let (w, h, fps) = (w.clamp(16, 4096) & !1, h.clamp(16, 4096) & !1, fps.clamp(1, 60));
-            let Some(cfg) = load(&srv.dev) else {
-                out.write_all(b"off\n")?;
-                return Ok(());
-            };
-            out.write_all(format!("ok {w} {h} {fmt} {fps}\n").as_bytes())?;
-            stream(srv, s, Shape { w, h, fmt, fps, front: *facing == "front", rot, mirror }, cfg)?;
+            let Some(cfg) = load(&srv.dev) else { return reply(&s, "off") };
+            let id = srv.next.fetch_add(1, Ordering::Relaxed);
+            let st = StreamStatus { id, width: w, height: h, format: fcc.to_string(), fps, facing: if *facing == "front" { "front" } else { "back" }.into(), frames: 0, source: cfg.describe(), started: crate::services::now() };
+            if srv.update(|x| x.streams.len() >= MAX_STREAMS || { x.streams.push(st); false }) {
+                return reply(&s, &format!("err at most {MAX_STREAMS} streams"));
+            }
+            // (a guest gone already: its stream ends at the first frame, which frees the place)
+            let _ = reply(&s, &format!("ok {w} {h} {fcc} {fps}"));
+            stream(srv, s, Shape { w, h, fmt: fcc.to_string(), fps, rot, mirror }, cfg, id)
         }
-        _ => out.write_all(b"err unknown request\n")?,
+        _ => reply(&s, "err unknown request"),
     }
-    Ok(())
+}
+
+fn reply(mut s: &UnixStream, line: &str) -> Result<()> {
+    Ok(s.write_all(format!("{line}\n").as_bytes())?)
 }
 
 #[derive(Clone)]
@@ -104,7 +97,6 @@ struct Shape {
     h: u32,
     fmt: String,
     fps: u32,
-    front: bool,
     /// the buffers' turn from the sensor's, degrees clockwise (0, 90, 180, 270), and mirroring
     rot: u32,
     mirror: bool,
@@ -144,12 +136,7 @@ struct Shared {
     child: Mutex<Option<Child>>,
 }
 
-fn stream(srv: &Arc<Server>, s: UnixStream, shape: Shape, cfg: Config) -> Result<()> {
-    let id = srv.next.fetch_add(1, Ordering::Relaxed);
-    let started = crate::services::now();
-    srv.update(|st| {
-        st.streams.push(StreamStatus { id, width: shape.w, height: shape.h, format: shape.fmt.clone(), fps: shape.fps, facing: if shape.front { "front" } else { "back" }.into(), frames: 0, source: cfg.describe(), started })
-    });
+fn stream(srv: &Arc<Server>, s: UnixStream, shape: Shape, cfg: Config, id: u64) -> Result<()> {
     info!(id, w = shape.w, h = shape.h, fmt = %shape.fmt, fps = shape.fps, rot = shape.rot, mirror = shape.mirror, "stream from {}", cfg.describe());
     let sh = Arc::new(Shared { slot: Mutex::new(Slot::default()), cv: Condvar::new(), stop: AtomicBool::new(false), child: Mutex::new(None) });
     let prod = {
@@ -452,7 +439,7 @@ mod tests {
 
     #[test]
     fn frame_sizes() {
-        let s = Shape { w: 1920, h: 1080, fmt: "420v".into(), fps: 30, front: false, rot: 0, mirror: false };
+        let s = Shape { w: 1920, h: 1080, fmt: "420v".into(), fps: 30, rot: 0, mirror: false };
         assert_eq!(s.bytes(), 1920 * 1080 * 3 / 2);
         assert_eq!(s.black().len(), s.bytes());
         assert_eq!(s.black()[0], 16);

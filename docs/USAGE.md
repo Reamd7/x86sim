@@ -215,7 +215,7 @@ and sets the source. Third-party apps then see a back and a front camera with th
 upright sees it: preview layers, video data outputs, photos (JPEG) and QR codes (`AVCaptureMetadataOutput`) work as on
 a phone, and the camera permission is the usual prompt (`x86sim privacy grant camera` skips it). `off` takes the
 source away (no camera for apps that look after it; a running session gets black frames), `status` shows the source,
-what streams to the phone and the QR codes in view. A new source applies to running capture sessions within a second;
+what streams to the phone and the QR codes in view (at most 4 streams at once). A new source applies to running capture sessions within a second;
 apps list cameras once, so an app started while there was no source needs a relaunch. The frames come from ffmpeg on
 the host (install it). `x86sim launch --env X86SIM_CAMERA_LOG=1 BUNDLEID` logs what the camera does in the app on its
 stderr. iOS only. How it works: [protocols/CAMERA.md](protocols/CAMERA.md).

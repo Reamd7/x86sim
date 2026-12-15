@@ -4,7 +4,8 @@ What AVFoundation's capture classes see in a device's third-party apps with the 
 front camera (`AVCaptureDevice`, `DiscoverySession`, formats and presets as on a device), and capture sessions that
 run: the preview layer, video data outputs, photos (JPEG) and QR codes through `AVCaptureMetadataOutput`. Their
 frames are an image, a video or the host's webcam (`x86sim camera`). Apple's simulator has no camera.
-Guest side `host/simcam/simcam.m` (`libsimcam.dylib`) and its loader in `host/simshim/compat/simshim.c`; host side
+Guest side `host/simcam/simcam.m` (`libsimcam.dylib`) and its loader in `host/simshim/compat/simshim.c` (its
+`shim_applibs` table); host side
 `tools/launcher/core/src/camera.rs` (the source and the status, used by `x86sim camera`, `bin/ctl_parts/camera.rs`)
 and `tools/launcher/core/src/services/simcam.rs` (the frame server, `x86sim ctl simcam`). The design:
 [ARCHITECTURE.md](../ARCHITECTURE.md#camera-simcam).
@@ -54,7 +55,8 @@ One connection per request. The guest writes one line:
 - `x86C 1 stream W H FOURCC FPS back|front ROT MIRROR`: the answer is `ok W H FOURCC FPS`, `off` or `err MESSAGE`.
   FOURCC is `420v`, `420f` or `BGRA`; ROT the buffers' turn from the sensor's, degrees clockwise (the video data
   output connection's `videoRotationAngle`), MIRROR 0 or 1. W and H are made even and kept within 16-4096, FPS
-  within 1-60.
+  within 1-60. A phone runs at most 4 streams at once (each is an ffmpeg); a fifth gets `err at most 4 streams`, and
+  libsimcam asks again each second.
 
 After `ok` the server sends frames until either side closes the connection. Each is a 24-byte header (little endian:
 u32 `x86F`, u32 payload bytes, u32 meta bytes, u32 flags (0), u64 sequence), the meta, then the payload: NV12 (the Y

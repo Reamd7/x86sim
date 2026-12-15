@@ -48,11 +48,7 @@ pub fn load(dev: &Path) -> Option<Config> {
 
 /// Writes camera.json whole (a rename), so the frame server, which polls its time, never reads half of it
 fn save(dev: &Path, c: &Config) -> Result<()> {
-    let p = config_path(dev);
-    let tmp = p.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(c)?).with_context(|| tmp.display().to_string())?;
-    std::fs::rename(&tmp, &p)?;
-    Ok(())
+    crate::net::write_atomic(&config_path(dev), &serde_json::to_vec_pretty(c)?)
 }
 
 /// a still image (ffmpeg loops it at the frame rate) rather than a video (looped at its own rate)
