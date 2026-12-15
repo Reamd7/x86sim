@@ -137,7 +137,7 @@ fn fetch_macos(catalog: &str, out: &Path, say: Say) -> Result<()> {
     let (mut names, mut links) = (BTreeSet::new(), crate::xip::Links::new());
     crate::xip::walk(&pkg, &mut |e, rd| {
         let Some(rel) = e.name.find(SDKS_IN_PKG).map(|i| &e.name[i + SDKS_IN_PKG.len()..]).filter(|r| !r.is_empty()) else { return Ok(true) };
-        ensure!(!rel.split('/').any(|c| c == ".."), "{}: a path out of the SDK: {}", r.url, e.name);
+        ensure!(!rel.starts_with('/') && !rel.split('/').any(|c| c == ".."), "{}: a path out of the SDK: {}", r.url, e.name);
         names.insert(rel.split('/').next().unwrap_or(rel).to_string());
         crate::xip::take(e, rd, &sdks.join(rel), &mut links)?;
         Ok(true)
