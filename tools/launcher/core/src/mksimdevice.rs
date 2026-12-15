@@ -914,6 +914,13 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     if crate::features::load(&dev).enabled("haptics") {
         child.put("X86SIM_HAPTICS_LOG", dv(data.join("x86sim-haptics.jsonl")));
     }
+    // NFC (CoreNFC's reader sessions in third-party apps, with virtual tags from data/x86sim-nfc: x86sim nfc), libsimshim's
+    // simshim_nfc.c, with the device feature "nfc" (off by default: no NFC, as in Apple's simulator). iOS only (CoreNFC)
+    if platform == Platform::Ios && crate::nfc::enabled(&dev) {
+        let nfc = crate::nfc::dir(&dev);
+        std::fs::create_dir_all(&nfc)?;
+        child.put("X86SIM_NFC_DIR", dv(nfc));
+    }
     // ARKit world tracking in third-party apps (libsimshim's simshim_arkit.c, its camera turned by simmotion's device
     // motion), with the device feature "arkit" (off by default: unsupported, as in Apple's simulator). iOS only
     if platform == Platform::Ios && crate::features::load(&dev).enabled("arkit") {

@@ -1054,6 +1054,7 @@ __attribute__((constructor)) static void shim_mtlerr_setup(void)
 // in host/simshim/arm64/compat). Both through SHIM_REAL (#231).
 extern void* dlopen_from(const char* path, int mode, void* addressInCaller) __attribute__((weak_import));
 static void shim_motion_load(void);
+void shim_nfc_load(void);   // simshim_nfc.c
 void shim_arkit_load(void);   // simshim_arkit.c
 static void* shim_metal_dlopen(const char* path, int mode)
 {
@@ -1065,6 +1066,7 @@ static void* shim_metal_dlopen(const char* path, int mode)
 		shim_mtlerr_added(NULL, 0);
 	if (h) {
 		shim_motion_load();
+		shim_nfc_load();
 		shim_arkit_load();
 	}
 	return h;

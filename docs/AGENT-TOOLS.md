@@ -166,6 +166,9 @@ ARKit has no MCP tool of its own: `feature_set` or `x86sim arkit on` turns on th
 Bluetooth LE peripherals have no MCP tool: `x86sim bluetooth` ([USAGE.md](USAGE.md#bluetooth)) adds them, sends
 notifications and logs what apps did as JSON lines.
 
+NFC tags have no MCP tool: `x86sim nfc tap FILE` ([USAGE.md](USAGE.md#nfc)) holds a virtual tag to the phone, says which
+app's reader session read it, and `x86sim nfc log` prints what apps did as JSON lines.
+
 There is no MCP tool for the Apple Account sign-in: agents never get the user's credentials. `x86sim account` and the
 hub's Settings do that ([BUILDING-APPS.md](BUILDING-APPS.md#apple-account)).
 
