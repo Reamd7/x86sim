@@ -1129,25 +1129,31 @@ pub fn build(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn Fn
 /// chunks are skipped (translated live until a later update builds them) and a failed app chunk never costs the system
 /// tier its image (2026-11-14: a failed install left every iOS 27.2 phone translating everything live for 1.5 h).
 pub fn build_locked(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn FnMut(&Progress)) -> Result<Progress> {
-    let r = build_failed_once(p, cfg, opts, on_progress)?;
+    build_with_plan(p, cfg, opts, None, on_progress)
+}
+
+/// An app install or maintenance pass may already have planned this placement under the same
+/// cache lock. Consume that plan on the first attempt only. A retry can see different chunks.
+pub(crate) fn build_with_plan(p: &Paths, cfg: &Config, opts: &BuildOpts, first: Option<Plan>, on_progress: &mut dyn FnMut(&Progress)) -> Result<Progress> {
+    let r = build_failed_once(p, cfg, opts, first, on_progress)?;
     // chunks the assembly left out (constant pool clash, see assemble) are stale now: one more build rebuilds them
     // (their new constants go above every chunk the image can hold) and assembles them back in
     if r.state == "done" && !r.pool_clash.is_empty() && !opts.measure {
         eprintln!("x86sim-aot: rebuilding {} chunk(s) the image left out ({})", r.pool_clash.len(), short_list(&r.pool_clash));
         let again = BuildOpts { workers: opts.workers, cancel: opts.cancel.clone(), only: Some(r.pool_clash.clone()), ..Default::default() };
-        return build_failed_once(p, cfg, &again, on_progress);
+        return build_failed_once(p, cfg, &again, None, on_progress);
     }
     Ok(r)
 }
 
-fn build_failed_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn FnMut(&Progress)) -> Result<Progress> {
-    let mut r = build_pool(p, cfg, opts, on_progress)?;
+fn build_failed_once(p: &Paths, cfg: &Config, opts: &BuildOpts, first: Option<Plan>, on_progress: &mut dyn FnMut(&Progress)) -> Result<Progress> {
+    let mut r = build_pool(p, cfg, opts, first, on_progress)?;
     if opts.measure || opts.assemble_only || r.state != "error" {
         return Ok(r);
     }
     if !r.failed.is_empty() {
         eprintln!("x86sim-aot: {} chunk(s) failed ({}): retrying once", r.failed.len(), short_list(&r.failed));
-        r = build_pool(p, cfg, opts, on_progress)?;
+        r = build_pool(p, cfg, opts, None, on_progress)?;
         if r.state != "error" {
             return Ok(r);
         }
@@ -1205,7 +1211,7 @@ fn build_failed_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mu
         }
     }
     let a = BuildOpts { workers: opts.workers, cancel: opts.cancel.clone(), assemble_only: true, ..Default::default() };
-    let mut r2 = build_once(p, cfg, &a, on_progress)?;
+    let mut r2 = build_once(p, cfg, &a, None, on_progress)?;
     if r2.state == "done" {
         r2.message = format!("{} ({} chunk(s) failed, left out and translated live until they change: {})", r2.message, failed.len(), short_list(&failed));
         r2.failed = failed;
@@ -1287,12 +1293,12 @@ fn short_list(v: &[String]) -> String {
     s
 }
 
-fn build_pool(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn FnMut(&Progress)) -> Result<Progress> {
-    match build_once(p, cfg, opts, on_progress) {
+fn build_pool(p: &Paths, cfg: &Config, opts: &BuildOpts, first: Option<Plan>, on_progress: &mut dyn FnMut(&Progress)) -> Result<Progress> {
+    match build_once(p, cfg, opts, first, on_progress) {
         Err(e) if !opts.full && !opts.measure && !opts.assemble_only && e.to_string().contains(POOL_FULL) => {
             eprintln!("x86sim-aot: {POOL_FULL}: rebuilding everything");
             let full = BuildOpts { workers: opts.workers, full: true, cancel: opts.cancel.clone(), ..Default::default() };
-            build_once(p, cfg, &full, on_progress)
+            build_once(p, cfg, &full, None, on_progress)
         }
         r => r,
     }
@@ -1358,7 +1364,7 @@ pub fn drop_other_images(p: &Paths, keep: &str) {
 
 const POOL_FULL: &str = "the constant pool is nearly full";
 
-fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn FnMut(&Progress)) -> Result<Progress> {
+fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, first: Option<Plan>, on_progress: &mut dyn FnMut(&Progress)) -> Result<Progress> {
     let t0 = Instant::now();
     let mut prog = Progress { state: "planning".into(), pid: std::process::id(), workers: opts.workers, ..Default::default() };
     let publish = |prog: &mut Progress, on: &mut dyn FnMut(&Progress)| {
@@ -1368,7 +1374,10 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn F
         on(prog);
     };
     publish(&mut prog, on_progress);
-    let plan = plan(p, cfg)?;
+    let plan = match first {
+        Some(plan) => plan,
+        None => plan(p, cfg)?,
+    };
     let cache = Cache::open(&cfg.runtime_root)?;
     let mut man = p.load_manifest();
     if man.cache_uuid != plan.cache_uuid || opts.full {
