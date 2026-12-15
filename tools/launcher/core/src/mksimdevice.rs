@@ -909,6 +909,11 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
         child.put("X86SIM_MOTION_DYLIB", p);
         child.put("X86SIM_MOTION_DIR", dv(data.join("x86sim-motion")));
     }
+    // the virtual haptics device in third-party apps (libsimshim's simshim_haptics.c; x86sim haptics), with the device
+    // feature "haptics" (off by default: no haptics hardware, as in Apple's simulator)
+    if crate::features::load(&dev).enabled("haptics") {
+        child.put("X86SIM_HAPTICS_LOG", dv(data.join("x86sim-haptics.jsonl")));
+    }
     // NFC (CoreNFC's reader sessions in third-party apps, with virtual tags from data/x86sim-nfc: x86sim nfc), libsimshim's
     // simshim_nfc.c, with the device feature "nfc" (off by default: no NFC, as in Apple's simulator). iOS only (CoreNFC)
     if platform == Platform::Ios && crate::nfc::enabled(&dev) {

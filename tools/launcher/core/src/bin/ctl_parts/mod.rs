@@ -12,6 +12,7 @@ pub mod fbring;
 pub mod fmrelay;
 pub mod fpsmeter;
 pub mod framecheck;
+pub mod haptics;
 pub mod jetsam;
 pub mod limits;
 pub mod mdnsresponder;
