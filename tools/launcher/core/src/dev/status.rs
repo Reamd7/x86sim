@@ -111,7 +111,7 @@ pub fn status() -> Status {
     let commit = have.split_whitespace().last().unwrap_or("").to_string();
     let extras: Vec<&str> = ["rcodesign", "ipsw"].into_iter().filter(|t| !home().join(".local/bin").join(t).exists()).collect();
     // (an empty commit: it doesn't run)
-    let other_swift = setup::sdk::toolchain_root().is_ok_and(|r| std::fs::canonicalize(&xt).is_ok_and(|x| !setup::sdk::xtool_built_by(x.parent().unwrap(), &r)));
+    let other_swift = setup::sdk::runtime_dir().is_ok_and(|r| std::fs::canonicalize(&xt).is_ok_and(|x| !setup::sdk::xtool_built_by(x.parent().unwrap(), &r)));
     let xtool_state = if !xt.exists() {
         "missing"
     } else if !pinned.is_empty() && commit != *pinned {

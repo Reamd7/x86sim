@@ -188,9 +188,9 @@ pub fn install_xtool(say: Say) -> Result<()> {
     let p = pins::get("xtool");
     let src = home().join(".cache/omarchy-apple-dev").join(format!("xtool-{}", p.commit));
     let dest = home().join(".local/lib/omarchy-apple-dev").join(format!("xtool-{}", p.commit));
-    let root = toolchain_root()?;
+    let runtime = runtime_dir()?;
     // (an xtool that doesn't run is rebuilt too: dev status calls it stale)
-    if !xtool_built_by(&dest, &root) || super::super::output(&dest.join("xtool"), &["--version"]).is_none() {
+    if !xtool_built_by(&dest, &runtime) || super::super::output(&dest.join("xtool"), &["--version"]).is_none() {
         // (before the build, which would stop minutes in)
         if let Some(why) = super::super::status::imobiledevice_too_old() {
             bail!("{why}");
@@ -200,7 +200,6 @@ pub fn install_xtool(say: Say) -> Result<()> {
         swift_build(&src, &["-c", "release", "--product", "xtool", "-Xswiftc", "-no-toolchain-stdlib-rpath"], say)?;
         let o = tc_command("swift").args(["build", "-c", "release", "--show-bin-path"]).args(NATIVE).current_dir(&src).output()?;
         let bin = PathBuf::from(String::from_utf8_lossy(&o.stdout).trim());
-        let runtime = root.join("usr/lib/swift/linux");
         std::fs::create_dir_all(&dest)?;
         install(&bin.join("xtool"), &dest.join("xtool"), 0o755)?;
         let ldd = Command::new("ldd").arg(dest.join("xtool")).env("LD_LIBRARY_PATH", &runtime).output()?;
@@ -214,11 +213,24 @@ pub fn install_xtool(say: Say) -> Result<()> {
     link(&dest.join("xtool"), &home().join(".local/bin/xtool"))
 }
 
-/// Whether the xtool in DIR runs on the runtime of the Swift toolchain at ROOT: install_xtool copies its libraries
+/// Whether the xtool in DIR runs on the Swift runtime in RUNTIME (runtime_dir()): install_xtool copies its libraries
 /// beside xtool, last (so none finishes a run that stopped there; another toolchain's: `dev setup swift` switched)
-pub fn xtool_built_by(dir: &Path, root: &Path) -> bool {
+pub fn xtool_built_by(dir: &Path, runtime: &Path) -> bool {
     let core = |d: &Path| std::fs::read(d.join("libswiftCore.so")).ok();
-    core(dir).is_some_and(|c| core(&root.join("usr/lib/swift/linux")) == Some(c))
+    core(dir).is_some_and(|c| core(runtime) == Some(c))
+}
+
+/// The Swift runtime folder what tc_command builds links (the driver's RUNPATH: the runtimeResourcePath beside the
+/// swift-frontend it runs): x86Sim's swift-frontend view's when env() picks it (its usr/lib is the toolchain's), else
+/// the toolchain's own
+pub fn runtime_dir() -> Result<PathBuf> {
+    let key = "SWIFT_DRIVER_SWIFT_FRONTEND_EXEC";
+    let fe = super::super::env().into_iter().find(|(k, _)| k == key).map(|(_, v)| v.into()).or_else(|| std::env::var_os(key).map(PathBuf::from));
+    let usr = match fe {
+        Some(f) => f.parent().and_then(Path::parent).context("swift-frontend's folder")?.to_path_buf(),
+        None => toolchain_root()?.join("usr"),
+    };
+    Ok(usr.join("lib/swift/linux"))
 }
 
 /// cp + chmod (as install -m)
@@ -428,12 +440,14 @@ pub(crate) fn actool_bin() -> PathBuf {
     actool_build().join("release/actool")
 }
 
-/// The built actool's stamp (actool_build()/stamp): a hash of tools/dev/actool's files and the root of the Swift
-/// toolchain that builds it (actool links that toolchain's runtime: a `dev setup swift` switch rebuilds it)
+/// The built actool's stamp (actool_build()/stamp): a hash of tools/dev/actool's files and the Swift runtime it links
+/// (runtime_dir(), as named and as resolved: a `dev setup swift` switch remakes the view at the same path)
 fn actool_stamp() -> Result<String> {
     use sha2::Digest;
     let mut h = sha2::Sha256::new();
-    h.update(toolchain_root()?.as_os_str().as_encoded_bytes());
+    let rt = runtime_dir()?;
+    h.update(rt.as_os_str().as_encoded_bytes());
+    h.update(std::fs::canonicalize(&rt)?.as_os_str().as_encoded_bytes());
     for (rel, f) in crate::diagnose::files_under(&assets().join("actool")) {
         h.update(rel.as_bytes());
         h.update(std::fs::read(&f).unwrap_or_default());
@@ -457,13 +471,13 @@ pub fn build_actool(say: Say) -> Result<PathBuf> {
 }
 
 /// An install made before actool moved to tools/dev built it from the same pinned sources into the SDK bundle: that
-/// one is kept as this build when the Swift toolchain on PATH built it, its RUNPATH naming that toolchain's runtime
-/// (repair re-registers the bundle, and rebuilding would fetch its packages again)
+/// one is kept as this build when its RUNPATH names runtime_dir(), the runtime a build now links (repair re-registers
+/// the bundle, and rebuilding would fetch its packages again)
 pub fn keep_installed_actool() -> Result<()> {
     if actool_bin().is_file() {
         return Ok(());
     }
-    let rt = toolchain_root()?.join("usr/lib/swift/linux");
+    let rt = runtime_dir()?;
     let ours = |a: &PathBuf| std::fs::read(a).is_ok_and(|b| memchr::memmem::find(&b, rt.as_os_str().as_encoded_bytes()).is_some());
     if let Some(a) = tools::dirs(tools::Place::SdkPlatforms).into_iter().map(|d| d.join("actool")).find(ours) {
         std::fs::create_dir_all(actool_bin().parent().unwrap())?;
@@ -718,7 +732,7 @@ mod tests {
         std::fs::remove_dir_all(&t).unwrap();
     }
 
-    /// an xtool counts as built by the toolchain whose libswiftCore.so is beside it; none there: an unfinished install
+    /// an xtool counts as built on the runtime whose libswiftCore.so is beside it; none there: an unfinished install
     #[test]
     fn xtool_built_by_its_toolchain() {
         let t = tmp("xtool");
@@ -728,10 +742,10 @@ mod tests {
             std::fs::write(d.join("libswiftCore.so"), c).unwrap();
         }
         std::fs::create_dir_all(&xt).unwrap();
-        assert!(!xtool_built_by(&xt, &t.join("a")));
+        assert!(!xtool_built_by(&xt, &a));
         std::fs::write(xt.join("libswiftCore.so"), "a").unwrap();
-        assert!(xtool_built_by(&xt, &t.join("a")));
-        assert!(!xtool_built_by(&xt, &t.join("b")));
+        assert!(xtool_built_by(&xt, &a));
+        assert!(!xtool_built_by(&xt, &b));
         std::fs::remove_dir_all(&t).unwrap();
     }
 
