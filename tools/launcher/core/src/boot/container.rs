@@ -119,8 +119,11 @@ pub fn stop(darling: &Path, dev: &Path, st: &Path, prefix: &Path) {
 /// so a change applies to the devices already running). X86SIM_DEVICE_SWAP (auto|on|off): may the devices' memory go
 /// to swap (core limits::device_swap: zram yes, a disk no). Delegate=yes: the scope owns its controllers so the
 /// cgroup.procs joins below work. Without a systemd user manager the command runs as it is, uncapped.
-pub fn scope(var: &dyn Fn(&str) -> String, unit: &str, argv: &[&std::ffi::OsStr]) -> Command {
-    let io = Some(var("X86SIM_IO_MAX")).filter(|v| !v.is_empty()).unwrap_or_else(|| "40M".into());
+/// `booting`: with X86SIM_IO_BOOT_MAX set (opt-in, e.g. 400M), a boot's scope reads and writes at that until its home
+/// screen, when `settle_io` puts it back to X86SIM_IO_MAX (#592: a cold iOS 27.2 boot read ~3 GB, 70 of its 88 s at 40 MB/s; 19 s
+/// at a higher cap). The steady cap is what keeps a running phone's page faults off the desktop.
+pub fn scope(var: &dyn Fn(&str) -> String, unit: &str, argv: &[&std::ffi::OsStr], booting: bool) -> Command {
+    let io = io_max(var);
     let plain = || {
         let mut c = Command::new(argv[0]);
         c.args(&argv[1..]);
@@ -145,10 +148,7 @@ pub fn scope(var: &dyn Fn(&str) -> String, unit: &str, argv: &[&std::ffi::OsStr]
     } else {
         ctl(&["MemoryMax=infinity".into(), "MemorySwapMax=infinity".into()]);
     }
-    let dev = Some(var("X86SIM_IO_DEV")).filter(|v| !v.is_empty()).unwrap_or_else(|| {
-        let out = Command::new("df").arg("--output=source").arg(crate::aot::repo_root()).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-        out.lines().last().unwrap_or("").trim().to_string()
-    });
+    let dev = io_dev(var);
     let iops = Some(var("X86SIM_IO_IOPS")).filter(|v| !v.is_empty()).unwrap_or_else(|| "4000".into());
     let weight = Some(var("X86SIM_CPU_WEIGHT")).filter(|v| !v.is_empty()).unwrap_or_else(|| "40".into());
     let mut c = Command::new("systemd-run");
@@ -161,8 +161,9 @@ pub fn scope(var: &dyn Fn(&str) -> String, unit: &str, argv: &[&std::ffi::OsStr]
     }
     p("IOWeight=10".into());
     p(format!("CPUWeight={weight}"));
-    p(format!("IOReadBandwidthMax={dev} {io}"));
-    p(format!("IOWriteBandwidthMax={dev} {io}"));
+    for kv in io_cap(&dev, &if booting { io_boot_max(var) } else { io }) {
+        p(kv);
+    }
     p(format!("IOReadIOPSMax={dev} {iops}"));
     if !var("X86SIM_MEM_MAX").is_empty() {
         p(format!("MemoryMax={}", var("X86SIM_MEM_MAX")));
@@ -170,6 +171,50 @@ pub fn scope(var: &dyn Fn(&str) -> String, unit: &str, argv: &[&std::ffi::OsStr]
     p(format!("MemorySwapMax={swap}"));
     c.arg("--").args(argv);
     c
+}
+
+fn io_max(var: &dyn Fn(&str) -> String) -> String {
+    Some(var("X86SIM_IO_MAX")).filter(|v| !v.is_empty()).unwrap_or_else(|| "40M".into())
+}
+
+/// The cap while a phone boots: X86SIM_IO_BOOT_MAX when it is set (opt-in, e.g. 400M) and higher than the steady one,
+/// else the steady one (no change at home then)
+fn io_boot_max(var: &dyn Fn(&str) -> String) -> String {
+    let (boot, io) = (var("X86SIM_IO_BOOT_MAX"), io_max(var));
+    match (crate::limits::size_mb(&boot), crate::limits::size_mb(&io)) {
+        _ if boot.is_empty() => io,
+        (Some(b), Some(i)) if i > b => io,
+        _ => boot,
+    }
+}
+
+/// The block device the caps apply to: X86SIM_IO_DEV, else the one holding the repo
+fn io_dev(var: &dyn Fn(&str) -> String) -> String {
+    Some(var("X86SIM_IO_DEV")).filter(|v| !v.is_empty()).unwrap_or_else(|| {
+        let out = Command::new("df").arg("--output=source").arg(crate::aot::repo_root()).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        out.lines().last().unwrap_or("").trim().to_string()
+    })
+}
+
+fn io_cap(dev: &str, rate: &str) -> [String; 2] {
+    [format!("IOReadBandwidthMax={dev} {rate}"), format!("IOWriteBandwidthMax={dev} {rate}")]
+}
+
+/// The scope properties that put a booted phone's scope back to the steady cap (`scope`'s `booting`); None when a
+/// boot gets no scope or its boot cap is the steady one
+pub fn settle_props(var: &dyn Fn(&str) -> String) -> Option<[String; 2]> {
+    let io = io_max(var);
+    (io != "0" && io_boot_max(var) != io && crate::sim::user_systemd()).then(|| io_cap(&io_dev(var), &io))
+}
+
+/// The phone's own scope (`unit`, "x86sim-N.scope": crate::oom::unit) back to the steady cap, once it is at home
+pub fn settle_io(unit: &str, props: &[String]) {
+    let ok = Command::new("systemctl").args(["--user", "set-property", "--runtime", unit]).args(props).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    if ok {
+        tracing::info!("disk cap back to {} after the boot", props[0].rsplit(' ').next().unwrap_or(""));
+    } else {
+        tracing::warn!("{unit}: could not set its disk cap back ({})", props.join(" "));
+    }
 }
 
 /// A stop and restart can reuse the same prefix and UDID between sweeps.
@@ -318,5 +363,25 @@ mod tests {
         }
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         churn.join().unwrap();
+    }
+
+    /// a boot's disk cap: X86SIM_IO_BOOT_MAX when set (off by default), never under the steady X86SIM_IO_MAX
+    #[test]
+    fn boot_cap_is_never_under_the_steady_one() {
+        let cap = |io: &'static str, boot: &'static str| {
+            super::io_boot_max(&move |k: &str| match k {
+                "X86SIM_IO_MAX" => io.to_string(),
+                "X86SIM_IO_BOOT_MAX" => boot.to_string(),
+                _ => String::new(),
+            })
+        };
+        // off unless set: the steady cap
+        assert_eq!(cap("", ""), "40M");
+        assert_eq!(cap("40M", ""), "40M");
+        assert_eq!(cap("40M", "400M"), "400M");
+        assert_eq!(cap("40M", "1G"), "1G");
+        assert_eq!(cap("1G", "400M"), "1G");
+        assert_eq!(cap("40M", "40M"), "40M");
+        assert_eq!(cap("40M", "max"), "max");
     }
 }
