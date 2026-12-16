@@ -119,8 +119,8 @@ pub fn stop(darling: &Path, dev: &Path, st: &Path, prefix: &Path) {
 /// so a change applies to the devices already running). X86SIM_DEVICE_SWAP (auto|on|off): may the devices' memory go
 /// to swap (core limits::device_swap: zram yes, a disk no). Delegate=yes: the scope owns its controllers so the
 /// cgroup.procs joins below work. Without a systemd user manager the command runs as it is, uncapped.
-/// `booting`: a boot's scope reads and writes at X86SIM_IO_BOOT_MAX (default 400M) until its home screen, when
-/// `settle_io` puts it back to X86SIM_IO_MAX (#592: a cold iOS 27.2 boot read ~3 GB, 70 of its 88 s at 40 MB/s; 19 s
+/// `booting`: with X86SIM_IO_BOOT_MAX set (opt-in, e.g. 400M), a boot's scope reads and writes at that until its home
+/// screen, when `settle_io` puts it back to X86SIM_IO_MAX (#592: a cold iOS 27.2 boot read ~3 GB, 70 of its 88 s at 40 MB/s; 19 s
 /// at a higher cap). The steady cap is what keeps a running phone's page faults off the desktop.
 pub fn scope(var: &dyn Fn(&str) -> String, unit: &str, argv: &[&std::ffi::OsStr], booting: bool) -> Command {
     let io = io_max(var);
@@ -177,10 +177,12 @@ fn io_max(var: &dyn Fn(&str) -> String) -> String {
     Some(var("X86SIM_IO_MAX")).filter(|v| !v.is_empty()).unwrap_or_else(|| "40M".into())
 }
 
-/// The cap while a phone boots: X86SIM_IO_BOOT_MAX (400M), or the steady one when that is higher
+/// The cap while a phone boots: X86SIM_IO_BOOT_MAX when it is set (opt-in, e.g. 400M) and higher than the steady one,
+/// else the steady one (no change at home then)
 fn io_boot_max(var: &dyn Fn(&str) -> String) -> String {
-    let (boot, io) = (Some(var("X86SIM_IO_BOOT_MAX")).filter(|v| !v.is_empty()).unwrap_or_else(|| "400M".into()), io_max(var));
+    let (boot, io) = (var("X86SIM_IO_BOOT_MAX"), io_max(var));
     match (crate::limits::size_mb(&boot), crate::limits::size_mb(&io)) {
+        _ if boot.is_empty() => io,
         (Some(b), Some(i)) if i > b => io,
         _ => boot,
     }
@@ -363,7 +365,7 @@ mod tests {
         churn.join().unwrap();
     }
 
-    /// a boot's disk cap: X86SIM_IO_BOOT_MAX (400M by default), never under the steady X86SIM_IO_MAX
+    /// a boot's disk cap: X86SIM_IO_BOOT_MAX when set (off by default), never under the steady X86SIM_IO_MAX
     #[test]
     fn boot_cap_is_never_under_the_steady_one() {
         let cap = |io: &'static str, boot: &'static str| {
@@ -373,9 +375,12 @@ mod tests {
                 _ => String::new(),
             })
         };
-        assert_eq!(cap("", ""), "400M");
+        // off unless set: the steady cap
+        assert_eq!(cap("", ""), "40M");
+        assert_eq!(cap("40M", ""), "40M");
+        assert_eq!(cap("40M", "400M"), "400M");
         assert_eq!(cap("40M", "1G"), "1G");
-        assert_eq!(cap("1G", ""), "1G");
+        assert_eq!(cap("1G", "400M"), "1G");
         assert_eq!(cap("40M", "40M"), "40M");
         assert_eq!(cap("40M", "max"), "max");
     }
