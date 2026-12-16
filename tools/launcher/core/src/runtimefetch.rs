@@ -6,6 +6,7 @@
 //! key. gdmf's certificate chains to Apple's own root CA (APPLE_ROOT_PEM). Unpacking: `ipsw fw aea`
 //! decrypts, crate::aar unpacks, `7z x -snld` reads the APFS image. Runtimes are never committed (runtimes/ is gitignored).
 use crate::aot::repo_root;
+use crate::dyldcache::{Cache, CACHE_NAME};
 use anyhow::{bail, Context, Result};
 use base64::Engine;
 use plist::Value;
@@ -292,22 +293,53 @@ fn wants_on_disk_cache(dyld: Option<u32>) -> bool {
     dyld.is_some_and(|v| v < 1376)
 }
 
-/// Whether the runtime's dyld cache, which is there, must be built again: a dyld_sim before 1376 needs the on-disk
-/// style, and an earlier build made the other one (`-dylibs_removed_in_mastering`, which it cannot use); or the on-disk
-/// style no longer matches the runtime's files because they were moved or copied (a new inode: another disk, a
-/// restore): dyld_sim then takes every cached image for a root, loads it from disk beside the cache's code and
-/// launchd_sim crashes. A cache that records no (inode, mtime) on a newer dyld (Apple's iOS 27 caches) never is.
-fn cache_is_stale(runtime_root: &Path) -> bool {
+const NETWORK_OVERLAY: &str = "/usr/lib/swift/libswiftNetwork.dylib";
+const NETWORK_FRAMEWORK: &str = "/System/Library/Frameworks/Network.framework/Network";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CacheAction {
+    Keep,
+    Build,
+    UpgradeAliases,
+}
+
+/// dyld_sim before 1376 needs the on-disk style. If a recorded file moved (new inode) or
+/// changed, dyld_sim loads a second copy of it alongside the cache and launchd_sim can crash.
+fn needs_rebuild(runtime_root: &Path, cache: &Cache, on_disk: bool) -> bool {
     use std::os::unix::fs::MetadataExt;
-    let Ok(cache) = crate::dyldcache::Cache::open(runtime_root) else { return false };
-    let recorded: Vec<_> = cache.images.iter().filter(|i| i.inode != 0).collect();
-    if recorded.is_empty() {
-        return wants_on_disk_cache(dyld_sim_project(runtime_root));
-    }
-    recorded.iter().any(|i| {
-        std::fs::metadata(runtime_root.join(i.path.trim_start_matches('/')))
+    let mut recorded = false;
+    for i in cache.images.iter().filter(|i| i.inode != 0) {
+        recorded = true;
+        if std::fs::metadata(runtime_root.join(i.path.trim_start_matches('/')))
             .is_ok_and(|m| m.ino() != i.inode || m.mtime() as u64 != i.mtime)
-    })
+        {
+            return true;
+        }
+    }
+    on_disk && !recorded
+}
+
+fn cache_action(runtime_root: &Path) -> CacheAction {
+    use CacheAction::*;
+    if !Cache::cache_dir(runtime_root).join(CACHE_NAME).is_file() {
+        return Build;
+    }
+    let Ok(cache) = Cache::open(runtime_root) else { return Keep };
+    let dyld = dyld_sim_project(runtime_root);
+    if needs_rebuild(runtime_root, &cache, wants_on_disk_cache(dyld)) {
+        return Build;
+    }
+    // Earlier builders skipped all .dylib symlinks. A program linked against this Swift overlay
+    // could load Network from disk alongside CFNetwork's references to the cached framework.
+    let overlay = runtime_root.join(&NETWORK_OVERLAY[1..]);
+    if matches!(dyld, Some(1323..=1378))
+        && overlay.is_symlink()
+        && cache.images.iter().any(|i| i.path == NETWORK_FRAMEWORK)
+        && cache.has_dylib_alias(NETWORK_OVERLAY, NETWORK_FRAMEWORK) == Some(false)
+    {
+        return UpgradeAliases;
+    }
+    Keep
 }
 
 fn find_darling_system_libs() -> Option<PathBuf> {
@@ -337,28 +369,67 @@ fn needs_own_cache(key: &str, version: &str) -> bool {
 /// on-disk dylibs with `-dylibs_removed_in_mastering` (`dylibsExpectedOnDisk = 0`), or for a dyld_sim before 1376
 /// with dyld-1323's builder and the dylibs kept on disk (`wants_on_disk_cache`).
 pub fn ensure_shared_cache(runtime_root: &Path) -> Result<()> {
-    let cache_dir = crate::dyldcache::Cache::cache_dir(runtime_root);
-    let ready = || cache_dir.join(crate::dyldcache::CACHE_NAME).is_file() && !cache_is_stale(runtime_root);
-    if ready() {
+    ensure_cache_with(runtime_root, find_dsc_builder)
+}
+
+fn ensure_cache_with(runtime_root: &Path, find: impl FnOnce(&str) -> Option<PathBuf>) -> Result<()> {
+    use CacheAction::*;
+    if cache_action(runtime_root) == Keep {
         return Ok(());
     }
-    // a boot (mksimdevice) and a fetch may get here at once: one builds, the other then finds it ready
+    // A boot and a fetch may get here at once. Recheck after taking the same lock as extraction.
     let _lock = crate::cachefw::ExtractLock::take(runtime_root);
-    if ready() {
+    let action = cache_action(runtime_root);
+    if action == Keep {
         return Ok(());
-    }
-    if cache_dir.join(crate::dyldcache::CACHE_NAME).is_file() {
-        println!("The runtime's dyld shared cache does not fit its dyld_sim or its files (moved?): building it again...");
     }
     let on_disk = wants_on_disk_cache(dyld_sim_project(runtime_root));
     let name = dsc_builder_name(on_disk);
-    let builder = find_dsc_builder(name).with_context(|| no_dsc_builder(name))?;
-    let canonical_root = runtime_root.canonicalize().unwrap_or_else(|_| runtime_root.to_path_buf());
-    let stage = cache_dir.with_file_name("com.apple.dyld.building");
+    let upgrade = action == UpgradeAliases;
+    let Some(builder) = find(name) else {
+        if upgrade {
+            return Ok(());
+        }
+        bail!("{}", no_dsc_builder(name));
+    };
+    if upgrade {
+        // An older builder would produce the same cache on every boot. Probe the selected executable,
+        // including overrides and PATH, before doing any work or touching the installed cache.
+        if !Command::new(&builder).arg("-supports_dylib_aliases").output().is_ok_and(|o| o.status.success() && o.stdout == b"yes\n") {
+            return Ok(());
+        }
+    }
+    let stage = Cache::cache_dir(runtime_root).with_file_name("com.apple.dyld.building");
+    let result = build_shared_cache(runtime_root, &stage, &builder, on_disk, upgrade);
     let _ = std::fs::remove_dir_all(&stage);
-    std::fs::create_dir_all(&stage)?;
+    if upgrade {
+        if let Err(e) = result {
+            eprintln!("Could not upgrade dyld cache aliases, keeping the installed cache: {e:#}");
+        }
+        return Ok(());
+    }
+    result
+}
+
+fn build_shared_cache(runtime_root: &Path, stage: &Path, builder: &Path, on_disk: bool, upgrade: bool) -> Result<()> {
+    let cache_dir = Cache::cache_dir(runtime_root);
+    if upgrade {
+        // Do not replace unrelated files, e.g. a hand-made backup alongside the cache.
+        let own = |e: std::fs::DirEntry| {
+            e.file_type().is_ok_and(|t| t.is_file()) && e.file_name().to_str().is_some_and(|n| {
+                matches!(n.strip_prefix(CACHE_NAME), Some("" | ".map" | ".atlas")) || crate::dyldcache::is_subcache(n)
+            })
+        };
+        anyhow::ensure!(!cache_dir.is_symlink() && std::fs::read_dir(&cache_dir)?.all(|e| e.is_ok_and(own)), "the cache directory also holds other files");
+        println!("Updating the dyld shared cache to include dylib aliases...");
+    } else if cache_dir.join(CACHE_NAME).is_file() {
+        println!("The runtime's dyld shared cache does not fit its dyld_sim or its files (moved?): building it again...");
+    }
+    let canonical_root = runtime_root.canonicalize().unwrap_or_else(|_| runtime_root.to_path_buf());
+    let _ = std::fs::remove_dir_all(stage);
+    std::fs::create_dir_all(stage)?;
     println!("Building arm64 dyld shared cache on Linux (once per runtime)...");
-    let mut cmd = Command::new(&builder);
+    let mut cmd = Command::new(builder);
     cmd.args(["-arch", "arm64"]);
     if !on_disk {
         cmd.arg("-dylibs_removed_in_mastering");
@@ -366,14 +437,13 @@ pub fn ensure_shared_cache(runtime_root: &Path) -> Result<()> {
     if let Some(host_libs) = find_darling_system_libs() {
         cmd.arg("-host_libs_dir").arg(host_libs);
     }
-    cmd.arg("-root").arg(&canonical_root).arg("-cache_dir").arg(&stage).arg("-force");
+    cmd.arg("-root").arg(&canonical_root).arg("-cache_dir").arg(stage).arg("-force");
     // the builder's output (hundreds of "not placed in shared cache" warnings) goes to a log beside the runtime
     let log = runtime_root.parent().unwrap_or(runtime_root).join("dsc-builder.log");
     let out = std::fs::File::create(&log).with_context(|| format!("{}", log.display()))?;
     cmd.stdout(out.try_clone()?).stderr(out);
     let res = run(&mut cmd);
     if let Err(e) = res {
-        let _ = std::fs::remove_dir_all(&stage);
         let text = std::fs::read_to_string(&log).unwrap_or_default();
         let tail: Vec<&str> = text.lines().rev().take(20).collect();
         for l in tail.into_iter().rev() {
@@ -381,20 +451,26 @@ pub fn ensure_shared_cache(runtime_root: &Path) -> Result<()> {
         }
         return Err(e).context(format!("building dyld_sim_shared_cache_arm64 on Linux (log: {})", log.display()));
     }
-    if !stage.join(crate::dyldcache::CACHE_NAME).is_file() {
-        let _ = std::fs::remove_dir_all(&stage);
-        bail!("x86sim-dsc-builder succeeded but did not produce {}", crate::dyldcache::CACHE_NAME);
+    if !stage.join(CACHE_NAME).is_file() {
+        bail!("x86sim-dsc-builder succeeded but did not produce {}", CACHE_NAME);
     }
-    std::fs::create_dir_all(&cache_dir)?;
-    for entry in std::fs::read_dir(&stage)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name.to_string_lossy().starts_with(crate::dyldcache::CACHE_NAME) {
-            std::fs::rename(entry.path(), cache_dir.join(&name))?;
+    if upgrade {
+        // A failed upgrade must leave the entire old set of subcaches usable.
+        let built = Cache::open_dir(stage)?;
+        anyhow::ensure!(!needs_rebuild(runtime_root, &built, on_disk), "the new cache does not match the runtime");
+        anyhow::ensure!(built.has_dylib_alias(NETWORK_OVERLAY, NETWORK_FRAMEWORK) == Some(true), "the rebuilt cache still lacks {NETWORK_OVERLAY}");
+        crate::rename2(stage, &cache_dir, libc::RENAME_EXCHANGE)?;
+    } else {
+        std::fs::create_dir_all(&cache_dir)?;
+        for entry in std::fs::read_dir(stage)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with(CACHE_NAME) {
+                std::fs::rename(entry.path(), cache_dir.join(&name))?;
+            }
         }
     }
-    let _ = std::fs::remove_dir_all(&stage);
-    println!("Built {} (builder's log: {})", crate::dyldcache::CACHE_NAME, log.display());
+    println!("Built {} (builder's log: {})", CACHE_NAME, log.display());
     Ok(())
 }
 
@@ -589,14 +665,88 @@ mod tests {
             std::fs::write(cd.join(crate::dyldcache::CACHE_NAME), h).unwrap();
         };
         write(m.mtime() as u64, m.ino());
-        assert!(!super::cache_is_stale(&root));
+        assert_eq!(super::cache_action(&root), super::CacheAction::Keep);
         write(m.mtime() as u64, m.ino() + 1);
-        assert!(super::cache_is_stale(&root));
+        assert_eq!(super::cache_action(&root), super::CacheAction::Build);
+        assert!(super::ensure_cache_with(&root, |_| None).is_err());
         write(0, 0);
-        assert!(!super::cache_is_stale(&root));
+        assert_eq!(super::cache_action(&root), super::CacheAction::Keep);
         // none recorded is the wrong style for a dyld_sim before 1376
         std::fs::write(root.join("usr/lib/dyld_sim"), b"\xcf\xfa\xed\xfe@(#)PROGRAM:dyld_sim  PROJECT:dyld-1323.3\n\0\xff").unwrap();
-        assert!(super::cache_is_stale(&root));
+        assert_eq!(super::cache_action(&root), super::CacheAction::Build);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn missing_swift_overlay_is_an_optional_upgrade() {
+        let root = std::env::temp_dir().join(format!("x86sim-dsc-alias-{}", std::process::id()));
+        let swift = root.join("usr/lib/swift");
+        std::fs::create_dir_all(&swift).unwrap();
+        let dyld = root.join("usr/lib/dyld_sim");
+        std::fs::write(&dyld, b"PROJECT:dyld-1378").unwrap();
+        let cd = crate::dyldcache::Cache::cache_dir(&root);
+        std::fs::create_dir_all(&cd).unwrap();
+        let path = b"/System/Library/Frameworks/Network.framework/Network";
+        let alias = b"/usr/lib/swift/libswiftNetwork.dylib";
+        // One canonical image in the main file, one path in the subcache's dylibs trie.
+        let write = |key: &[u8]| {
+            let mut main = vec![0u8; 0x220];
+            main[..7].copy_from_slice(b"dyld_v1");
+            main[0x108..0x110].copy_from_slice(&0x10000u64.to_le_bytes());
+            main[0x1c0..0x1c4].copy_from_slice(&0x200u32.to_le_bytes());
+            main[0x1c4..0x1c8].copy_from_slice(&1u32.to_le_bytes());
+            main[0x218..0x21c].copy_from_slice(&0x220u32.to_le_bytes());
+            main.extend_from_slice(path);
+            main.push(0);
+            let mut sub = vec![0u8; 0x220];
+            sub[..7].copy_from_slice(b"dyld_v1");
+            sub[0x10..0x14].copy_from_slice(&0x200u32.to_le_bytes());
+            sub[0x14..0x18].copy_from_slice(&1u32.to_le_bytes());
+            sub[0x200..0x208].copy_from_slice(&0x10000u64.to_le_bytes());
+            sub[0x210..0x218].copy_from_slice(&0x220u64.to_le_bytes());
+            sub.extend_from_slice(&[0, 1]);
+            sub.extend_from_slice(key);
+            sub.extend_from_slice(&[0, (key.len() + 4) as u8, 1, 0, 0]);
+            let size = (sub.len() - 0x220) as u64;
+            sub[0x208..0x210].copy_from_slice(&size.to_le_bytes());
+            main[0x110..0x118].copy_from_slice(&size.to_le_bytes());
+            std::fs::write(cd.join(crate::dyldcache::CACHE_NAME), main).unwrap();
+            std::fs::write(cd.join(format!("{}.01", crate::dyldcache::CACHE_NAME)), sub).unwrap();
+        };
+        write(path);
+        assert_eq!(super::cache_action(&root), super::CacheAction::Keep);
+        std::os::unix::fs::symlink("../../../System/Library/Frameworks/Network.framework/Network", swift.join("libswiftNetwork.dylib")).unwrap();
+        assert_eq!(super::cache_action(&root), super::CacheAction::UpgradeAliases);
+
+        // A checkout without a builder, an older builder (no flag), and a failed build all
+        // leave the bootable cache intact. An old builder must never start a full build.
+        use std::os::unix::fs::PermissionsExt;
+        let script = root.join("builder");
+        let calls = root.join("calls");
+        let run = |body: &str| {
+            std::fs::write(&script, format!("#!/bin/sh\ncd \"$(dirname \"$0\")\"\necho \"$1\" >> calls\n{body}\n")).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+            super::ensure_cache_with(&root, |_| Some(script.clone())).unwrap();
+            assert_eq!(super::cache_action(&root), super::CacheAction::UpgradeAliases);
+        };
+        super::ensure_cache_with(&root, |_| None).unwrap();
+        run("exit 1");
+        run("exit 1");
+        assert_eq!(std::fs::read_to_string(&calls).unwrap(), "-supports_dylib_aliases\n-supports_dylib_aliases\n");
+        run("if [ \"$1\" = -supports_dylib_aliases ]; then echo yes; else exit 1; fi");
+        assert!(std::fs::read_to_string(&calls).unwrap().ends_with("-arch\n"));
+        let backup = cd.join(format!("{}.backup", crate::dyldcache::CACHE_NAME));
+        std::fs::write(&backup, "saved").unwrap();
+        run(r#"if [ "$1" = -supports_dylib_aliases ]; then echo yes; else exit 1; fi"#);
+        assert!(std::fs::read_to_string(&calls).unwrap().ends_with("-supports_dylib_aliases\n"));
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "saved");
+        std::fs::remove_file(backup).unwrap();
+        assert!(!cd.with_file_name("com.apple.dyld.building").exists());
+        write(alias);
+        assert_eq!(super::cache_action(&root), super::CacheAction::Keep);
+        write(path);
+        std::fs::write(&dyld, b"PROJECT:dyld-27104").unwrap();
+        assert_eq!(super::cache_action(&root), super::CacheAction::Keep);
         let _ = std::fs::remove_dir_all(&root);
     }
 

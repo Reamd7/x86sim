@@ -92,9 +92,10 @@ patch -d "$SRC" -p1 -s < "$X/linux/dsc-builder/dyld-1378-linux.patch"
 SRC1323=$WORK/dyld-$DYLD1323_TAG
 tar -xzf "$DLD/$DYLD1323_TAG.tar.gz" -C "$WORK"
 patch -d "$SRC1323" -p1 -s < "$X/linux/dsc-builder/dyld-1323-linux.patch"
-# Both source versions assume executable frameworks always have the other-execute bit.
+# Both source versions have the same runtime walk and executable-file check.
 for s in "$SRC" "$SRC1323"; do
 	patch -d "$s" -p1 -s < "$X/linux/dsc-builder/dyld-executable.patch"
+	patch -d "$s" -p1 -s < "$X/linux/dsc-builder/dyld-symlinks.patch"
 done
 
 cp -a "$X/linux/dsc-builder/shim-inc/." "$INC/"
