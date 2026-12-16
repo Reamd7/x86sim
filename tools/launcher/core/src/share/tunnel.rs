@@ -59,7 +59,8 @@ pub struct CfNamed {
 
 pub struct Tunnel {
     pub info: Arc<Mutex<TunnelInfo>>,
-    child: Option<Child>,
+    /// cloudflared: the running process (its supervisor thread replaces it when it asks for a quick tunnel again)
+    child: Arc<Mutex<Option<Child>>>,
     /// tailscale: the HTTPS port we configured (turned off again at stop)
     ts_port: Option<u16>,
 }
@@ -147,7 +148,7 @@ impl Tunnel {
     pub fn start(kind: Kind, local_port: u16, ts_port: Option<u16>, named: Option<CfNamed>) -> Tunnel {
         let reach = if kind == Kind::Tailscale { "tailnet" } else { "public" };
         let info = Arc::new(Mutex::new(TunnelInfo { kind, state: "starting".into(), url: None, error: None, reach: reach.into(), pid: None, adopted: false }));
-        let mut t = Tunnel { info: info.clone(), child: None, ts_port: None };
+        let mut t = Tunnel { info: info.clone(), child: Arc::default(), ts_port: None };
         let fail = |e: String| {
             let mut i = info.lock().unwrap();
             i.state = "failed".into();
@@ -226,56 +227,8 @@ impl Tunnel {
                     fail("cloudflared is not installed (https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)".into());
                     return t;
                 };
-                let mut cmd = Command::new(cf);
-                cmd.args(["tunnel", "--no-autoupdate"]);
-                let origin = format!("http://127.0.0.1:{local_port}");
-                match &named {
-                    Some(n) => {
-                        cmd.args(["run", "--url", &origin, &n.name]);
-                    }
-                    None => {
-                        cmd.args(["--url", &origin]);
-                    }
-                }
-                cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-                match cmd.spawn() {
-                    Ok(mut c) => {
-                        info.lock().unwrap().pid = Some(c.id());
-                        let err = c.stderr.take().unwrap();
-                        let (info2, named2) = (info.clone(), named.clone());
-                        // cloudflared logs to stderr: the quick tunnel's URL, then "Registered tunnel connection"
-                        std::thread::spawn(move || {
-                            let mut last = String::new();
-                            for line in BufReader::new(err).lines().map_while(Result::ok) {
-                                let mut i = info2.lock().unwrap();
-                                if i.url.is_none() && named2.is_none() {
-                                    if let Some(u) = quick_url(&line) {
-                                        i.url = Some(u);
-                                    }
-                                }
-                                if line.contains("Registered tunnel connection") {
-                                    if let Some(n) = &named2 {
-                                        i.url = Some(format!("https://{}", n.hostname));
-                                    }
-                                    if i.url.is_some() {
-                                        i.state = "up".into();
-                                    }
-                                }
-                                if line.contains(" ERR ") {
-                                    last = line.chars().take(400).collect();
-                                }
-                                drop(i);
-                            }
-                            let mut i = info2.lock().unwrap();
-                            if i.state != "stopped" {
-                                i.state = "failed".into();
-                                i.error = Some(if last.is_empty() { "cloudflared exited".into() } else { last });
-                            }
-                        });
-                        t.child = Some(c);
-                    }
-                    Err(e) => fail(format!("cloudflared: {e}")),
-                }
+                let (info2, slot) = (info.clone(), t.child.clone());
+                std::thread::spawn(move || run_cloudflared(&cf, local_port, named, &info2, &slot));
             }
         }
         t
@@ -294,7 +247,7 @@ impl Tunnel {
 
     pub fn stop(&mut self) {
         self.info.lock().unwrap().state = "stopped".into();
-        if let Some(mut c) = self.child.take() {
+        if let Some(mut c) = self.child.lock().unwrap().take() {
             let _ = c.kill();
             let _ = c.wait();
         }
@@ -316,6 +269,119 @@ pub fn ts_off(funnel: bool, port: u16) {
 impl Drop for Tunnel {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// How often a quick tunnel is asked for before giving up: trycloudflare.com refuses requests now and then
+/// ("quick tunnel provisioning failed with status 429"), and cloudflared exits when it does
+const CF_QUICK_ATTEMPTS: u32 = 5;
+
+/// The wait before asking for a quick tunnel again after `attempt` (0-based) failed: 1, 2, 4, 8 s
+fn cf_retry_delay(attempt: u32) -> Option<Duration> {
+    (attempt + 1 < CF_QUICK_ATTEMPTS).then(|| Duration::from_secs(1 << attempt))
+}
+
+/// Why cloudflared exited: its last ERR line, else its last line (a failed quick tunnel request is printed plain)
+fn cf_exit_error(err: &str, last: &str) -> String {
+    match (err.is_empty(), last.is_empty()) {
+        (false, _) => err.to_string(),
+        (true, false) => format!("cloudflared exited: {last}"),
+        (true, true) => "cloudflared exited".to_string(),
+    }
+}
+
+/// Runs cloudflared until it is stopped or fails: a quick tunnel that exits before it comes up is asked for again
+/// (cf_retry_delay); the process runs in `slot`, where stop() kills it
+fn run_cloudflared(cf: &std::path::Path, local_port: u16, named: Option<CfNamed>, info: &Arc<Mutex<TunnelInfo>>, slot: &Arc<Mutex<Option<Child>>>) {
+    let origin = format!("http://127.0.0.1:{local_port}");
+    let stopped = || info.lock().unwrap().state == "stopped";
+    let fail = |e: String| {
+        let mut i = info.lock().unwrap();
+        if i.state != "stopped" {
+            i.state = "failed".into();
+            i.error = Some(e);
+        }
+    };
+    for attempt in 0.. {
+        let mut cmd = Command::new(cf);
+        cmd.args(["tunnel", "--no-autoupdate"]);
+        match &named {
+            Some(n) => {
+                cmd.args(["run", "--url", &origin, &n.name]);
+            }
+            None => {
+                cmd.args(["--url", &origin]);
+            }
+        }
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+        let err = {
+            // stop() marks the tunnel stopped, then takes the child: checked under the slot's lock, a child started
+            // after that is ended here rather than left running
+            let mut s = slot.lock().unwrap();
+            if stopped() {
+                return;
+            }
+            let mut c = match cmd.spawn() {
+                Ok(c) => c,
+                Err(e) => return fail(format!("cloudflared: {e}")),
+            };
+            info.lock().unwrap().pid = Some(c.id());
+            let err = c.stderr.take().unwrap();
+            *s = Some(c);
+            err
+        };
+        // cloudflared logs to stderr: the quick tunnel's URL, then "Registered tunnel connection"
+        let (mut err_line, mut last) = (String::new(), String::new());
+        for line in BufReader::new(err).lines().map_while(Result::ok) {
+            let mut i = info.lock().unwrap();
+            if i.url.is_none() && named.is_none() {
+                if let Some(u) = quick_url(&line) {
+                    i.url = Some(u);
+                }
+            }
+            if line.contains("Registered tunnel connection") {
+                if let Some(n) = &named {
+                    i.url = Some(format!("https://{}", n.hostname));
+                }
+                if i.url.is_some() && i.state == "starting" {
+                    i.state = "up".into();
+                }
+            }
+            if line.contains(" ERR ") {
+                err_line = line.chars().take(400).collect();
+            }
+            if !line.trim().is_empty() {
+                last = line.chars().take(400).collect();
+            }
+        }
+        // ended (its stderr closed): reaped here unless stop() already took it
+        if let Some(mut c) = slot.lock().unwrap().take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        let error = cf_exit_error(&err_line, &last);
+        let came_up = info.lock().unwrap().state == "up";
+        match cf_retry_delay(attempt).filter(|_| named.is_none() && !came_up) {
+            Some(d) => {
+                {
+                    let mut i = info.lock().unwrap();
+                    if i.state == "stopped" {
+                        return;
+                    }
+                    i.url = None;
+                    i.pid = None;
+                    i.error = Some(format!("{error} (asking again in {} s)", d.as_secs()));
+                }
+                let end = Instant::now() + d;
+                while Instant::now() < end {
+                    if stopped() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+            None => return fail(error),
+        }
     }
 }
 
@@ -356,7 +422,7 @@ impl Tunnel {
     pub fn adopt(kind: Kind, port: u16, url: String) -> Tunnel {
         let reach = if kind == Kind::Tailscale { "tailnet" } else { "public" };
         let info = Arc::new(Mutex::new(TunnelInfo { kind, state: "up".into(), url: Some(url), error: None, reach: reach.into(), pid: None, adopted: true }));
-        Tunnel { info, child: None, ts_port: Some(port) }
+        Tunnel { info, child: Arc::default(), ts_port: Some(port) }
     }
 
     /// Lets an adopted mapping outlive this server (shutdown): it stays in tailscaled
@@ -375,5 +441,20 @@ mod tests {
         assert_eq!(super::quick_url(l).as_deref(), Some("https://brave-lion-river-cloud.trycloudflare.com"));
         assert_eq!(super::quick_url("INF Requesting new quick Tunnel on trycloudflare.com..."), None);
         assert_eq!(super::quick_url("https://api.trycloudflare.com"), None);
+    }
+
+    #[test]
+    fn a_refused_quick_tunnel_is_asked_for_again_then_given_up() {
+        let delays: Vec<_> = (0..).map_while(super::cf_retry_delay).map(|d| d.as_secs()).collect();
+        assert_eq!(delays, [1, 2, 4, 8]);
+        assert_eq!(delays.len() as u32 + 1, super::CF_QUICK_ATTEMPTS);
+    }
+
+    #[test]
+    fn says_why_cloudflared_exited() {
+        let refused = "quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed";
+        assert_eq!(super::cf_exit_error("", refused), format!("cloudflared exited: {refused}"));
+        assert_eq!(super::cf_exit_error("2026-12-16T08:08:33Z ERR failed to connect", refused), "2026-12-16T08:08:33Z ERR failed to connect");
+        assert_eq!(super::cf_exit_error("", ""), "cloudflared exited");
     }
 }
