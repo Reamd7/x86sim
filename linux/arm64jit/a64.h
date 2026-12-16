@@ -201,6 +201,8 @@ constexpr u32 kSwiftTypeSvc = 0xfffc;
 // "svc #0xfffb" / "#0xfffa": dyld_sim's loaded-loader scans (dyldsim.cpp), substituted by MemoryReadCode.
 constexpr u32 kDyldScanSvcA = 0xfffb, kDyldScanSvcB = 0xfffa;
 std::optional<u32> dyld_scan_read_code(u64 a);
+// "svc #0xfff8": dyld_sim's findImageMappedAt loader scan (dyldsim.cpp), substituted by MemoryReadCode.
+constexpr u32 kDyldFindSvc = 0xfff8;
 // "svc #0xfff0": Speed 31, entry of libate's at_encoder_decompress_texels (astc.cpp), substituted by MemoryReadCode.
 constexpr u32 kAstcSvc = 0xfff0;
 // "svc #0xffef" / "#0xffee": Speed 32, entries of libcompression's compression_decode_buffer / lzfse_decode_buffer
@@ -220,6 +222,7 @@ void emit_stub(uint32_t *at, u32 index);  // writes "svc #index; ret" at a guest
 void boundary_init();
 void dyld_sim_patches(u64 slide);  // dyldsim.cpp: native shortcuts in dyld_sim (after mapping, before it runs)
 void dyld_scan_step(GuestThread &t, bool loop_b);
+void dyld_find_step(GuestThread &t);
 void astc_step(GuestThread &t);
 void lzfse_step(GuestThread &t, bool lzfse_entry);
 void lzfse_stream_step(GuestThread &t, u32 swi);

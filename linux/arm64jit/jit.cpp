@@ -1178,6 +1178,7 @@ void GuestThread::CallSVC(uint32_t swi) {
     if (swi == kSwiftConfSvc) { swiftconf_step(*this); return; }
     if (swi == kSwiftConfVerifySvc) { swiftconf_verify(*this); return; }
     if (swi == kDyldScanSvcA || swi == kDyldScanSvcB) { dyld_scan_step(*this, swi == kDyldScanSvcB); return; }
+    if (swi == kDyldFindSvc) { dyld_find_step(*this); return; }
     if (swi == kSwiftTypeSvc) { swifttype_step(*this); return; }
     if (swi == kAstcSvc) { astc_step(*this); return; }
     if (swi == kLzfseSvcA || swi == kLzfseSvcB) { lzfse_step(*this, swi == kLzfseSvcB); return; }
