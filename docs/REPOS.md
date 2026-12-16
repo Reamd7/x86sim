@@ -63,6 +63,30 @@ releases, which that xtool branch downloads) with its `llvm-project`, and dynarm
 `fmt`, `mcl`, `oaknut`, `robin-map`, `xbyak`, `zycore-c`, `zydis`): darlinghq/dynarmic is a fork of ours and its
 `.gitmodules` still names those x86sim copies, so upstream Darling's recursive clone needs them.
 
+One fork is not a submodule: **`mesa`** (`git@github.com:x86sim/mesa.git`, default branch `x86sim`), Mesa's
+Dozen driver (Vulkan on Direct3D 12, `src/microsoft/vulkan`), the only GPU Vulkan driver under WSL 2 (#362). Mesa's
+upstream is on freedesktop's GitLab (`https://gitlab.freedesktop.org/mesa/mesa.git`), which GitHub cannot fork, so the
+repository is a plain one: `main` mirrors upstream's `main` unchanged and `x86sim` holds our Dozen commits on top of
+upstream `2cae751`. In a local checkout `origin` is the fork and `upstream` GitLab. Nothing in this repo builds it
+yet; a WSL 2 host builds the Vulkan driver alone and points the loader at it:
+
+```sh
+meson setup build --prefix=$PWD/install --buildtype=release -Dvulkan-drivers=microsoft-experimental \
+  -Dgallium-drivers= -Dplatforms= -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dglx=disabled -Degl=disabled \
+  -Dgbm=disabled -Dllvm=disabled -Dmicrosoft-clc=disabled -Dvalgrind=disabled -Dlibunwind=disabled \
+  -Dvulkan-layers= -Dtools= -Dbuild-tests=false
+ninja -C build install
+# for the boot (and the hub that boots phones): mtlvk then lists Dozen as a GPU
+export VK_ADD_DRIVER_FILES=$PWD/install/share/vulkan/icd.d/dzn_icd.x86_64.json LD_LIBRARY_PATH=/usr/lib/wsl/lib \
+  dzn_enable_8bit_loads_stores=true
+```
+
+Mesa's own rules for AI-written code apply to its commits, not this repo's (Mesa's `AGENTS.md` and
+`docs/submittingpatches.rst`): the trailer is `Generated-by: LLM` (or `Assisted-by: LLM`), never `Co-Authored-By` and
+never the model's name. An agent never opens a merge request or comments on Mesa's GitLab; sending a change upstream
+is a person's own submission, in their own words. Several Mesa drivers (Asahi, Nouveau, Panfrost, Imagination,
+Intel's `jay` compiler) take no AI-written changes at all.
+
 ## Commits on `x86sim`
 
 The lists below are the first commits of each fork's `x86sim` branch, kept for orientation; the branches have many
@@ -99,6 +123,12 @@ this repo the commits it pins.
 ### darling-libkqueue
 - `42ba5e2` EVFILT_SOCK: socket filter driven by libsystem_kernel connect/shutdown hooks (ports willi/darling-libkqueue#5)
 - `722099d` Machport/vnode filters, knote locking and sim exports for kevent workloops
+
+### mesa
+- `a9f53aa0e11` dzn: expose demote, terminate, workgroup memory zeroing and the Vulkan memory model
+- `321c2cabfc0` dzn: image robustness and VK_EXT_robustness2's nullDescriptor
+- `158034132ee` dzn: VK_EXT_extended_dynamic_state and VK_EXT_extended_dynamic_state2
+- `0f25e274ec5` dzn: keep the driver's compiled pipeline states on disk
 
 ### Others (one commit each)
 - darling-iokitd `6484b92` IOKit: IOProviderClass matching, IOServiceGetMatchingService, EGL default display for IOSurface
