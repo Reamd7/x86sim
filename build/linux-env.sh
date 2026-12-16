@@ -1,6 +1,7 @@
 # x86Sim: sourced by build/mac-env.sh: the simulator-side binaries are built on Linux. Xcode's command names work:
 # mac() runs them locally with
-# build/linux-bin first in PATH, where xcrun/codesign/lipo/plutil map to Linux clang + ld64.lld and the SDKs in sdks/.
+# build/linux-bin first in PATH, where xcrun/codesign/lipo/plutil/dsymutil map to Linux clang + ld64.lld, LLVM and the SDKs
+# in sdks/.
 #   SDK_IOS / SDK_MAC   the Apple SDKs (make sdks: x86sim dev setup sdks, or from Xcode; never committed)
 #   SIMCC / SIMCC_ARM64 arm64 iOS simulator (min 17.0); MACCC macOS x86_64 (min 10.15, simhost)
 # Sourced by hand (`. build/linux-env.sh`) it finds its own checkout (bash, or the checkout of the current folder);

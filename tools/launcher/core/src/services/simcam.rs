@@ -298,7 +298,7 @@ fn produce(srv: &Server, sh: &Shared, shape: &Shape, id: u64) {
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
-                srv.update(|st| st.error = Some(format!("ffmpeg: {e}")));
+                srv.update(|st| st.error = Some(crate::hosttools::missing("ffmpeg").unwrap_or_else(|| format!("ffmpeg: {e}"))));
                 publish(sh, shape.black());
                 std::thread::sleep(Duration::from_secs(2));
                 continue;

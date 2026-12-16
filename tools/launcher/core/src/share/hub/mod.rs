@@ -79,7 +79,10 @@ pub struct Hub {
     darling: Arc<Mutex<Darling>>,
     /// Setup's Apple's simulator parts step (optional): the parts taken from a file on this machine (issue #312)
     applesim: Arc<Mutex<Darling>>,
-    checks: Arc<Mutex<(Option<Vec<crate::setup::Check>>, bool)>>,
+    /// Setup's install of the host programs its check misses (hosttools::install_missing)
+    tools: Arc<Mutex<Darling>>,
+    /// Setup's checks and what installing their missing programs takes; whether they are being made
+    checks: Arc<Mutex<(Option<(Vec<crate::setup::Check>, crate::hosttools::Plan)>, bool)>>,
     pools_busy: Arc<Mutex<HashSet<String>>>,
     /// messages for the page's toasts, numbered
     msgs: Arc<Msgs>,
@@ -665,25 +668,17 @@ fn route(srv: &Arc<Server>, req: &mut Req, g: &Grant, seg: &[&str]) -> Answer {
                     if !local_browser(req, g) {
                         return err(403, "from this machine's own browser only");
                     }
-                    let mut d = hub.darling.lock().unwrap();
-                    if d.installing {
-                        return ok(json!({"installing": true}));
-                    }
-                    d.installing = true;
-                    d.result = None;
-                    d.line.clear();
-                    let dl = hub.darling.clone();
-                    let checks = hub.checks.clone();
-                    std::thread::spawn(move || {
-                        let say = |s: &str| dl.lock().unwrap().line = s.to_string();
-                        let r = crate::setup::install_darling(&say).map_err(|e| format!("{e:#}"));
-                        let mut g = dl.lock().unwrap();
-                        g.result = Some(r);
-                        g.installing = false;
-                        drop(g);
-                        checks.lock().unwrap().0 = None;
-                    });
+                    run_step(hub, &hub.darling, crate::setup::install_darling);
                     ok(json!({"installing": true}))
+                }
+                // the host programs the check misses, with pkexec: the password dialog shows on this machine's screen,
+                // so this machine's own browser only (never a share link, a tunnel or the tailnet)
+                "tools" => {
+                    if !local_browser(req, g) {
+                        return err(403, "from this machine's own browser only");
+                    }
+                    run_step(hub, &hub.tools, |say| crate::hosttools::install_missing(false, say).map(|_| ()));
+                    ok(json!({}))
                 }
                 // Apple's simulator parts (Setup, optional) from an Xcode.xip, Xcode.app or XcodeSystemResources.pkg on
                 // this machine (it reads the file named: this machine's own browser only)
@@ -698,22 +693,7 @@ fn route(srv: &Arc<Server>, req: &mut Req, g: &Grant, seg: &[&str]) -> Answer {
                     if !p.exists() {
                         return err(400, format!("{} isn't there", p.display()));
                     }
-                    let mut a = hub.applesim.lock().unwrap();
-                    if a.installing {
-                        return ok(json!({}));
-                    }
-                    *a = Darling { installing: true, ..Default::default() };
-                    drop(a);
-                    let (st, checks) = (hub.applesim.clone(), hub.checks.clone());
-                    std::thread::spawn(move || {
-                        let mut say = |s: &str| st.lock().unwrap().line = s.to_string();
-                        let r = crate::applesim::extract(&p, &[], &mut say).map_err(|e| format!("{e:#}"));
-                        let mut g = st.lock().unwrap();
-                        g.result = Some(r);
-                        g.installing = false;
-                        drop(g);
-                        checks.lock().unwrap().0 = None;
-                    });
+                    run_step(hub, &hub.applesim, move |say| crate::applesim::extract(&p, &[], &mut |s| say(s)));
                     ok(json!({}))
                 }
                 "runtime" => {
@@ -913,6 +893,22 @@ fn refresh_catalogue(hub: &Hub, refresh: bool) {
     });
 }
 
+/// Runs a setup step on a thread (unless it already runs): its lines and result in `st`, the checks made again after
+fn run_step(hub: &Hub, st: &Arc<Mutex<Darling>>, f: impl FnOnce(&dyn Fn(&str)) -> anyhow::Result<()> + Send + 'static) {
+    let mut s = st.lock().unwrap();
+    if s.installing {
+        return;
+    }
+    *s = Darling { installing: true, ..Default::default() };
+    drop(s);
+    let (st, checks) = (st.clone(), hub.checks.clone());
+    std::thread::spawn(move || {
+        let r = f(&|s: &str| st.lock().unwrap().line = s.to_string()).map_err(|e| format!("{e:#}"));
+        *st.lock().unwrap() = Darling { result: Some(r), ..Default::default() };
+        checks.lock().unwrap().0 = None;
+    });
+}
+
 fn refresh_checks(hub: &Hub) {
     let c = hub.checks.clone();
     {
@@ -923,7 +919,7 @@ fn refresh_checks(hub: &Hub) {
         g.1 = true;
     }
     std::thread::spawn(move || {
-        let v = crate::setup::checks();
+        let v = (crate::setup::checks(), crate::hosttools::plan());
         *c.lock().unwrap() = (Some(v), false);
     });
 }
@@ -1016,9 +1012,14 @@ fn setup_view(hub: &Hub) -> Value {
     let applesim = json!({"ok": parts.is_none(), "problem": parts, "taking": ap.installing, "line": ap.line, "error": ap.result.as_ref().and_then(|r| r.as_ref().err()),
         "detail": match (crate::applesim::version(), crate::applesim::origin()) { (Some(v), Some(o)) => format!("CoreSimulator {v} · {o}"), _ => String::new() }});
     drop(ap);
+    let (checks, plan) = checks.unzip();
+    let t = hub.tools.lock().unwrap();
+    let tools = json!({"plan": plan, "installing": t.installing, "line": t.line, "error": t.result.as_ref().and_then(|r| r.as_ref().err())});
+    drop(t);
     json!({
         // Darling and the simulator parts have steps of their own
         "checks": checks.map(|c| c.into_iter().filter(|c| c.name != "Darling" && c.name != "Apple's simulator parts").collect::<Vec<_>>()),
+        "tools": tools,
         "applesim": applesim,
         "darling": {"ready": ready, "outdated": matches!(ds, crate::setup::DarlingState::Outdated { .. }), "detail": detail, "tip": tip,
             "can_install": crate::setup::appimage().is_some(), "installing": d.installing, "line": d.line,

@@ -69,6 +69,8 @@ pub mod health;
 pub mod hid;
 pub mod host;
 pub mod hostcheck;
+/// The host programs x86Sim runs: one table for Setup's check, dev status and their install (hosttools.rs)
+pub mod hosttools;
 /// Screen compare: a device's screen or a PNG against a baseline, with tolerance, threshold and masks
 pub mod compare;
 /// the configuration cli/lib/config.sh settles

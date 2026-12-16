@@ -35,7 +35,7 @@ fn terse(d: &str) -> String {
 }
 
 fn icon_of(id: &str) -> &'static str {
-    match id { "packages" => "terminal", "swift" => "code", "xtool" | "swiftbuild" => "hammer", "sdk" | "sysroot" => "apple", "cocoapods" => "package", "tools" => "wrench", _ => "smartphone" }
+    match id { "packages" => "terminal", "swift" => "code", "xtool" | "swiftbuild" => "hammer", "sdk" | "sysroot" => "apple", "cocoapods" | "programs" => "package", "tools" => "wrench", _ => "smartphone" }
 }
 
 #[component]
@@ -95,6 +95,7 @@ pub fn Develop() -> Element {
                                 ("swiftbuild", s) if s != "ok" => rsx! { Tip { text: "Swift Build for Xcode projects · 220 MB", button { class: btn_cls, "aria-label": "Install {name}", onclick: move |_| start("swiftbuild".into(), json!({})), Icon { name: "download" } "Install" } } },
                                 (i, s) if s != "ok" && tools.iter().any(|t| t == i) => rsx! { button { class: btn_cls, "aria-label": if s2 == "stale" { format!("Update {name}") } else { format!("Install {name}") }, onclick: move |_| start(i2.clone(), json!({})), Icon { name: "download" } if s2 == "stale" { "Update" } else { "Install" } } },
                                 ("device", s) if s != "ok" && fix.contains("account login") => rsx! { Tip { text: "Settings › Apple Account", button { class: "btn outline sm", onclick: move |_| go(crate::Route::Settings {}), Icon { name: "log-in" } "Sign in" } } },
+                                ("programs", "warn") => rsx! { Tip { text: "Setup › This computer", button { class: "btn outline sm", "aria-label": "Install {name} in Setup", onclick: move |_| go(crate::Route::Setup {}), Icon { name: "package" } "Install" } } },
                                 ("packages", "missing") => { let f = fix.clone(); rsx! { Tip { text: fix.clone(), button { class: "btn outline sm", onclick: move |_| copy(f.clone()), Icon { name: "copy" } "Copy command" } } } }
                                 _ => rsx! {},
                             }
