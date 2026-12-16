@@ -492,34 +492,60 @@ impl Mirror {
         };
         // SAFETY: the GPU buffer's `len` bytes; the host pages are written only through raw stores below.
         let gpu = unsafe { std::slice::from_raw_parts(c.as_ptr() as *const u8, self.len) };
-        let host = self.ptr as *mut u8;
-        let mut at = 0;
-        while at < self.len {
-            let end = (at + MIRROR_CHUNK).min(self.len);
-            let (g, s) = (&gpu[at..end], &mut sent[at..end]);
-            if g != &*s {
-                // Within a changed chunk only the 4-byte words the GPU changed are stored: the guest's CPU may have
-                // written the chunk's other bytes while the command buffer ran (shared memory keeps both writers'
-                // bytes), and a whole-chunk copy would put the snapshot's back over them. As fast as the copy.
-                let mut i = 0;
-                while i + 4 <= g.len() {
-                    let w = u32::from_ne_bytes(g[i..i + 4].try_into().unwrap());
-                    if w != u32::from_ne_bytes(s[i..i + 4].try_into().unwrap()) {
-                        // SAFETY: `at + i..at + i + 4` lies inside the host mapping's `len` bytes.
-                        unsafe { std::ptr::write_unaligned(host.add(at + i) as *mut u32, w) };
-                    }
-                    i += 4;
-                }
-                for j in i..g.len() {
-                    if g[j] != s[j] {
-                        // SAFETY: `at + j` lies inside the host mapping's `len` bytes.
-                        unsafe { *host.add(at + j) = g[j] };
-                    }
-                }
-                s.copy_from_slice(g);
-            }
-            at = end;
+        // x86Sim: a full-screen surface (the 1206x2622 iPhone screen: 12.7 MB) took ~3.4 ms on one core, at every
+        // frame, before the frame's completion could go out; the work is memory bound (read the GPU's copy and the
+        // snapshot, store what changed), so a large mirror is split across threads, at chunk boundaries.
+        let parts = if self.len >= MIRROR_PAR_MIN { *MIRROR_THREADS } else { 1 };
+        if parts <= 1 {
+            to_host_range(gpu, &mut sent, self.ptr);
+            return;
         }
+        let per = self.len.div_ceil(parts).next_multiple_of(MIRROR_CHUNK);
+        std::thread::scope(|sc| {
+            for (k, (g, s)) in gpu.chunks(per).zip(sent.chunks_mut(per)).enumerate() {
+                let host = self.ptr + k * per;
+                sc.spawn(move || to_host_range(g, s, host));
+            }
+        });
+    }
+}
+
+/// x86Sim: mirrors of at least this many bytes are copied back on several threads (`MTLVK_MIRROR_THREADS`, default 4)
+const MIRROR_PAR_MIN: usize = 2 << 20;
+static MIRROR_THREADS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+    std::env::var("MTLVK_MIRROR_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(4).clamp(1, 16)
+});
+
+/// `Mirror::to_host` for one range: `gpu` the GPU's copy, `sent` the snapshot of the same bytes, `host` their address
+/// in the host mapping. Only the chunks that changed, and within them only the changed 4-byte words, are stored.
+fn to_host_range(gpu: &[u8], sent: &mut [u8], host: usize) {
+    let host = host as *mut u8;
+    let mut at = 0;
+    while at < gpu.len() {
+        let end = (at + MIRROR_CHUNK).min(gpu.len());
+        let (g, s) = (&gpu[at..end], &mut sent[at..end]);
+        if g != &*s {
+            // Within a changed chunk only the 4-byte words the GPU changed are stored: the guest's CPU may have
+            // written the chunk's other bytes while the command buffer ran (shared memory keeps both writers'
+            // bytes), and a whole-chunk copy would put the snapshot's back over them. As fast as the copy.
+            let mut i = 0;
+            while i + 4 <= g.len() {
+                let w = u32::from_ne_bytes(g[i..i + 4].try_into().unwrap());
+                if w != u32::from_ne_bytes(s[i..i + 4].try_into().unwrap()) {
+                    // SAFETY: `at + i..at + i + 4` lies inside this range of the host mapping.
+                    unsafe { std::ptr::write_unaligned(host.add(at + i) as *mut u32, w) };
+                }
+                i += 4;
+            }
+            for j in i..g.len() {
+                if g[j] != s[j] {
+                    // SAFETY: `at + j` lies inside this range of the host mapping.
+                    unsafe { *host.add(at + j) = g[j] };
+                }
+            }
+            s.copy_from_slice(g);
+        }
+        at = end;
     }
 }
 
