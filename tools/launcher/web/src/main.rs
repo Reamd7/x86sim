@@ -158,6 +158,8 @@ fn Root(me: Me) -> Element {
         }
         let mut seen = 0u64;
         let mut first = true;
+        // the version of the server this page came from
+        let mut version: Option<String> = None;
         // a hidden tab asks every 30 s (#308: each answer is a look at every process on the host); still often enough
         // that the hub stays "in use" (its upkeep runs) and its messages wait for the tab
         let mut idle = 0u32;
@@ -170,6 +172,16 @@ fn Root(me: Me) -> Element {
             }
             idle = 0;
             if let Ok(s) = api::get::<HubState>(&format!("/api/hub/state?after={seen}")).await {
+                // another version's server took over (an update's Restart, or x86sim serve started again from another
+                // build): its page, not this one, which would keep the old version's UI until the window is reopened
+                match &version {
+                    Some(v) if *v != s.update.version => {
+                        let _ = api::window().location().reload();
+                        return;
+                    }
+                    None => version = Some(s.update.version.clone()),
+                    _ => {}
+                }
                 if !first {
                     for m in &s.messages {
                         toast(m.text.clone());
