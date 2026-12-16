@@ -74,7 +74,7 @@ phone) from the hub's Setup page; see [docs/RELEASE.md](RELEASE.md). From source
    ```
    Then **get the iOS 27.2 runtime** straight from Apple (about 8 GB download, ~30 GB unpacked):
    ```sh
-   cli/x86sim runtime list            # iOS 27.x runtimes in Apple's catalogue
+   cli/x86sim runtime list            # iOS 26.x and 27.x runtimes in Apple's catalogue
    cli/x86sim runtime fetch 24B8117   # iOS 27.2 -> runtimes/ios-27.2-24B8117-arm64/
    echo ios-27.2-24B8117-arm64 > var/device-a64/runtime
    ```
@@ -338,3 +338,12 @@ install's `~/.cache/x86sim/jc-<build>`; each dir adds every program's newest pro
     T=cli/libexec/arm64/training-24B8117.x86t
     tools/launcher/target/release/x86sim aot --jc ~/scratch/x86sim/jc-24B8117 export-training \
         --out $T --merge $T ~/.cache/x86sim/jc-24B8117
+
+The file names each block by the file that holds it and its offset there: a dyld cache image by its install path, a
+placed Mach-O by its placement key, and only libarm64jit's libsystem stubs by address. The planner places the blocks
+with the install's own cache and placement table (core `aot::shipped_texts`), dropping those of a file it lacks. iOS
+26.x needs this: its dyld cache is built on each machine, and the cache's UUID differs per install and Darling build
+(26.0's records each dylib's inode; 26.5's libsystem placeholders are made from Darling's exports), while each dylib's
+code stays at the same offset. Profiles are keyed by the UUID of the cache they ran on, so when the runtime's cache has
+been rebuilt since, export with that cache: `--cache DIR` (a copy of its `com.apple.dyld` dir). Files written before
+this (`X86TRN01`, by absolute address for one cache UUID) are still read; Apple's iOS 27 caches are the same everywhere.

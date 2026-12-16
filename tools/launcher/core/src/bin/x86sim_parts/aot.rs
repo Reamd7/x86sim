@@ -63,7 +63,7 @@ const USAGE: &str = "usage: x86sim aot [--jc DIR] [--device D] COMMAND [--json]
                           the device's phone; start returns once it is starting (--wait S: at a host limit, wait up
                           to S s for room; `x86sim wait home` waits for its home screen)
   config [KEY VALUE] | translator | check [--no-aot] | setup check|install-darling|link-runtime DIR|done
-  app install APP... | app prune [DATA_DIR] | app drain | maintain | gc | export-training [--out F]
+  app install APP... | app prune [DATA_DIR] | app drain | maintain | gc | export-training [--out F] [--cache DIR]
 D: a device's folder, name or path; --jc: another cache dir";
 
 fn run(mut args: Vec<String>) -> Result<()> {
@@ -244,18 +244,22 @@ fn run(mut args: Vec<String>) -> Result<()> {
             let _l = aot::Lock::acquire(&aot::jc_lock_path(&p), "the AOT cache")?;
             println!("{}", x86sim_core::appcache::collect(&p, &cfg, true)?);
         }
-        // export-training [--out FILE] [--merge FILE]... [DIR...]: the shipped training file from this cache dir's
-        // profiles (and DIRs), with earlier training files folded in
+        // export-training [--out FILE] [--merge FILE]... [--cache DIR] [DIR...]: the shipped training file from this cache
+        // dir's profiles (and DIRs), with earlier training files folded in. --cache: the dyld cache dir the profiles were
+        // recorded on, when the runtime's has been rebuilt since (iOS 26.x: profiles are keyed by the cache's UUID)
         "export-training" => {
             let out = take(&mut args, "--out").map(PathBuf::from).or_else(|| aot::shipped_training(&p)).context("no output path")?;
             let mut merge = vec![];
             while let Some(f) = take(&mut args, "--merge") {
                 merge.push(PathBuf::from(f));
             }
+            let cache = match take(&mut args, "--cache") {
+                Some(d) => x86sim_core::dyldcache::Cache::open_dir(std::path::Path::new(&d))?,
+                None => x86sim_core::dyldcache::Cache::open(&cfg.runtime_root)?,
+            };
             let mut dirs: Vec<PathBuf> = args.iter().map(PathBuf::from).collect();
             dirs.push(p.jc.clone());
-            let uuid = x86sim_core::dyldcache::Cache::open(&cfg.runtime_root)?.uuid_hex();
-            let n = x86sim_core::hot::write_shipped(&dirs, &uuid, &out, &merge)?;
+            let n = x86sim_core::hot::write_shipped(&dirs, &cache.uuid_hex(), &aot::shipped_texts(&p, &cache), &out, &merge)?;
             println!("{n} blocks -> {} ({:.1} MB)", out.display(), std::fs::metadata(&out)?.len() as f64 / 1e6);
             return Ok(());
         }

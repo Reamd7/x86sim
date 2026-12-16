@@ -331,9 +331,11 @@ does the same).
   (MCP `phone_park`, `x86sim limits park NAME`, the hub). A parked device stays its holder's until a take waits:
   then it is reset and handed over. A free member can be stopped for another device's boot when the host is at its
   device limit; the next take that waits boots it again.
-- **Reset on release** (`--reset` at take or release): `apps` (default: uninstall the apps installed during the
-  lease, with their data, then Home), `restart` (a fresh boot), `erase` (re-cloned from the template), `none`. Each
-  also puts the device back in portrait and in the template's appearance (light unless it was made dark). A reset
+- **Reset on release** (`--reset` at take or release): `apps` (default: uninstall every app the template does not
+  have, with their data, then Home, including apps left by an earlier lease), `restart` (a fresh boot),
+  `erase` (re-cloned from the template), `none`. If the template is gone, `apps` keeps the apps present at take.
+  If the template exists but its app list cannot be read in full, the reset fails before removing apps.
+  Each reset also puts the device back in portrait and in the template's appearance (light unless it was made dark). A reset
   that fails says why in the member's note (`pool status`); one that left no device (a re-clone that failed) marks
   the member `broken`: it is never handed out, `pool prune` drops it and `pool up N` makes it again.
 - **Taking**: a take hands out a free member at its home screen whose input and SpringBoard answer. With `--wait`
@@ -360,8 +362,10 @@ does the same).
   swaps the new folder in, and has the member's Darling prefix set up anew at its next boot.
 - **Growing and repairing**: `pool up N` makes the members that are missing (a half-made folder too: what still runs
   of it is stopped first) and boots those that are off; one whose boot fails is left off with why in its note, the
-  next one is booted, and `pool up` exits 1 at the end. `--no-boot` makes them and boots none (a take that waits boots
-  one). `pool prune [--dry-run] [--force]` drops the members that are no device any more, with what is left of them.
+  next one is booted, and `pool up` exits 1 at the end. `--no-boot` creates missing members without starting them.
+  A fresh `<pool>-template` still boots to the home screen once and stops before cloning, even for `pool up 0`.
+  A later `pool take --wait S` can boot a member. `pool prune [--dry-run] [--force]` drops the members that are
+  no device any more, with what is left of them.
 - **Memory**: `pool up` boots a device only while available memory stays above a reserve (3 GB, `--reserve-mb`)
   after the measured cost of one device; it stops short rather than risk the out-of-memory killer (`--force`).
 - **KSM**: pool devices opt in to kernel same-page merging (`PR_SET_MEMORY_MERGE`, no root). KSM itself is off

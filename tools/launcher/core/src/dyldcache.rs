@@ -46,7 +46,8 @@ impl Cache {
         Self::open_dir(&Self::cache_dir(runtime_root))
     }
 
-    pub(crate) fn open_dir(dir: &Path) -> Result<Cache> {
+    /// The cache in `dir` (its main file and subcaches)
+    pub fn open_dir(dir: &Path) -> Result<Cache> {
         let main = dir.join(CACHE_NAME);
         let mut paths = vec![main.clone()];
         let mut subs: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -103,6 +104,19 @@ impl Cache {
         let paths = crate::macho::exports(trie)?;
         let Some((_, index)) = paths.iter().find(|(name, _)| name == path) else { return Some(false) };
         Some(self.images.get(usize::try_from(*index).ok()?)?.path == target)
+    }
+
+    /// Each image's __TEXT, which holds its code: (install path, start, end). A dylib's code keeps its offset from the
+    /// image's start in every cache built from it, where the cache's UUID and its images' addresses need not (iOS 26.x
+    /// caches are built on each machine): shipped training names blocks by image and offset (aot::shipped_texts).
+    pub fn texts(&self) -> Vec<(String, u64, u64)> {
+        self.images
+            .iter()
+            .filter_map(|i| {
+                let t = self.header(i)?.segments.into_iter().find(|s| s.name == "__TEXT")?;
+                Some((i.path.clone(), t.vmaddr, t.vmaddr + t.vmsize))
+            })
+            .collect()
     }
 
     pub fn header(&self, img: &CacheImage) -> Option<Header> {

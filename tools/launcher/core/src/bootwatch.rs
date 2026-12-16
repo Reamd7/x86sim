@@ -10,9 +10,12 @@
 //!     message or wakeup, a fresh device's LaunchServices database).
 //!
 //! Both clocks (no CPU, no new process) run at a tenth of their speed while the host is loaded (its 1-minute load at
-//! least its CPUs: runnable and disk-waiting tasks both count, crate::limits::load1): a phone waiting on a page read or
-//! for a CPU there is not stalled (#451). A stall is declared only when the host has spare CPU, or after ten times the
-//! wait.
+//! least its CPUs: runnable and disk-waiting tasks both count, crate::limits::load1) or the phone waits on its disk
+//! (`waiting`): a phone waiting on a page read or for a CPU there is not stalled (#451). A stall is declared only when
+//! the host has spare CPU and the phone is not waiting on disk, or after ten times the wait. The phone's own disk
+//! wait matters on an idle host: a boot whose pages are not in the page cache (the first one after its runtime's
+//! dyld cache was built: the new cache's ~4 GB are not all in the page cache, and no prefetch record covers them yet)
+//! reads them at its scope's X86SIM_IO_MAX cap (40 MB/s), launchd_sim alone in page reads at no CPU for 30 s (#592).
 //!
 //! At home, its input must come up too (health.rs: the input socket answers and its SimulatorHID is there: Apple's
 //! or x86Sim's own registered with host/indigohid) within `A64_INPUT_WAIT` s (default 60); a phone that reached home with input that never came up (about
@@ -28,6 +31,8 @@ use std::time::{Duration, Instant};
 /// the phone's CPU % (all its processes) under which it counts as idle (A64_STALL_IDLE_CPU)
 const IDLE_CPU: f64 = 5.0;
 const GRACE_S: f64 = 20.0;
+/// the share of the time (%, the scope's io.pressure "some avg10") from which a phone counts as waiting on its disk
+const IO_BOUND: f64 = 25.0;
 const POLL: Duration = Duration::from_secs(5);
 
 fn env_s(name: &str, default: f64) -> f64 {
@@ -98,6 +103,14 @@ fn judge(uptime: f64, framed: bool, idle_for: f64, still_for: f64, lim: &Limits)
     None
 }
 
+/// The phone (its boot's state dir `st`) is waiting, not idle: the host is loaded (#451: a page read or a CPU there
+/// takes long), or some process of the phone waited on disk at least IO_BOUND % of the last 10 s (#592: reading at its
+/// scope's IO cap; a hung boot waits on locks and messages, not on the disk). The watchdog's clocks run at a tenth
+/// then, and the pool's and hub's first-boot check (crate::instance::first_boot_stalled) leaves the retry to it.
+pub(crate) fn waiting(st: &Path) -> bool {
+    crate::limits::load1() >= crate::limits::nproc() as f64 || crate::oom::io_pressure(st).is_some_and(|p| p >= IO_BOUND)
+}
+
 /// At home: home, once its input is up (or the phone has none by design); else stalled
 fn home_input(inst: &Instance) -> Verdict {
     match crate::health::wait_input(inst, Duration::from_secs_f64(env_s("A64_INPUT_WAIT", 60.0))) {
@@ -141,8 +154,8 @@ pub fn watch(inst: &Instance, test: bool) -> Verdict {
             boot = Some(b);
             framed = framed || lit_frame(inst, b - 2.0);
             // the first poll has no CPU figure yet (sampled between polls)
-            let loaded = crate::limits::load1() >= crate::limits::nproc() as f64;
-            now += last.elapsed().as_secs_f64() / if loaded { 10.0 } else { 1.0 };
+            let slow = waiting(&st.state_dir);
+            now += last.elapsed().as_secs_f64() / if slow { 10.0 } else { 1.0 };
             last = Instant::now();
             for p in &st.procs {
                 if seen.insert(p.comm.clone()) {

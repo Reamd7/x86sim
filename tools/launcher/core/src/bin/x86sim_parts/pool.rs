@@ -9,7 +9,8 @@ const USAGE: &str = "usage: x86sim pool <command> [--pool NAME] [--json]
                     make the pool N phones (clones of <pool>-template) and boot them one at a time while memory allows;
                     at a host limit it stops (--wait S: waits up to S s per phone in the boot queue for room);
                     a member whose boot fails is left off (why: status) and the next one booted (exit 1 at the end);
-                    --no-boot: make them, boot none (a take that waits boots one);
+                    --no-boot leaves new members off. A fresh template still boots once before cloning.
+                    A waiting take can boot a member.
                     --from: the template is made from a saved state (x86sim saved), its model and apps;
                     --watch: each with a paired Apple Watch (<pool>-<n>-watch, clones of <pool>-watch-template)
   take [--ttl S] [--reset none|apps|restart|erase] [--pid PID | --hold-parent] [--holder TEXT] [--wait S] [--paired-watch]
@@ -74,7 +75,7 @@ fn run(a: &mut Vec<String>) -> anyhow::Result<()> {
             if json {
                 x86sim_core::json::print(&up)?;
             } else if o.no_boot {
-                println!("{n} devices of pool {name} made (--no-boot: none booted here)");
+                println!("pool {name} prepared (target size {n}, no members started with --no-boot)");
             } else {
                 println!("{} of {n} devices of pool {name} at their home screen", up.running.len());
             }

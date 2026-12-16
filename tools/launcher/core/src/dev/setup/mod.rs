@@ -211,8 +211,8 @@ fn warn_user_tools(say: Say) {
 /// The toolchain (xtool, rcodesign, ipsw, pymobiledevice3), then the build files for the mode: the Darwin SDK from an
 /// Xcode.xip (full), or the sysroot from an iPhone / Apple's iOS update (no-xcode); CocoaPods and the Rust targets
 /// with it. `repair` rewrites the tool files other programs run (the upgrade from an older install) and re-registers
-/// the SDK into the Swift toolchain on PATH (after a toolchain swap); nothing is downloaded. Returns the exit status
-/// (1 when the SDK still needs an Xcode.xip).
+/// the SDK into the Swift toolchain on PATH (after a toolchain swap). It may fetch tools and dependencies or, in
+/// no-Xcode mode, an iOS update for the sysroot. Returns the exit status (1 when the SDK still needs an Xcode.xip).
 pub fn run_installer(mode: Option<&str>, xip: Option<&Path>, repair: bool, say: Say) -> Result<i32> {
     if let Some(x) = xip {
         anyhow::ensure!(x.is_file() || x.is_dir(), "{} is not a file or directory", x.display());

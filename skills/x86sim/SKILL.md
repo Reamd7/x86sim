@@ -297,7 +297,8 @@ CocoaPods, Carthage, XcodeGen, Tuist, React Native / Expo, Kotlin Multiplatform,
 Bevy), Capacitor / Ionic, Cordova, NativeScript, Godot, Unity. A missing piece is named with its setup command
 (`x86sim dev setup swiftbuild|cocoapods|carthage|xcodegen|tuist`). docs/BUILDING-APPS.md has the table. Signing in to
 an Apple Account (`x86sim account`) is the user's to do: there is no MCP tool for it. After an x86Sim update, a
-**Tool files** line in `dev status` means `x86sim dev setup repair` (MCP `dev_setup step=repair`; downloads nothing).
+**Tool files** line in `dev status` means `x86sim dev setup repair` (MCP `dev_setup step=repair`). Repair can download missing
+tools and dependencies. In no-Xcode mode it can also fetch an iOS update to rebuild the sysroot.
 
 ### Publishing (App Store, TestFlight, notarization): warn, stop, ask
 
