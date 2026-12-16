@@ -128,11 +128,16 @@ static uint32_t align_row(uint64_t x) { return (uint32_t)((x + 255) & ~255ull); 
 static void surfFree(Surf* s) {
 	LOG("free surface %u\n", s->id);
 	[gByID removeObjectForKey:@(s->id)];
-	if (s->nsSrc) { dispatch_source_cancel(s->nsSrc); dispatch_release(s->nsSrc); }
 	if (s->port) {
 		[gByPort removeObjectForKey:@(s->port)];
-		mach_port_mod_refs(mach_task_self(), s->port, MACH_PORT_RIGHT_RECEIVE, -1);
+		// the receive right goes in the source's cancel handler: destroyed before it, the port vanishes under a source
+		// libdispatch still monitors ("BUG in libdispatch client: mach_recv, monitored resource vanished before the
+		// source cancel handler was invoked")
+		mach_port_t port = s->port;
+		if (s->nsSrc) dispatch_source_set_cancel_handler(s->nsSrc, ^{ mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_RECEIVE, -1); });
+		else mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_RECEIVE, -1);
 	}
+	if (s->nsSrc) { dispatch_source_cancel(s->nsSrc); dispatch_release(s->nsSrc); }
 	if (s->mem) munmap(s->mem, s->mapsize);
 	if (s->values) CFRelease(s->values);
 	if (s->bulk) xpc_release(s->bulk);

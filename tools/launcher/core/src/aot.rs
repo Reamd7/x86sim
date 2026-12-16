@@ -2589,10 +2589,13 @@ mod tests {
         let prefix = t.join("a64testprefix");
         std::fs::create_dir_all(&prefix).unwrap();
         let server = t.join("darlingserver");
-        std::fs::write(&server, "#!/bin/sh\nwhile :; do sleep 0.2; done\n").unwrap();
+        // the stand-in never forks: it waits in the shell's own `read` on a pipe nobody writes. A `sleep` loop forked
+        // a copy of itself every 200 ms, with the server's name and arguments until its exec, and free_test_prefix
+        // rightly counted that copy as a server .init.pid does not name (a flaky failure)
+        std::fs::write(&server, "#!/bin/sh\nread x\n").unwrap();
         std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
         let start = || {
-            let c = Command::new(&server).args([prefix.as_os_str(), "1000".as_ref(), "1000".as_ref(), "4".as_ref(), "0".as_ref()]).spawn().unwrap();
+            let c = Command::new(&server).args([prefix.as_os_str(), "1000".as_ref(), "1000".as_ref(), "4".as_ref(), "0".as_ref()]).stdin(Stdio::piped()).spawn().unwrap();
             let t0 = std::time::Instant::now();
             while !prefix_servers(&prefix).contains(&(c.id() as i32)) {
                 assert!(t0.elapsed().as_secs() < 5, "stand-in server not found");

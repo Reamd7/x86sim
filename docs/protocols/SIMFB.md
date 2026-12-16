@@ -21,7 +21,10 @@ anyway).
 - **Backpressure.** `SFBSwapchainSwapBegin` returns only once fewer than `SIMFB_MAX_INFLIGHT` (default 1) of the
   display's presents still wait for the GPU, waiting at most `SIMFB_BEGIN_WAIT_MS` (default 100; 0 in either turns
   the wait off). Apple's render server cannot start a frame before a swapchain surface is free; without this the
-  render server queued more frames than a slow GPU could draw.
+  render server queued more frames than a slow GPU could draw. Set in the environment of the boot, both reach
+  backboardd (the launcher passes them into `sim.env`, as `SIMFB_HZ`). 2 lets the render server encode a frame while
+  the previous one is on the GPU: on Dozen (WSL 2, Intel Arc) the app-close animation went from 34 to 25 ms a frame,
+  at most one frame more of latency.
 - **Pacing.** A present whose GPU work is done is published at the next refresh slot after the previous publish
   (`SIMFB_HZ`, default 60; 0 publishes at once); a newer ready present replaces one still waiting (counted as
   superseded).
