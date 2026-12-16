@@ -1,4 +1,5 @@
-//! Setup: the steps to a first device. 1 this computer (checks), 2 Darling (one pkexec install, AppImage), 3 iOS
+//! Setup: the steps to a first device. 1 this computer (checks, and an install of the host programs they miss: pkexec,
+//! or the command for a terminal), 2 Darling (one pkexec install, AppImage), 3 iOS
 //! (download, or a runtime folder already on disk), 4 pre-translate (starts on its own once 2 and 3 are done),
 //! 5 Apple's simulator parts (optional: phones have input and app commands without them, x86Sim's own; from Xcode
 //! they give Apple's own SimulatorHID and CoreSimulatorBridge: Develop's Download Xcode, or a file already on this
@@ -72,6 +73,13 @@ pub fn Setup() -> Element {
     let parts_ok = ap["ok"] == true;
     let desktop = v["desktop"].clone();
     let local = h.hub.read().as_ref().is_some_and(|s| s.local);
+    let tools = v["tools"].clone();
+    let plan = &tools["plan"];
+    let pkgs: Vec<String> = plan["packages"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(String::from)).collect();
+    let command = plan["command"].as_str().unwrap_or("").to_string();
+    let manual = plan["manual"].as_str().map(String::from);
+    // pkexec's failure (refused, no password dialog on a hub opened elsewhere): its first line; the command below it
+    let tools_err = tools["error"].as_str().and_then(|e| e.lines().next()).map(String::from);
     rsx! {
         Page {
             PageHeader { title: "Setup",
@@ -97,6 +105,21 @@ pub fn Setup() -> Element {
                                 let (icon, tone, word) = match level.as_str() { "ok" => ("circle-check", "success", "Ready"), "warn" => ("triangle-exclamation-point", "warning", "Optional"), _ => ("circle-exclamation-point", "error", "Needed") };
                                 rsx! { Row { key: "{c[\"name\"].as_str().unwrap_or(\"\")}", item: true, icon, title: c["name"].as_str().unwrap_or("").to_string(), detail: c["detail"].as_str().unwrap_or("").to_string(),
                                     trailing: rsx! { Badge { tone, tip: c["fix"].as_str().unwrap_or("").to_string(), "{word}" } } } }
+                            }
+                        }
+                        if !pkgs.is_empty() {
+                            Row { item: true, icon: "package", title: "Missing programs", detail: pkgs.join(" · "), tip: manual.clone().unwrap_or_default(),
+                                trailing: (if tools["installing"] == true { rsx! { Busy { text: "Installing…" } } } else if manual.is_none() { rsx! {
+                                    Tip { text: if local { "Asks for your password once (pkexec)" } else { "This machine's browser only" }, button { class: "btn", r#type: "button", "aria-label": "Install missing programs", "aria-disabled": "{!local}", onclick: move |_| if local { spawn(async move { post("tools", json!({})).await; }); }, Icon { name: "lock-keyhole" } "Install" } }
+                                } } else { rsx! {} }),
+                                below: (if tools["installing"] == true { rsx! { span { class: "text-xs text-zinc-600 dark:text-zinc-400", "{tools[\"line\"].as_str().unwrap_or(\"\")}" } } }
+                                    else if (manual.is_some() || tools_err.is_some()) && !command.is_empty() { let c = command.clone(); rsx! {
+                                        if let Some(e) = tools_err.clone() { ErrorLine { text: format!("Didn't install: {e}") } }
+                                        div { class: "mt-1 flex flex-wrap items-center gap-2",
+                                            code { class: "min-w-0 flex-[1_1_14rem] rounded-md bg-zinc-100 px-2 py-1 font-mono text-xs break-words select-all dark:bg-zinc-800", "{command}" }
+                                            button { class: "btn outline sm", r#type: "button", "aria-label": "Copy the install command", onclick: move |_| copy(c.clone()), Icon { name: "copy" } "Copy" }
+                                        }
+                                    } } else if let Some(e) = tools_err.clone() { rsx! { ErrorLine { text: format!("Didn't install: {e}") } } } else { rsx! {} })
                             }
                         }
                     },

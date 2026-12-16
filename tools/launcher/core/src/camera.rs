@@ -181,7 +181,7 @@ fn probe(p: &Path) -> Result<String> {
         .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,codec_name", "-of", "csv=p=0"])
         .arg(p)
         .output()
-        .context("ffprobe (the camera needs ffmpeg installed)")?;
+        .with_context(|| crate::hosttools::missing("ffprobe").unwrap_or_else(|| "ffprobe".into()))?;
     let s = String::from_utf8_lossy(&o.stdout);
     let line = s.lines().next().unwrap_or("").trim().to_string();
     if !o.status.success() || line.is_empty() {

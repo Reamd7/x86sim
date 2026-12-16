@@ -16,7 +16,7 @@
 //!   x86sim aot features list|get ID|set ID on|off|preset full|lean|minimal [--device DIR]
 //!   x86sim aot sim status|start|stop|restart [--device DIR|NAME]   status: every phone
 //!   x86sim aot check [--json] [--no-aot]                  can a phone run here: host, GPU, runtimes + AOT, devices
-//!   x86sim aot setup check|install-darling|link-runtime DIR|done [--json]   the launcher's setup steps (docs/RELEASE.md)
+//!   x86sim aot setup check|install-darling|install-missing [--dry-run]|link-runtime DIR|done [--json]   the launcher's setup steps (docs/RELEASE.md)
 //! With neither --jc nor --device: the cache dir of the configured phone's iOS version (the one its boot uses).
 use super::args::{flag as has, opt_drop as take};
 use anyhow::{bail, Context, Result};
@@ -62,7 +62,7 @@ const USAGE: &str = "usage: x86sim aot [--jc DIR] [--device D] COMMAND [--json]
   sim status | start [--wait S] | stop | restart
                           the device's phone; start returns once it is starting (--wait S: at a host limit, wait up
                           to S s for room; `x86sim wait home` waits for its home screen)
-  config [KEY VALUE] | translator | check [--no-aot] | setup check|install-darling|link-runtime DIR|done
+  config [KEY VALUE] | translator | check [--no-aot] | setup check|install-darling|install-missing [--dry-run]|link-runtime DIR|done
   app install APP... | app prune [DATA_DIR] | app drain | maintain | gc | export-training [--out F] [--cache DIR]
 D: a device's folder, name or path; --jc: another cache dir";
 
@@ -372,12 +372,18 @@ fn run(mut args: Vec<String>) -> Result<()> {
                     setup::install_darling(&|s| eprintln!("{s}"))?;
                     println!("Darling installed in {}", setup::OPT_DARLING);
                 }
+                // the host programs Setup's check misses, through pkexec (or the command to run in a terminal)
+                "install-missing" => match x86sim_core::hosttools::install_missing(args.iter().any(|a| a == "--dry-run"), &|s| eprintln!("{s}"))? {
+                    None => println!("nothing to install: every program x86Sim uses is there"),
+                    Some(cmd) if args.iter().any(|a| a == "--dry-run") => println!("{cmd}"),
+                    Some(cmd) => println!("installed: {cmd}"),
+                },
                 "link-runtime" => {
                     let d = args.first().ok_or_else(|| anyhow::anyhow!("setup link-runtime DIR"))?;
                     println!("runtimes/{}", setup::link_runtime(std::path::Path::new(d))?);
                 }
                 "done" => setup::mark_done()?,
-                _ => bail!("setup check|install-darling|link-runtime DIR|done"),
+                _ => bail!("setup check|install-darling|install-missing [--dry-run]|link-runtime DIR|done"),
             }
         }
         "sim" => {

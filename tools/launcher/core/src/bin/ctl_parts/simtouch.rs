@@ -39,6 +39,8 @@ fn run(a: &[String]) -> Result<i32> {
     match verb {
         "dismiss" => {
             let dump = data.join("framebuffer.bgra");
+            // (without tesseract it would read nothing and tap nothing, and exit 0)
+            x86sim_core::hosttools::require("tesseract")?;
             for _ in 0..(if a.len() > 1 { num(1)? as i64 } else { 3 }) {
                 let Some(b) = prompts::find_allow_button(&ring::default_path(), &dump, &x86sim_core::aot::scratch()) else { break };
                 println!("simtouch: prompt: tapping {:?} at {},{}", b.text, b.x as i64, b.y as i64);

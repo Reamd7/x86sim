@@ -1,7 +1,7 @@
 //! `x86sim dev status`: every piece of the toolchain, from the files setup writes (the SDK's darwin-sdk-version.txt
 //! against the pinned xtool's stamp, each tool's install dir)
 use super::setup::{self, job::Job};
-use super::{dev_home, home, linux_id, output, pins, sdk_bundle, swift, which, SWIFT_VERSION};
+use super::{dev_home, home, output, pins, sdk_bundle, swift, SWIFT_VERSION};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct Piece {
-    /// swift, xtool, packages, sdk, actool, tools, sysroot, device, cocoapods, rust, swiftbuild, metal, carthage,
+    /// swift, xtool, packages, sdk, actool, programs, tools, sysroot, device, cocoapods, rust, swiftbuild, metal, carthage,
     /// xcodegen, tuist, lldb, xcresulttool
     pub id: &'static str,
     pub title: &'static str,
@@ -45,19 +45,21 @@ impl Piece {
     }
 }
 
-/// The system packages xtool's build and the toolchain need, as one install command for this distribution
+/// The system packages xtool's build and the toolchain need, as one install command for this distribution: the
+/// programs of hosttools' table (the toolchain's and app builds') and the libraries xtool links
 pub fn packages_command() -> String {
-    let (id, like) = linux_id();
-    let fam = format!("{id} {like}");
-    if fam.contains("arch") {
-        "sudo pacman -S --needed usbmuxd zip base-devel git libimobiledevice openssl libedit poppler libheif ninja rsync".into()
-    } else if fam.contains("debian") || fam.contains("ubuntu") {
-        "sudo apt install build-essential git zip unzip curl pkg-config libimobiledevice-dev libssl-dev libcurl4-openssl-dev libxml2-dev libncurses6 libedit2 python3 python3-venv usbmuxd poppler-utils libheif-examples ninja-build rsync (Ubuntu 24.04's libimobiledevice is too old for xtool: docs/BUILDING-APPS.md)".into()
-    } else if fam.contains("fedora") || fam.contains("rhel") {
-        "sudo dnf install gcc gcc-c++ make git zip unzip curl pkgconf libimobiledevice-devel openssl-devel libcurl-devel libxml2-devel ncurses-libs libedit python3 usbmuxd poppler-utils libheif-tools ninja-build rsync".into()
-    } else {
-        "install: a C compiler, git, zip, curl, pkg-config, libimobiledevice (development files), openssl (development files), python3 with venv, usbmuxd (docs/BUILDING-APPS.md)".into()
-    }
+    use crate::hosttools::{all_packages, Distro, Need};
+    let Some(d) = crate::hosttools::distro() else {
+        return "install: a C compiler, git, zip, pkg-config, python3 with venv, rsvg-convert, pdftocairo, heif-dec, libimobiledevice (development files), openssl (development files), usbmuxd (docs/BUILDING-APPS.md)".into();
+    };
+    let libs = match d {
+        Distro::Apt => "libimobiledevice-dev libssl-dev libcurl4-openssl-dev libxml2-dev libncurses6 libedit2 usbmuxd ninja-build rsync",
+        Distro::Dnf => "libimobiledevice-devel openssl-devel libcurl-devel libxml2-devel ncurses-libs libedit usbmuxd ninja-build rsync",
+        Distro::Pacman => "libimobiledevice openssl libedit usbmuxd ninja rsync",
+    };
+    let pkgs = [all_packages(&[Need::Toolchain, Need::Build], d), libs.split_whitespace().collect()].concat();
+    let note = if d == Distro::Apt { " (Ubuntu 24.04's libimobiledevice is too old for xtool: docs/BUILDING-APPS.md)" } else { "" };
+    format!("sudo {}{note}", d.install(&pkgs).join(" "))
 }
 
 fn pkg_config_ok() -> bool {
@@ -138,7 +140,7 @@ pub fn status() -> Status {
     ));
     // system packages: only what building xtool needs, and only while xtool isn't built
     if xtool_state == "missing" || xtool_state == "stale" {
-        let miss: Vec<&str> = ["git", "zip", "cc", "python3", "pkg-config"].into_iter().filter(|t| which(t).is_none()).collect();
+        let miss: Vec<&str> = crate::hosttools::absent(&[crate::hosttools::Need::Toolchain]).iter().map(|t| t.names[0]).collect();
         let ok = miss.is_empty() && pkg_config_ok();
         v.push(Piece::new(
             "packages",
@@ -203,6 +205,16 @@ pub fn status() -> Status {
     if bundle.exists() && !setup::sdk::actool_current() {
         v.push(Piece::new("actool", "actool", "stale", "built from older sources or by another Swift toolchain than the one on PATH", "x86sim dev setup repair"));
     }
+
+    // the host programs actool runs for a catalog's SVG, PDF and HEIC images (hosttools.rs)
+    let (miss, d) = (crate::hosttools::absent(&[crate::hosttools::Need::Build]), crate::hosttools::distro());
+    v.push(Piece::new(
+        "programs",
+        "Asset catalog programs",
+        if miss.is_empty() { "ok" } else { "warn" },
+        if miss.is_empty() { "rsvg-convert, pdftocairo, heif-dec".to_string() } else { miss.iter().map(|t| format!("missing {} for {}", t.label(d), t.what())).collect::<Vec<_>>().join("; ") },
+        if miss.is_empty() { "" } else { "x86sim aot setup install-missing (or the hub's Setup)" },
+    ));
 
     // tool files an older install wrote (links into omarchy-apple-dev's checkout, another x86sim's path)
     let stale = super::tools::stale();

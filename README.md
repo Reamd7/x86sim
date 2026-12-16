@@ -181,7 +181,11 @@ Agents that work from a shell can use the skill file in [skills/x86sim/SKILL.md]
 | **Memory** | 8 GB minimum, 16 GB recommended |
 | **Disk** | 45 GB free while iOS downloads and unpacks |
 
-Everything else is inside the AppImage. It updates itself, on a stable or a pre-release channel.
+The AppImage brings x86Sim, Darling, 7-Zip and ipsw, and updates itself on a stable or a pre-release channel. Some
+features run programs of the host: curl, openssl and ip (needed), and for single features ffmpeg (screen recordings,
+camera), tesseract (`x86sim dismiss`), a clipboard tool, PipeWire's or PulseAudio's player (sound), and librsvg,
+poppler and libheif's tools (asset catalogs in app builds). Setup's check lists what is missing, and its Install (or
+`x86sim aot setup install-missing`) installs it with your package manager.
 
 Apple's license allows its simulators only on Apple-branded computers. Read
 [Apple's software and terms](#apples-software-and-terms) before you use x86Sim.

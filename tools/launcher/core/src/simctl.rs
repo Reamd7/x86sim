@@ -898,7 +898,7 @@ pub fn record(ring: &Path, out: &Path, o: &Record, stop: &dyn Fn() -> bool, say:
     let f = r.latest().context("x86sim io recordVideo: no frames (is the device booted?)")?;
     let (w, h, stride) = (f.w, f.h, f.stride);
     let ffmpeg = |args: &[&str]| std::process::Command::new("ffmpeg").args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();
-    let encoders = ffmpeg(&["-hide_banner", "-encoders"]).context("x86sim io recordVideo: ffmpeg")?;
+    let encoders = ffmpeg(&["-hide_banner", "-encoders"]).with_context(|| format!("x86sim io recordVideo: {}", crate::hosttools::missing("ffmpeg").unwrap_or_else(|| "ffmpeg".into())))?;
     let (cw, ch) = (w - w % 2, h - h % 2);
     // a one-frame encode at the recording's size and pixel format: what the encoder must manage for this file
     let works = |enc: &str| {

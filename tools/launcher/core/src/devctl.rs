@@ -762,13 +762,9 @@ impl Ctx<'_, '_> {
     }
 }
 
-fn which(p: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|d| std::fs::metadata(d.join(p)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)))
-}
-
 fn host_clip_cmd(write: bool) -> Result<&'static [&'static str]> {
     let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    let which = |p: &str| crate::dev::shims::on_path(p).is_some();
     Ok(match (write, wayland && which("wl-copy"), which("xclip"), which("xsel")) {
         (true, true, ..) => &["wl-copy"],
         (false, true, ..) => &["wl-paste", "--no-newline"],
@@ -776,7 +772,7 @@ fn host_clip_cmd(write: bool) -> Result<&'static [&'static str]> {
         (false, _, true, _) => &["xclip", "-selection", "clipboard", "-o"],
         (true, _, _, true) => &["xsel", "--clipboard", "--input"],
         (false, _, _, true) => &["xsel", "--clipboard", "--output"],
-        _ => anyhow::bail!("x86sim: no host clipboard tool (wl-clipboard, xclip or xsel)"),
+        _ => anyhow::bail!("x86sim: no host clipboard tool: {}", crate::hosttools::missing("wl-copy").unwrap_or_else(|| "X11 needs xclip or xsel".into())),
     })
 }
 

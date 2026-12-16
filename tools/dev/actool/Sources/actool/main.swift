@@ -13,6 +13,30 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
+// MARK: - Host programs
+
+/// AssetKit runs a host program for SVG, PDF and HEIC images. A catalog with one of them fails here when the program is
+/// missing, naming its package (the table in core hosttools.rs; its test checks these lines), not deep inside AssetKit.
+/// Returns the HEIC decoder: libheif's heif-dec, or heif-convert as older libheif names it.
+func hostPrograms(in catalog: URL) -> String {
+    let path = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":")
+    func find(_ names: [String]) -> String? {
+        names.lazy.flatMap { n in path.lazy.map { "\($0)/\(n)" } }.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+    var exts = Set<String>()
+    let files = FileManager.default.enumerator(at: catalog, includingPropertiesForKeys: nil)
+    while let f = files?.nextObject() as? URL { exts.insert(f.pathExtension.lowercased()) }
+    let programs: [(exts: Set<String>, names: [String], what: String, packages: String)] = [
+        (["svg"], ["rsvg-convert"], "SVG", "apt librsvg2-bin, dnf librsvg2-tools, pacman librsvg"),
+        (["pdf"], ["pdftocairo"], "PDF", "apt poppler-utils, dnf poppler-utils, pacman poppler"),
+        (["heic", "heif"], ["heif-dec", "heif-convert"], "HEIC", "apt libheif-examples, dnf libheif-tools, pacman libheif"),
+    ]
+    for p in programs where !p.exts.isDisjoint(with: exts) && find(p.names) == nil {
+        fail("missing \(p.names.joined(separator: " or ")) (package \(p.packages)), needed for asset catalogs with \(p.what) images: install it from the hub's Setup → This computer, or with `x86sim aot setup install-missing`")
+    }
+    return find(["heif-dec", "heif-convert"]) ?? "/usr/bin/env"
+}
+
 // MARK: - Arguments
 
 var catalogs: [String] = []
@@ -188,7 +212,8 @@ do {
     // rendition-key layout (FINDINGS 60); every other value keeps the iOS bytes.
     let result = try await XCAssetCompiler(
             deploymentTarget: option("--minimum-deployment-target") ?? "17.0",
-            platform: option("--platform") ?? "iphoneos")
+            platform: option("--platform") ?? "iphoneos",
+            heicDecoder: HeifConvertDecoder(executablePath: hostPrograms(in: source)))
         .compile(catalog: source, appIconName: appIcon, iconComposer: iconComposer,
                  alternateIconComposers: alternateIconComposers)
     var outputs: [URL] = []

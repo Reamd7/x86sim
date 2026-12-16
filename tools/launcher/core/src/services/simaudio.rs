@@ -41,7 +41,7 @@ pub enum Player {
     Pacat,
 }
 
-/// pw-cat when it has raw mode (-a: PipeWire 1.4+), else pacat/parec (pipewire-pulse), else none
+/// pw-cat when it has raw mode (-a: PipeWire 1.4+), else pacat/parec (pipewire-pulse), else none (Setup's check: hosttools.rs)
 pub fn pick_player() -> Option<Player> {
     match std::env::var("X86SIM_AUDIO_PLAYER").as_deref() {
         Ok("pw-cat") => return Some(Player::PwCat),
@@ -53,11 +53,7 @@ pub fn pick_player() -> Option<Player> {
         return Some(Player::PwCat);
     }
     let found = |t: &str| Command::new(t).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok();
-    if !(found("pacat") && found("parec")) {
-        warn!("no audio player: pw-cat has no raw mode (PipeWire < 1.4) and pacat / parec are missing");
-        return None;
-    }
-    Some(Player::Pacat)
+    (found("pacat") && found("parec")).then_some(Player::Pacat)
 }
 
 /// The command that plays (output) or records float32 interleaved PCM on stdin/stdout
@@ -472,6 +468,10 @@ pub fn run(path: &Path) -> std::io::Result<()> {
     let playback = std::env::var("X86SIM_AUDIO_PLAYBACK").map(|v| v != "0").unwrap_or(true);
     let mic = std::env::var("X86SIM_AUDIO_MIC").map(|v| v != "0").unwrap_or(true) && playback;
     let player = if playback { pick_player() } else { None };
+    if playback && player.is_none() {
+        // once a boot; Setup's check shows it too (hosttools.rs, "Device sound")
+        warn!("no audio player: the phone is silent and its microphone hears nothing: pw-cat has no raw mode (PipeWire < 1.4) and pacat / parec are missing; {}", crate::hosttools::HOW);
+    }
     // pacat: the volume, applied to the samples (pw-cat: --volume)
     let gain = volume.trim().parse::<f32>().ok().filter(|g| !g.is_nan()).map_or(0.5, |g| g.clamp(0.0, 1.0));
     let s = listen(path, 0o777)?;
