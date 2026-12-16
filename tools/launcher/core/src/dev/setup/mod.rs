@@ -180,12 +180,11 @@ pub fn setup_lldb(say: &mut dyn FnMut(&str)) -> Result<i32> {
     }
 }
 
-/// Warns about the system tools the toolchain needs that are missing (x86Sim never installs system packages)
+/// Warns about the system tools the toolchain and app builds need that are missing (hosttools.rs)
 fn warn_user_tools(say: Say) {
-    for t in ["zip", "python3", "git", "cc", "pkg-config", "pdftocairo", "heif-convert"] {
-        if which(t).is_none() {
-            say(&format!("WARNING: {t} is missing; ask an admin for it"));
-        }
+    let d = crate::hosttools::distro();
+    for t in crate::hosttools::absent(&[crate::hosttools::Need::Toolchain, crate::hosttools::Need::Build]) {
+        say(&format!("WARNING: missing {}, for {}; {}", t.label(d), t.what(), crate::hosttools::HOW));
     }
     let pc = Command::new("pkg-config").args(["--exists", "libimobiledevice-1.0", "openssl"]).stdin(Stdio::null()).stderr(Stdio::null()).status();
     if !pc.is_ok_and(|s| s.success()) {

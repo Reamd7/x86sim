@@ -175,6 +175,12 @@ Notes per toolchain:
   each archived object's index and document id), `momc` and `xcstringstool` are x86Sim's
   (`x86sim tool NAME`); `actool` is a Swift package (`tools/dev/actool`) that setup builds. Setup writes a one-line
   `exec x86sim tool NAME` file wherever other programs look for these (the SDK bundle, x86Sim's dev bin and shim dirs).
+  actool draws a catalog's SVG images with `rsvg-convert` (librsvg: apt `librsvg2-bin`, dnf `librsvg2-tools`, pacman
+  `librsvg`), PDF images with `pdftocairo` (poppler: `poppler-utils`, `poppler-utils`, `poppler`) and decodes HEIC
+  images with `heif-dec` or `heif-convert` (libheif: `libheif-examples`, `libheif-tools`, `libheif`), the host's own.
+  A catalog with such an image and the program missing fails at once, naming the program and its package. Setup's
+  check (hub: Setup → This computer) and `x86sim dev status` ("Asset catalog programs") list what is missing, and
+  Setup's Install, or `x86sim aot setup install-missing`, installs it.
 - **App Intents** in Xcode projects: Swift Build runs x86Sim's `appintentsmetadataprocessor` and
   `appintentsnltrainingprocessor` (core `dev/ship/appintents.rs`, the ones `x86sim dev ship` uses) in place of
   sweetpad's: Metadata.appintents, ExtractedAppShortcutsMetadata.stringsdata and the App Shortcuts training of every
@@ -363,7 +369,8 @@ x86sim account logout
 
 A free Apple ID is enough to download Xcode for the SDK and to install on your own device; TestFlight and the App Store
 need a paid developer account. The toolchain installs into your home directory (`x86sim dev setup` never runs sudo;
-when xtool's build needs system packages, `dev status` prints the command for your distribution).
+when xtool's build needs system packages, `dev status` prints the command for your distribution, from the same table
+of host programs as Setup's check, core `hosttools.rs`).
 xtool needs libimobiledevice 1.4.0 or newer (its `idevice_events_subscribe`). Ubuntu 24.04 and Debian 12 ship 1.3.0:
 `dev status` and `dev setup toolchain` say so before the build starts. There, build libplist, libimobiledevice-glue,
 libusbmuxd and libimobiledevice (their 2.6.0 / 1.3.0 / 2.1.0 / 1.4.0 releases, github.com/libimobiledevice) into

@@ -46,7 +46,7 @@ pub struct Check {
     pub fix: String,
 }
 
-fn check(name: &'static str, level: Level, detail: impl Into<String>, fix: impl Into<String>) -> Check {
+pub(crate) fn check(name: &'static str, level: Level, detail: impl Into<String>, fix: impl Into<String>) -> Check {
     Check { name, level, detail: detail.into(), fix: fix.into() }
 }
 
@@ -113,10 +113,6 @@ fn appimage_fd(target: &Path, appdir: &Path, fd: i32) -> bool {
 /// ("0.12.9-24-ga0a94e08 (checkout)": a build past the 0.12.9 tag; update.rs never compares a checkout's)
 pub fn version() -> String {
     std::env::var("X86SIM_VERSION").unwrap_or_else(|_| format!("{} (checkout)", env!("X86SIM_GIT_VERSION")))
-}
-
-fn on_path(cmd: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(cmd).is_file()))
 }
 
 fn read(p: &str) -> String {
@@ -219,7 +215,7 @@ pub fn install_darling(say: &dyn Fn(&str)) -> Result<()> {
     anyhow::ensure!(st?.success(), "copying {} failed", src.display());
     let cmd = install_command(&stage).context("no install helper")?;
     say("Waiting for your password (system dialog)…");
-    let tool = if on_path("pkexec") { "pkexec" } else { anyhow::bail!("pkexec is not installed; run this in a terminal instead:\n  sudo {}", cmd.join(" ")) };
+    let tool = if crate::dev::shims::on_path("pkexec").is_some() { "pkexec" } else { anyhow::bail!("pkexec is not installed; run this in a terminal instead:\n  sudo {}", cmd.join(" ")) };
     let out = Command::new(tool).args(&cmd).stdin(Stdio::null()).output()?;
     let _ = std::fs::remove_dir_all(&stage);
     match out.status.code() {
@@ -361,13 +357,8 @@ pub fn checks() -> Vec<Check> {
             }
         });
     }
-    // tools the scripts run
-    let miss: Vec<&str> = ["curl", "openssl", "setsid", "ip", "ipsw", "7z"].into_iter().filter(|t| !on_path(t)).collect();
-    v.push(if miss.is_empty() {
-        check("Programs", Level::Ok, "curl, openssl, setsid, ip, ipsw, 7-Zip", "")
-    } else {
-        check("Programs", Level::Fail, format!("missing: {}", miss.join(", ")), "Install them with your package manager (ip is in iproute2; ipsw and 7-Zip come with the AppImage).")
-    });
+    // the host programs x86Sim and its features run (hosttools.rs)
+    v.extend(crate::hosttools::checks());
     // shared libraries the shipped binaries need from the host (issue #16: darlingserver linked against
     // libxml2.so.2, which Arch replaced with libxml2.so.16, and every pre-translate worker failed)
     let mut bins: Vec<PathBuf> = vec![];

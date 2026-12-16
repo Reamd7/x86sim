@@ -535,11 +535,18 @@ pub fn fetch(build: &str) -> Result<PathBuf> {
     files_named(&dst.join("bundle"), "dmg", &mut dmgs);
     let dmg = dmgs.into_iter().max_by_key(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).with_context(|| format!("no disk image in {}", out.display()))?;
     let extracted = dst.join("extracted");
-    let _ = Command::new("7z").args(["x", "-snld", "-y"]).arg(format!("-o{}", extracted.display())).arg(&dmg).stdout(Stdio::null()).status();
+    // (the result is checked rather than 7-Zip's status, which also counts warnings; a failure reports it)
+    let st = Command::new("7z")
+        .args(["x", "-snld", "-y"])
+        .arg(format!("-o{}", extracted.display()))
+        .arg(&dmg)
+        .stdout(Stdio::null())
+        .status()
+        .with_context(|| crate::hosttools::missing("7z").unwrap_or_else(|| "running 7z".into()))?;
     let rts = Path::new("extracted/Library/Developer/CoreSimulator/Profiles/Runtimes");
     let rr = rts.join(simruntime(&dst.join(rts), name).unwrap_or_else(|| format!("{name} {version}.simruntime"))).join("Contents/Resources/RuntimeRoot");
     if !dst.join(&rr).is_dir() {
-        bail!("no {} after unpacking", rr.display());
+        bail!("no {} after unpacking (7z: {st})", rr.display());
     }
     // 7z writes some links as empty files and others as absolute host paths missing RuntimeRoot (lsd then registered no
     // apps): every link is made again from the image's listing, then checked

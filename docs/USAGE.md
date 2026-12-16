@@ -50,7 +50,14 @@ Its pages:
   Download Xcode asks for both when needed)
   ([BUILDING-APPS.md](BUILDING-APPS.md#apple-account); in this machine's own browser only), updates (AppImage), GPU
   helpers and disk use.
-- **Setup**: the first-run steps, which stay available afterwards as a check of the computer.
+- **Setup**: the first-run steps, which stay available afterwards as a check of the computer. Its check lists the host
+  programs x86Sim and its features run (core `hosttools.rs`): a missing one x86Sim needs fails, one a single feature
+  needs (ffmpeg for recordings and the camera, tesseract for `x86sim dismiss`, a clipboard tool, a sound player,
+  rsvg-convert / pdftocairo / heif-dec for asset catalogs) warns, naming the feature and the package. **Install**
+  (this machine's own browser only, never through a share link or tunnel) installs them with pkexec (apt-get, dnf or
+  pacman: the system's password dialog). Where it can't (an ostree or SteamOS system, a read-only /usr, no pkexec or
+  no password dialog, a distribution it doesn't know) it shows the command to run in a terminal. From a terminal:
+  `x86sim aot setup install-missing` (`--dry-run` prints the command it would run).
 - **Develop**: the app toolchain (see [Building and shipping apps](BUILDING-APPS.md)): what is installed, and
   install / repair for each piece.
 
@@ -71,6 +78,8 @@ running; `x86sim serve stop` stops the hub.
 ```sh
 x86sim update --check --json                  # AppImage only: exit 3 when a newer release is available
 x86sim update                                 # install it and list the phones to restart
+x86sim aot setup check                        # Setup's check: CPU, kernel, memory, disk, GPU, host programs
+x86sim aot setup install-missing --dry-run    # the install of the host programs it misses (pkexec; without --dry-run: runs it)
 
 x86sim device models                          # the models a device can be
 x86sim device create --model "iPhone 17 Pro" work
@@ -162,6 +171,7 @@ silence. The browser view plays a device's sound either way (below). How it work
 - `X86SIM_AUDIO_VOLUME`: gain on the host, `0`..`1` (default `0.5`).
 - `X86SIM_AUDIO_MIC=0`: inputs read silence while output still plays (default: the host's default source).
 - `X86SIM_AUDIO_PLAYER=pw-cat|pacat`: the player program (default: `pw-cat` when it has `--raw`, else `pacat`).
+  With neither, the device is silent: its log says so once a boot and Setup's check warns ("Device sound").
 
 `X86SIM_AUDIO_LOG=1` (with or without `X86SIM_AUDIO`, at boot): the device's audio driver (libsimaudio) logs calls on its
 objects and unknown properties to each process's stderr.

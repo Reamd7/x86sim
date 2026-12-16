@@ -1088,8 +1088,12 @@ impl<'c> Runner<'c> {
         res.started = Some(super::round(t_wall, 3));
         let mut parser = Parser::default();
         let spin = self.work.join(format!("{stem}.spindump.txt"));
-        let mut rec = (kind == "ui" && t.s("PreferredScreenCaptureFormat").unwrap_or("screenRecording".into()) == "screenRecording" && !self.a.no_screen_recording && super::which("ffmpeg").is_some())
-            .then(|| Recorder { ring: crate::simctl::device_ring(&self.d), folder: self.work.join(format!("rec-{stem}")), cur: None, done: vec![] });
+        let mut record = kind == "ui" && t.s("PreferredScreenCaptureFormat").unwrap_or("screenRecording".into()) == "screenRecording" && !self.a.no_screen_recording;
+        if let Some(m) = record.then(|| crate::hosttools::missing("ffmpeg")).flatten() {
+            eprintln!("x86sim test: {name}: no screen recordings: {m}");
+            record = false;
+        }
+        let mut rec = record.then(|| Recorder { ring: crate::simctl::device_ring(&self.d), folder: self.work.join(format!("rec-{stem}")), cur: None, done: vec![] });
         if let Some(rc) = &rec {
             let _ = std::fs::create_dir_all(&rc.folder);
             // SAFETY: signal() with SIG_IGN, for the rest of the run (simctl::record)

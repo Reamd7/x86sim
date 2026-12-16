@@ -1995,6 +1995,28 @@ mod tests {
         srv.stop.store(true, Ordering::Relaxed);
     }
 
+    /// Setup's installs (host programs, Darling: pkexec on this machine) are the local browser's only: no share or view
+    /// link, and not the owner's own token through a tunnel either
+    #[test]
+    fn setup_installs_are_the_local_browsers_only() {
+        let (srv, port) = test_server();
+        let main = srv.state().control_token;
+        let share = srv.mint(Role::Control, None, Some(600), "s");
+        let phone = srv.mint(Role::Control, Some("device-a64-x".into()), Some(600), "p");
+        for what in ["tools", "darling"] {
+            let path = format!("/api/hub/setup/{what}");
+            for t in [&share.token, &phone.token, &srv.state().view_token] {
+                assert_eq!(http(port, "POST", &path, Some(t), "{}").0, 403, "{path} with a link");
+            }
+            let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(c, "POST {path} HTTP/1.1\r\nHost: box.tail.ts.net\r\nX-Forwarded-For: 100.64.0.9\r\nAuthorization: Bearer {main}\r\nX-X86sim: 1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").unwrap();
+            let mut out = String::new();
+            c.read_to_string(&mut out).unwrap();
+            assert_eq!(out.split_whitespace().nth(1), Some("403"), "{path} through a tunnel: {out}");
+        }
+        srv.stop.store(true, Ordering::Relaxed);
+    }
+
     #[test]
     fn local_owner_on_linux_and_the_wsl_relay() {
         assert!(is_wsl_osrelease("6.18.58.1-microsoft-standard-WSL2"));

@@ -84,8 +84,9 @@ pub fn pick(tsvs: &[String], w: f64) -> Option<Button> {
     best
 }
 
-/// The newest frame read by tesseract (and its inverse); None without a frame, tesseract or a button. `scratch`: where
-/// the PNGs go (simtouch-dismiss.png) and where a tessdata/eng.traineddata is used if the system has none.
+/// The newest frame read by tesseract (and its inverse); None without a frame, tesseract (callers check it first:
+/// hosttools::require) or a button. `scratch`: where the PNGs go (simtouch-dismiss.png) and where a
+/// tessdata/eng.traineddata is used if the system has none.
 pub fn find_allow_button(ring: &Path, dump: &Path, scratch: &Path) -> Option<Button> {
     let f = crate::ring::latest_frame(ring, dump)?;
     if (f.stride as usize) < f.w as usize * 4 || f.bgra.len() < f.stride as usize * f.h as usize {
