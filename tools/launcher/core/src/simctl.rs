@@ -912,7 +912,9 @@ pub fn record(ring: &Path, out: &Path, o: &Record, stop: &dyn Fn() -> bool, say:
     let enc = forced.as_deref().unwrap_or_else(|| pick_encoder(&String::from_utf8_lossy(&encoders.stdout), hw, sw, &works));
     let mut cmd = std::process::Command::new("ffmpeg");
     cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", &format!("{}x{h}", stride / 4), "-r", &o.fps.to_string()])
-        .args(["-i", "-", "-vf", &format!("crop={cw}:{ch}:0:0,setparams=color_primaries=bt709:color_trc=bt709:colorspace=smpte170m:range=tv"), "-c:v", enc, "-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+        .args(["-i", "-", "-vf", &format!("crop={cw}:{ch}:0:0,setparams=color_primaries=bt709:color_trc=bt709:colorspace=smpte170m:range=tv"), "-c:v", enc])
+        .args(encoder_opts(enc))
+        .args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"])
         .arg(out)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null());
@@ -974,6 +976,16 @@ pub fn record(ring: &Path, out: &Path, o: &Record, stop: &dyn Fn() -> bool, say:
 /// hardware is there, and h264_nvenc on a host without an NVIDIA GPU wrote a 0-byte MP4 (#371).
 fn pick_encoder<'a>(listed: &str, hw: &'a str, sw: &'a str, works: &dyn Fn(&str) -> bool) -> &'a str {
     if listed.split_whitespace().any(|w| w == hw) && works(hw) { hw } else { sw }
+}
+
+/// ffmpeg options for the encoder. libx264: `veryfast` at CRF 22 against its default (`medium`, CRF 23), on a phone's
+/// screen scrolling Settings: about 43% less encode CPU, the same size, the same worst frame (41.5 dB PSNR, in motion),
+/// 1.5 dB less on average (still frames, already near 48 dB). A recording otherwise takes several cores at 60 fps
+fn encoder_opts(enc: &str) -> &'static [&'static str] {
+    match enc {
+        "libx264" => &["-preset", "veryfast", "-crf", "22"],
+        _ => &[],
+    }
 }
 
 /// simctl spawn's program in the simulator: a path in its root (a Darling /Volumes/SystemRoot path), or a name looked
@@ -1282,6 +1294,13 @@ mod tests {
         assert_eq!(pick_encoder(" V....D libx264  libx264", "h264_nvenc", "libx264", &|_| panic!("probed an unlisted encoder")), "libx264");
         // a name that only contains it (h264_nvenc_x) is not it
         assert_eq!(pick_encoder(" V....D h264_nvenc_x  x", "h264_nvenc", "libx264", &|_| true), "libx264");
+    }
+
+    #[test]
+    fn record_tunes_libx264_only() {
+        assert_eq!(encoder_opts("libx264"), ["-preset", "veryfast", "-crf", "22"]);
+        // the hardware encoders and libx265 (not measured) keep ffmpeg's defaults
+        assert!(encoder_opts("h264_nvenc").is_empty() && encoder_opts("libx265").is_empty());
     }
 
     #[test]
