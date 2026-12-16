@@ -83,7 +83,7 @@ static timespec g_t0;
 static double ms_since(const timespec &a) { timespec b; clock_gettime(CLOCK_MONOTONIC, &b); return (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6; }
 
 // ---- Mach-O mapping ----------------------------------------------------------------------------------------------
-struct Mapped { u64 mh = 0, slide = 0, entry = 0; };
+struct Mapped { u64 mh = 0, slide = 0, entry = 0; bool placed_pagezero = false; };
 
 static Mapped map_macho(const std::string &path, bool want_unixthread) {
     int fd = d_open(path.c_str(), O_RDONLY);
@@ -128,6 +128,7 @@ static Mapped map_macho(const std::string &path, bool want_unixthread) {
         base = mmap((void *)pl->addr, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
         if (getenv("X86SIM_A64_STATS")) logf("placement: exe %s at %#lx", pl->key.c_str(), (unsigned long)pl->addr);
     }
+    const bool placed = base != MAP_FAILED;
     if (base == MAP_FAILED)
         base = mmap((void *)lo, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | (lo ? MAP_FIXED_NOREPLACE : 0), -1, 0);
     if (base == MAP_FAILED) base = mmap(nullptr, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -136,7 +137,11 @@ static Mapped map_macho(const std::string &path, bool want_unixthread) {
     lc = (const uint8_t *)(mh + 1);
     for (uint32_t i = 0; i < mh->ncmds; i++, lc += ((const load_command *)lc)->cmdsize) {
         auto *sg = (const segment_command_64 *)lc;
-        if (sg->cmd != LC_SEGMENT_64 || (sg->initprot == 0 && sg->filesize == 0)) continue;
+        if (sg->cmd != LC_SEGMENT_64) continue;
+        if (sg->initprot == 0 && sg->filesize == 0) {
+            if (placed && !strncmp(sg->segname, "__PAGEZERO", sizeof(sg->segname))) m.placed_pagezero = true;
+            continue;
+        }
         int prot = (sg->initprot & 1 ? PROT_READ : 0) | (sg->initprot & 2 ? PROT_WRITE : 0);  // guest code is never host-executed
         if (!prot) prot = PROT_READ;
         if (sg->filesize) {
@@ -207,10 +212,10 @@ static thread_local int tl_open_fd = -1;
 // X86SIM_A64_DYLD_HIDE_CACHED=0 shows those files to dyld_sim again.
 static std::string g_sim_root;
 static std::unordered_set<std::string> g_cached_paths;
-static void load_cached_paths(const std::string &cache, const std::string &root) {
-    if (const char *e = getenv("X86SIM_A64_DYLD_HIDE_CACHED"); e && atoi(e) == 0) return;
+// Returns true for the older simulator caches that record their dylibs' inode and mtime.
+static bool load_cached_paths(const std::string &cache, const std::string &root) {
     int fd = d_open(cache.c_str(), O_RDONLY);
-    if (fd < 0) return;
+    if (fd < 0) return false;
     uint8_t h[0x200];
     if (pread(fd, h, sizeof h, 0) == (ssize_t)sizeof h) {
         uint32_t io, ic;  // dyld_cache_header.imagesOffset / imagesCount (0x1c0 / 0x1c4)
@@ -228,8 +233,9 @@ static void load_cached_paths(const std::string &cache, const std::string &root)
                     u64 mt, ino;
                     memcpy(&mt, raw.data() + (size_t)i * 32 + 8, 8);
                     memcpy(&ino, raw.data() + (size_t)i * 32 + 16, 8);
-                    if (mt || ino) { close(fd); return; }
+                    if (mt || ino) { close(fd); return true; }
                 }
+                if (const char *e = getenv("X86SIM_A64_DYLD_HIDE_CACHED"); e && atoi(e) == 0) { close(fd); return false; }
                 g_cached_paths.reserve(ic);
                 for (uint32_t i = 0; i < ic; i++) {
                     uint32_t po;  // dyld_cache_image_info.pathFileOffset
@@ -245,6 +251,7 @@ static void load_cached_paths(const std::string &cache, const std::string &root)
     }
     close(fd);
     if (!g_cached_paths.empty()) g_sim_root = root;
+    return false;
 }
 // path names a shared-cache image under the runtime root (the cache's own copy is used, not this file)
 static bool dyld_hides(const char *path) {
@@ -1920,7 +1927,6 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
         cache_dir = root + "/System/Library/Caches/com.apple.dyld/";
         genv.push_back(strdup(("DYLD_SHARED_CACHE_DIR=" + cache_dir).c_str()));
     }
-    genv.push_back(nullptr);
 
     // Stub dylibs for the host libraries, from the cache placeholders' export tries.
     std::string cache = cache_dir + "/dyld_sim_shared_cache_arm64";
@@ -1935,7 +1941,7 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
     ax_euid_prepare(cache, exe);  // libAccessibility & fileproviderd root check (handlers.cpp h_geteuid)
     jitcache_prepare(cache, exe);
     read_const_mappings(cache);
-    load_cached_paths(cache, root);  // Perf 1: on-disk copies of cache images hidden from dyld_sim
+    const bool on_disk_cache = load_cached_paths(cache, root);  // Perf 1: on-disk copies of cache images hidden from dyld_sim
     double t_stubs = ms_since(g_t0);
 
     // Keep the cache's fixed range free for dyld_sim's MAP_FIXED mappings (0x180000000 for iOS 26 / tvOS / watchOS,
@@ -1943,6 +1949,13 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
     mmap((void *)0x180000000ull, 0x300000000ull - 0x180000000ull, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
     map_commpage();
     Mapped main_exe = map_macho(exe, false);
+    // On iOS 26.0 dyld_sim counts the slid __PAGEZERO in its cache overlap check. For a placed
+    // executable that segment is unmapped, and the actual slots are above the cache. Ask for the
+    // simulator's usual private mapping explicitly, or dyld loads libSystem from disk instead.
+    if (on_disk_cache && main_exe.placed_pagezero &&
+        std::none_of(genv.begin(), genv.end(), [](const char *v) { return !strncmp(v, "DYLD_SHARED_REGION=", sizeof("DYLD_SHARED_REGION=") - 1); }))
+        genv.push_back(strdup("DYLD_SHARED_REGION=private"));
+    genv.push_back(nullptr);
     Mapped dyld = map_macho(root + "/usr/lib/dyld_sim", true);
     g_dyld_path = root + "/usr/lib/dyld_sim";
     dyld_sim_patches(dyld.slide);
