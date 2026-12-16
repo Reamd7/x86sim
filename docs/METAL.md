@@ -133,6 +133,8 @@ More mtlvk diagnostics (all in mtlvk's environment, i.e. the launcher's; off whe
 - `MTLVK_SKIP_RESOLVE_DRAWS`: skips every draw of passes with a resolve texture; `MTLVK_SKIP_FRAG=a,b` skips, in those
   passes, the draws whose fragment function is named (exactly) in the list.
 - `MTLVK_MIRROR_CHANGED=0`: a mirror is copied back whole after a command buffer, not only the chunks the GPU changed.
+- `MTLVK_MIRROR_THREADS=<n>` (default 4): a mirror of 2 MB or more is copied back on this many threads (a full iPhone
+  screen, 12.7 MB: 3.5 -> 1.9 ms a frame on Dozen); 1 copies on the completion thread alone.
 - `MTLVK_OCCLUSION_HACK` (test, visionOS): pipelines whose fragment function is none, `fsOcclusion` or
   `fragmentShaderClearAll` write no colour (RealityKit's fsOcclusion writes only a sample mask; Vulkan leaves the
   attachment undefined, NVIDIA showed black).
