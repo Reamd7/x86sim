@@ -469,8 +469,10 @@ if (!only || only.some((p) => p.startsWith("device"))) {
   await ev("[...document.querySelectorAll('button[aria-haspopup=menu]')].find(b => b.getAttribute('aria-label') === 'More tools' && b.getClientRects().length).click()");
   ok(await waitFor("(() => { const m = [...document.querySelectorAll('.menu')].find(m => m.matches(':popover-open')); return m && ['Siri', 'Action button', 'Shake', 'Screenshot with marks'].every(t => m.textContent.includes(t)); })()"), "device: More tools: Siri, Action button, Shake, Screenshot with marks");
   await key("Escape");
-  // the device runs: the screen takes keys, but Tab leaves it; Send Tab sends it until the screen loses the focus
-  await ev("window.__sent = []; (() => { const e = window.__x86simEngine; const o = e.send.bind(e); e.send = (m) => { window.__sent.push(m); o(m); }; e.onText({ t: 'state', running: true }); })()");
+  // the device runs: the screen takes keys, but Tab leaves it; Send Tab sends it until the screen loses the focus.
+  // The fake device's socket says it is off (on each reconnect): its state messages are held back until the test
+  // turns the device off itself, or one arriving mid-check turned the screen off and the keys went nowhere
+  await ev("window.__sent = []; (() => { const e = window.__x86simEngine; const o = e.send.bind(e); e.send = (m) => { window.__sent.push(m); o(m); }; e.__onText = e.onText; e.onText = (m) => { if (m.t !== 'state') e.__onText(m); }; e.__onText({ t: 'state', running: true }); })()");
   ok(await waitFor("document.querySelector('canvas.screen').getAttribute('role') === 'application' && document.querySelector('canvas.screen').tabIndex === 0"), "device: a running screen is an application, a Tab stop");
   const t1 = await tree();
   const scr1 = t1.find((n) => n.name === "f-iphone screen");
@@ -512,7 +514,7 @@ if (!only || only.some((p) => p.startsWith("device"))) {
   await sleep(50);
   ok((await ev("window.__sent.filter(m => m.t === 'button').map(m => m.n + ':' + m.d).join(' ')")) === "volup:true volup:false", "device: an accessibility press (click, no pointer) is a short press (4.1.2)");
   // the device stops: its screen takes no keys again
-  await ev("window.__x86simEngine.onText({ t: 'state', running: false }); window.__sent = []");
+  await ev("(() => { const e = window.__x86simEngine; e.onText = e.__onText; e.onText({ t: 'state', running: false }); })(); window.__sent = []");
   ok(await waitFor("document.querySelector('canvas.screen').getAttribute('role') === 'img'"), "device: stopped, the screen is an image again");
   await ev("document.querySelector('canvas.screen').focus()");
   await sleep(100);
