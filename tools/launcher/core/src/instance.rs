@@ -958,6 +958,10 @@ fn scan_pids(pids: impl Iterator<Item = u32>) -> HashMap<u32, ProcRow> {
         let stat = read(&format!("/proc/{pid}/stat"));
         let Some((_, rest)) = stat.rsplit_once(')') else { continue };
         let f: Vec<&str> = rest.split_whitespace().collect();
+        // a zombie has ended (only its exit status waits for its parent): not a process of any phone
+        if f.first() == Some(&"Z") {
+            continue;
+        }
         let ppid = f.get(1).and_then(|x| x.parse().ok()).unwrap_or(0);
         let pgid = f.get(2).and_then(|x| x.parse().ok()).unwrap_or(0);
         let ticks = f.get(11).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0) + f.get(12).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
@@ -1538,7 +1542,11 @@ fn start_one(inst: &Instance, others: &[Status], mtlvk_wait: Option<&Path>) -> R
             cmd.env("A64_MTLVK_WAIT", std::fs::canonicalize(w).unwrap_or_else(|_| w.to_path_buf()));
         }
     }
-    let pid = cmd.spawn().context("starting x86sim ctl boot")?.id();
+    let mut child = cmd.spawn().context("starting x86sim ctl boot")?;
+    let pid = child.id();
+    // reaped when it ends: in a process that lives on (the hub) a boot left unwaited stayed a zombie, and the Monitor
+    // took it for a boot of this phone still running ("starting" after a stop)
+    std::thread::spawn(move || child.wait());
     tracing::debug!(device = %inst.name, pid, log = %boot_log(inst).display(), "boot started");
     Ok(pid)
 }
@@ -1755,6 +1763,23 @@ pub fn needs_restart(inst: &Instance, st: Option<&Status>) -> bool {
 #[cfg(test)]
 mod orphan_tests {
     use super::*;
+
+    #[test]
+    fn a_zombie_is_no_process_of_a_phone() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        let zombie = || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, r)| r.trim_start().starts_with('Z')));
+        for _ in 0..500 {
+            if zombie() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(zombie());
+        assert!(!scan_pids(std::iter::once(pid)).contains_key(&pid));
+        child.wait().unwrap();
+        assert!(scan_pids(std::iter::once(std::process::id())).contains_key(&std::process::id()));
+    }
 
     #[test]
     fn watching_a_boot_samples_cpu_without_memory() {
