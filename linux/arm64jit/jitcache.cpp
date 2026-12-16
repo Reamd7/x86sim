@@ -388,8 +388,8 @@ void jitcache_try_save(Dynarmic::A64::Jit::SharedCode &shared, const std::string
 
 // Speed 5: the cache used to be written only on SIGUSR1 or at exit with X86SIM_A64_STATS, so normal use never warmed
 // it. Now a low-priority thread saves this process's .bin once translation has been quiet (<500 new blocks per 10 s)
-// for ~20 s, or every 120 s while it keeps growing, when at least
-// kMinNewBlocks blocks were added since the last save/load, and __exit saves under the same threshold
+// for ~20 s, or every 120 s while it keeps growing, when it grew by a quarter since its last save (at least
+// kMinNewBlocks blocks; see save_if_grown), and __exit saves once kMinNewBlocks were added since the last save/load
 // (jitcache_save_on_exit). The snapshot holds the shared lock only for the copy (no unlink; see SavePersistentCache).
 // X86SIM_A64_JITCACHE_AUTOSAVE=0 turns both off.
 constexpr u64 kMinNewBlocks = 5000;
@@ -469,10 +469,15 @@ static bool autosave_on() {
     if (g_aot_loaded && !(a && atoi(a) == 1)) return false;
     return !(e && atoi(e) == 0) && !jitcache_off() && !getenv("X86SIM_A64_AOT_BUILD");
 }
-static void save_if_grown(Dynarmic::A64::Jit::SharedCode &sc, const char *why) {
+// #592: a save writes the whole cache (code too). In a boot without an AOT image every busy process grew without pause
+// and rewrote its file every 120 s at the scope's 40 MB/s write cap (16.7 GB in one iOS 26.0 first boot), competing
+// with the boot's own page reads. During the session a save now waits for a quarter more blocks than the last one held
+// (at least kMinNewBlocks), so what a process writes stays within a few times its final file; the exit save keeps the
+// plain threshold, so nothing translated is lost.
+static void save_if_grown(Dynarmic::A64::Jit::SharedCode &sc, const char *why, bool exiting = false) {
     if (!autosave_on()) return;  // the image is loaded after the saver thread starts
-    const u64 n = Dynarmic::A64::Jit::GetSharedStats(sc).blocks;
-    if (n < g_saved_blocks.load() + kMinNewBlocks) return;
+    const u64 n = Dynarmic::A64::Jit::GetSharedStats(sc).blocks, saved = g_saved_blocks.load();
+    if (n < saved + (exiting ? kMinNewBlocks : std::max(kMinNewBlocks, saved / 4))) return;
     timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     jitcache_try_save(sc);
@@ -534,7 +539,7 @@ void jitcache_set_shared(const std::shared_ptr<Dynarmic::A64::Jit::SharedCode> &
 void jitcache_save_on_exit() {
     if (auto sp = g_shared.lock()) save_live(*sp, "exit");
     if (!autosave_on()) return;
-    if (auto sp = g_shared.lock()) save_if_grown(*sp, "exit");
+    if (auto sp = g_shared.lock()) save_if_grown(*sp, "exit", true);
 }
 
 // X86SIM_A64_AOT_BUILD=1, at the builder's exit: translate the union of every training .bin's blocks (same key)
