@@ -141,6 +141,11 @@ More mtlvk diagnostics (all in mtlvk's environment, i.e. the launcher's; off whe
 - Memory: `MTLVK_MMAP_THRESHOLD=<KiB>` (default 256; `0`: glibc's dynamic threshold) and `MTLVK_ARENA_MAX` (default 4;
   `0`: glibc's 8 per core) for mtlvk's malloc; `MTLVK_FILETRIM=<MB>` (default 8) drops clean file pages once mtlvk's
   file-backed memory grew that much since the last trim.
+- `MTLVK_GPU_KEEPALIVE_MS=<ms>`: while a client is connected, a 4-byte fill is committed this often so the GPU never
+  powers down between frames (`linux/mtlvk/src/keepalive.rs`). Default 10 on Dozen, off on every other driver; 0 turns
+  it off. Under WSL 2 the GPU starts powering down ~50 ms after its queue goes idle and the transition takes ~0.5 s:
+  the first frames of every gesture waited 150-500 ms for it (p95 commit to GPU start 120-155 ms; with the
+  keepalive 1.4 ms).
 - `MTLVK_IDLE_EXIT=<s>`: mtlvk ends after this long with no client and no running phone naming its socket
   (default 30; `0`: never).
 

@@ -12,6 +12,7 @@ mod bufstate;
 mod conn;
 mod gpus;
 mod hang;
+mod keepalive;
 mod memstat;
 mod proto;
 mod udmabuf;
@@ -322,6 +323,7 @@ fn main() {
         exit_with("mtlvk selftest", conn::selftest(&device));
     }
     hang::start(device.clone());
+    keepalive::start(device.clone(), &gpu.driver, &CONNS);
     memstat::start(device.clone());
     start_trim(device.clone());
     let path = arg.unwrap_or_else(|| DEFAULT_SOCKET.to_string());
