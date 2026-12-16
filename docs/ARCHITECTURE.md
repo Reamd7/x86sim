@@ -577,6 +577,12 @@ installApplication:consumeSource:options:completion:]` -> installcoordinationd -
 SpringBoard (icon). The device type's capabilities (`cli/lib/devicetype-<model>.json`) are written as
 `<device>/capabilities.plist` and given to MobileGestalt with `SIMULATOR_CAPABILITIES`.
 
+`DARLING_RPC_SPIN` in the boot's environment reaches the phone's processes (`sim.env`): how many times a thread
+looks for darlingserver's reply without sleeping (recvmsg with MSG_DONTWAIT and a few pauses) before it sleeps in
+recvmsg (Darling's `dserver-rpc-defs.h`, default 24). Where waking a sleeping thread is dear (WSL 2's hypervisor:
+about a third of darlingserver's time went to `sock_def_readable` wake-ups), 256 made the app-close animation 24 ->
+21.5 ms a frame and darlingserver's own CPU lower, with no idle cost measured.
+
 simctl's developer commands (`x86sim ctl simctl`, `tools/launcher/core/src/simctl.rs`: `x86sim launch|terminate|
 get_app_container|listapps|push|location|addmedia|log stream|io|pidof|spawn|appinfo|install_app_data`) go to the same job as one-line JSON requests (`req <id> <json>`, answered by a
 `result <id> <json>` log line). The job does what CoreSimulatorBridge does inside a Mac's device, with the Bridge's
