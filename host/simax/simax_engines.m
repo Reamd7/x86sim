@@ -1,12 +1,13 @@
 // x86Sim: simax's readers for content UIKit's accessibility does not describe (game engines, SpriteKit, SceneKit),
 // hooked from simax.m (protocol: docs/protocols/SIMAX.md, "Engines").
 //
-//   simax_engines_screen_reader()  once, at a process's first tree: Flutter, Unity (2023.2+ AccessibilityHierarchy /
-//                                  AssistiveSupport), Unreal (Slate) and Godot (4.5+, AccessKit) build their
-//                                  accessibility trees only while a screen reader runs. In the images of those engines
-//                                  UIAccessibilityIsVoiceOverRunning answers yes (their bound pointers to it are
-//                                  rebound), and the "VoiceOver status changed" notification makes them look again.
-//                                  Nothing else in the process sees VoiceOver on.
+//   simax_engines_screen_reader()  once, at a process's first tree: Flutter, Unreal (Slate) and Godot (4.5+, AccessKit)
+//                                  build their accessibility trees only while a screen reader runs. In the images of
+//                                  those engines UIAccessibilityIsVoiceOverRunning answers yes (their bound pointers to
+//                                  it are rebound), and the "VoiceOver status changed" notification makes them look
+//                                  again. Nothing else in the process sees VoiceOver on. Not Unity: its image holds
+//                                  the game's native plugins, and VoiceOver-style ones then take a tap as a focus move
+//                                  (#264); simax_unity.m reads Unity through IL2CPP, which needs no switch.
 //   simax_engine_view(v)           whether v is a view whose content an engine reader describes: SKView, SCNView
 //                                  (1: always, less the nodes their own accessibility lists), Unity's UnityView (2: when
 //                                  it gave no accessibility elements of its own)
@@ -98,7 +99,6 @@ void simax_engines_screen_reader(void) {
 		const char* path = _dyld_get_image_name(i);
 		NSString* eng = nil;
 		if (path && strstr(path, "/Flutter.framework/Flutter")) eng = @"flutter";
-		else if (path && strstr(path, "/UnityFramework.framework/UnityFramework")) eng = @"unity";
 		else if (mh == unreal) eng = @"unreal";
 		else if (mh == godot) eng = @"godot";
 		if (!eng || mh->magic != MH_MAGIC_64) continue;

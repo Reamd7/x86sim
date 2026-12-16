@@ -11,7 +11,8 @@ simax_unity.m; docs/protocols/SIMAX.md "Engines"), driven through x86sim mcp ove
            app's own code still sees VoiceOver off
   unityfake  the Unity reader against tests/apps/x86unity (a stand-in UnityFramework exporting IL2CPP's API over a small
            uGUI scene, not Unity): button, toggle, slider, input field, text and a game object are listed with keys;
-           tap reaches a button; type goes into the focused input field through the component (onValueChanged,
+           tap reaches a button after the snapshots (the engine never sees VoiceOver on, else its tap only focuses:
+           #264); type goes into the focused input field through the component (onValueChanged,
            onEndEdit); the same with the object lookups stripped (X86UNITY_STRIPPED=1: the scene walk)
   flutter  a Flutter app (--flutter-app PATH --flutter-bundle ID): its semantics tree shows (buttons, text fields), its
            screen is drawn (not one colour); --flutter-tap LABEL is tapped (and the pixels must change) and
@@ -174,7 +175,7 @@ class Games(Run):
         self.check("%s: keys are instance ids" % tag, all((e.get("key") or "").startswith("unity:") for e in mine),
                    [e.get("key") for e in mine][:8])
         self.m.call("tap", target="Play", after="none")
-        self.check("%s: tap Play reaches the button" % tag, not self.m.call("wait_for", target="Score: 1", timeout=10)[2])
+        self.check("%s: tap Play reaches the button (not a VoiceOver focus move)" % tag, not self.m.call("wait_for", target="Score: 1", timeout=10)[2])
         self.m.call("tap", target="Your name", after="none")
         time.sleep(1)
         text, _, err, _ = self.m.call("type", text="Ada", after="none")
