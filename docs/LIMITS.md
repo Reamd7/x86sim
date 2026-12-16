@@ -41,6 +41,7 @@ the device's next start.
 | `cpu_quota` | `X86SIM_CPU_QUOTA` | none | `CPUQuota`, e.g. `400%` = four cores |
 | `cpu_weight` | `X86SIM_CPU_WEIGHT` | `40` | `CPUWeight` (desktop apps: 100) |
 | `io_max` | `X86SIM_IO_MAX` | `40M` | `IOReadBandwidthMax` / `IOWriteBandwidthMax` (`0`: no scope at all) |
+| (host-wide only) | `X86SIM_IO_BOOT_MAX` | `400M` | the same caps while the phone boots, until its home screen (never less than `X86SIM_IO_MAX`); then `X86SIM_IO_MAX` |
 | `io_iops` | `X86SIM_IO_IOPS` | `4000` | `IOReadIOPSMax` |
 | | `X86SIM_IO_DEV` | the device under the checkout (`df`) | The block device the two I/O limits name |
 
