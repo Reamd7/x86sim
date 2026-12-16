@@ -451,6 +451,16 @@ pub fn shipped_training(p: &Paths) -> Option<PathBuf> {
     Some(repo_root().join(format!("cli/libexec/arm64/training-{}.x86t", p.build_name()?)))
 }
 
+/// The files a shipped training file names its blocks by (hot::write_shipped, hot::load): the dyld cache's images (by
+/// install path) and the Mach-Os this cache dir's table places (by key: an app's key holds its container's UUID, which
+/// no other install has), as (name, start, end) sorted by start.
+pub fn shipped_texts(p: &Paths, cache: &Cache) -> Vec<(String, u64, u64)> {
+    let mut v = cache.texts();
+    v.extend(discover::read_placement(&p.placement()).into_iter().map(|r| (r.key, r.addr, r.addr + r.slot)));
+    v.sort_unstable_by_key(|t| t.1);
+    v
+}
+
 /// Perf 8: libarm64jit maps the libsystem stub dylibs it generates at fixed addresses at the top of the cache window
 /// (linux/arm64jit/a64.h kStubBase, kStubSlot), so their blocks belong in the image (the cache's import stubs link to
 /// them). One chunk each, trained blocks only (no file to scan); identity = the stubs' code hash that the first process
@@ -503,7 +513,7 @@ pub fn plan(p: &Paths, cfg: &Config) -> Result<Plan> {
         training.push(p.jc.clone());
     }
     let shipped = shipped_training(p);
-    let mut hot = hot::load(&training, &uuid, &p.aot.join("hot.bin"), cfg.train_until, shipped.as_deref().filter(|s| s.exists()))?;
+    let mut hot = hot::load(&training, &uuid, &shipped_texts(p, &cache), &p.aot.join("hot.bin"), cfg.train_until, shipped.as_deref().filter(|s| s.exists()))?;
     // "hot" and "loaded" pick what phones have run; with no training yet (a fresh install) they would pick nothing, so
     // the first build translates everything
     let mut cfg = cfg.clone();

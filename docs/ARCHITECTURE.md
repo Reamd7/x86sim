@@ -136,7 +136,8 @@ code is position dependent, so a slot is fixed once assigned and a rebuilt chunk
 profiles: the install's own `.bin` files (and `.live` files: what a program running on the image ran in its last 8
 sessions, image blocks and the ones it translated itself; libarm64jit's `jitcache.cpp`, `live_profile.h`, saved when
 translation goes quiet, every 120 s while it keeps growing and at exit) and the shipped
-`cli/libexec/arm64/training-<build>.x86t`.
+`cli/libexec/arm64/training-<build>.x86t` (each block named by its dyld cache image or placed Mach-O and its offset
+there, so it fits an iOS 26.x cache built on another machine: docs/DEVELOPMENT.md "Shipped pre-translate training").
 
 Ranking: the code slab is smaller than what the profiles ask for (an iOS hot set wants about 3 GB of 1.7), so blocks
 are ranked by the number of programs that ran them, then by whether a program on the image ran them lately (in a
