@@ -1,6 +1,8 @@
 //! One device: its screen (js/engine.js, constructed here with the elements this renders) with its tools beside it (a
 //! toolbar: the device's hardware buttons and gestures, then this browser's tools), the paired device beside it
 //! (js/pairview.js), the Accessibility Inspector's layer over the screen, and the side panel of folds (panels.rs).
+//! In a window of its own (`float`, float.rs) only the screen, its pair and its tools under a small header; the
+//! device's page in the hub's window shows `Floated` meanwhile.
 //!
 //! The screen is a named control for assistive technology and agents: role application while the device runs (keys go
 //! to the device; Tab and Shift+Tab leave it unless Send Tab is on), an image otherwise, described by its state (Off,
@@ -103,6 +105,8 @@ pub struct View {
     /// the Accessibility Inspector's layer over the screen (panels.rs AxPanel fills it)
     pub ax: Signal<panels::AxLayer>,
     pub ax_pick: Signal<Option<(f64, f64, bool)>>,
+    /// in a window of its own (float.rs)
+    pub float: bool,
     canvas: Signal<Option<Rc<MountedData>>>,
     pointer: Signal<bool>,
     paste: Signal<bool>,
@@ -290,12 +294,11 @@ fn PowerButtons(p: Phone, pending: bool) -> Element {
 fn DeviceMenu(p: Phone) -> Element {
     let off = !p.live() && p.state != "stopping";
     let running = p.state == "running";
-    let (p1, p2, p3, p4, p5) = (p.clone(), p.clone(), p.clone(), p.clone(), p.clone());
-    let id = p.id.clone();
+    let (p1, p2, p3, p4, p5, p6) = (p.clone(), p.clone(), p.clone(), p.clone(), p.clone(), p.clone());
     let stop_first = if off { "" } else { "Stop it first" };
     rsx! {
         MenuButton { label: "More for {p.name}", class: "btn ghost icon-sm", tip: "More", side: "bottom",
-            MenuItem { onclick: move |_| { let _ = api::window().open_with_url_and_target_and_features(&format!("#/phone/{}", api::enc(&id)), &format!("x86sim-{id}"), "popup,width=520,height=980"); }, "Open in own window" }
+            if crate::float::can_detach() { MenuItem { onclick: move |_| { crate::float::pop_out(&p6); }, "Open in own window" } }
             if running { MenuItem { onclick: move |_| { spawn(crate::pages::devices::power(p1.clone(), "restart")); }, "Restart" } }
             MenuSep {}
             MenuItem { onclick: move |_| crate::pages::dialogs::open("rename", Some(p2.clone())), "Rename…" }
@@ -324,8 +327,43 @@ fn screen_word(screen: &str, state: &str, running: bool) -> &'static str {
     }
 }
 
+/// A device's page while the device is in a window of its own (float.rs): its header, and the ways back to it
 #[component]
-pub fn PhoneView(id: String) -> Element {
+pub fn Floated(id: String) -> Element {
+    let p = use_facts(id.clone())();
+    let pid = p.as_ref().map(|p| p.id.clone()).unwrap_or(id.clone());
+    let back = pid.clone();
+    rsx! {
+        div { class: "flex h-full flex-col",
+            header { class: "flex h-12 shrink-0 items-center gap-2 border-b px-3 sm:px-4", PhoneHeader { id: id.clone() } }
+            // the focus in here when the device comes back goes on to Detach window (float.rs set_floating)
+            div { class: "grid flex-1 place-items-center bg-zinc-100 p-8 text-center dark:bg-zinc-900", "data-floated": "{pid}",
+                div { class: "flex flex-col items-center gap-3",
+                    Icon { name: "picture-in-picture-2", class: "size-8 text-zinc-600 dark:text-zinc-400" }
+                    p { class: "text-sm font-medium", "In its own window" }
+                    div { class: "flex flex-wrap justify-center gap-2",
+                        // outline: the header's Start is the page's one filled button
+                        button { class: "btn outline", r#type: "button",
+                            onmounted: move |e| if crate::float::take_focus(&pid) { focus(Some(e.data())) },
+                            onclick: move |_| crate::float::dock(&back),
+                            Icon { name: "picture-in-picture" }
+                            "Reattach"
+                        }
+                        if let Some(p) = p {
+                            button { class: "btn outline", r#type: "button", onclick: move |_| { crate::float::pop_out(&p); },
+                                Icon { name: "picture-in-picture-2" }
+                                "Show window"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn PhoneView(id: String, #[props(default)] float: bool) -> Element {
     let h = hub();
     let control = h.control();
     let facts = use_facts(id.clone());
@@ -345,6 +383,7 @@ pub fn PhoneView(id: String) -> Element {
         front: Signal::new(String::new()),
         ax: Signal::new(panels::AxLayer::default()),
         ax_pick: Signal::new(None),
+        float,
         canvas: Signal::new(None),
         pointer: Signal::new(false),
         paste: Signal::new(false),
@@ -420,6 +459,18 @@ pub fn PhoneView(id: String) -> Element {
             e.act1("setPair", pair_view().map(|j| j.0).unwrap_or(JsValue::NULL));
         }
     });
+    // a device's own window fitted to its screen, pair and tools once they are laid out, and again when the device
+    // turns or its pair comes or goes
+    let fit_key = use_memo(move || facts().map(|p| (p.screen, p.orientation, p.pair.and_then(|x| x.peer))));
+    use_effect(move || {
+        let _ = fit_key();
+        if let (true, Some(_), Some(stage)) = (float, engine(), els.read()[4].clone()) {
+            spawn(async move {
+                gloo_timers::future::TimeoutFuture::new(400).await;
+                crate::float::fit(&stage);
+            });
+        }
+    });
     let p = facts();
     let name = p.as_ref().map(|p| p.name.clone()).unwrap_or(id.clone());
     let running = view.running();
@@ -452,10 +503,18 @@ pub fn PhoneView(id: String) -> Element {
     let start = p.clone().filter(|p| control && word == "Off" && p.state != "stopping");
     rsx! {
         div { class: "flex h-full flex-col",
-        // the device's own header row: back to Devices, its name (the page's h1), state, power and More
-        header { class: "flex h-12 shrink-0 items-center gap-2 border-b px-3 sm:px-4", PhoneHeader { id: id.clone() } }
-        div { class: "flex min-h-0 flex-1 flex-col lg:flex-row",
-            div { class: "relative flex h-[72dvh] min-h-0 min-w-0 shrink-0 items-center justify-center gap-3.5 bg-zinc-100 p-2 lg:h-auto lg:flex-1 dark:bg-zinc-900",
+        // the device's own header row: back to Devices, its name (the page's h1), state, power and More; in its own
+        // window its name and state
+        if float {
+            header { class: "flex h-10 shrink-0 items-center gap-2 border-b px-3",
+                PageTitle { title: name.clone(), class: "min-w-0 truncate text-sm font-semibold" }
+                if let Some(p) = &p { DeviceState { state: p.shown_state(), class: "shrink-0" } }
+            }
+        } else {
+            header { class: "flex h-12 shrink-0 items-center gap-2 border-b px-3 sm:px-4", PhoneHeader { id: id.clone() } }
+        }
+        div { class: "flex min-h-0 flex-1 flex-col lg:flex-row", role: float.then_some("main"),
+            div { class: if float { "relative flex min-h-0 min-w-0 flex-1 items-center justify-center gap-3.5 bg-zinc-100 p-2 dark:bg-zinc-900" } else { "relative flex h-[72dvh] min-h-0 min-w-0 shrink-0 items-center justify-center gap-3.5 bg-zinc-100 p-2 lg:h-auto lg:flex-1 dark:bg-zinc-900" },
                 onmounted: move |e| put(4, e),
                 if let Some(pp) = peer.clone().filter(|p| p.platform == "watchos") { PairBox { key: "{pp.id}", partner: pp, control, first: true } }
                 div { class: "screenwrap", onmounted: move |e| put(1, e),
@@ -484,25 +543,30 @@ pub fn PhoneView(id: String) -> Element {
                 if takes_keys { span { id: "{kid}", class: "sr-only", "{keys_line}" } }
                 span { class: "sr-only", role: "status", "{name} screen: {word}" }
                 if let Some(pp) = peer.clone().filter(|p| p.platform != "watchos") { PairBox { key: "{pp.id}", partner: pp, control, first: false } }
-                div { class: "hidden self-center sm:block",
+                // in its own window beside the screen at every width
+                div { class: if float { "self-center" } else { "hidden self-center sm:block" },
                     ToolColumn { vertical: true, onwidth: move |w: f64| if (*tools_w.peek() - w).abs() > 0.5 { tools_w.set(w) } }
                 }
-                Tip { text: "Panels", class: "absolute right-2 bottom-2 lg:hidden",
-                    button { class: "btn outline icon-sm", r#type: "button", "aria-label": "Panels",
-                        onclick: move |_| { if let Some(s) = side.peek().clone() { spawn(async move { let _ = s.scroll_to(ScrollBehavior::Smooth).await; let _ = s.set_focus(true).await; }); } },
-                        Icon { name: "panel-right" }
+                if !float {
+                    Tip { text: "Panels", class: "absolute right-2 bottom-2 lg:hidden",
+                        button { class: "btn outline icon-sm", r#type: "button", "aria-label": "Panels",
+                            onclick: move |_| { if let Some(s) = side.peek().clone() { spawn(async move { let _ = s.scroll_to(ScrollBehavior::Smooth).await; let _ = s.set_focus(true).await; }); } },
+                            Icon { name: "panel-right" }
+                        }
                     }
                 }
             }
-            div { class: "shrink-0 border-b px-2 py-1 sm:hidden", ToolColumn { vertical: false } }
+            if !float { div { class: "shrink-0 border-b px-2 py-1 sm:hidden", ToolColumn { vertical: false } } }
             // a scroller of its own only beside the screen: stacked under it the page scrolls, and a pane with nothing
             // to scroll that still counted as one would swallow the finger or wheel (#dv-side hands no scroll on).
             // Positioned, so its sr-only text's absolute boxes scroll with it instead of making the page area taller,
             // and clipped sideways, so those past a truncated cell don't make it (or the panels) scroll sideways
-            aside { id: "dv-side", "aria-label": "Device panels", tabindex: "-1",
-                class: "relative w-full shrink-0 overflow-x-clip border-l bg-white outline-none lg:w-88 lg:overflow-y-auto dark:bg-zinc-950",
-                onmounted: move |e| side.set(Some(e.data())),
-                panels::SidePanels {}
+            if !float {
+                aside { id: "dv-side", "aria-label": "Device panels", tabindex: "-1",
+                    class: "relative w-full shrink-0 overflow-x-clip border-l bg-white outline-none lg:w-88 lg:overflow-y-auto dark:bg-zinc-950",
+                    onmounted: move |e| side.set(Some(e.data())),
+                    panels::SidePanels {}
+                }
             }
             if paste() {
                 PasteDialog {
@@ -601,6 +665,8 @@ fn ToolColumn(vertical: bool, onwidth: Option<EventHandler<f64>>) -> Element {
     let gestures: Vec<_> = gestures.into_iter().map(|t| (next(), t)).collect();
     let pointer_i = (control && platform == "ios" && ipad).then(&mut next);
     let type_i = control.then(&mut next);
+    // Detach window (not on a phone or tablet, nor under the screen below 640 px), or in its own window Reattach
+    let window_i = (v.float || (vertical && crate::float::can_detach())).then(&mut next);
     let tab_i = control.then(&mut next);
     let (sound_i, rec_i, shot_i, more_i) = (next(), next(), next(), next());
     let device_group = !hw.is_empty() || type_i.is_some();
@@ -645,6 +711,14 @@ fn ToolColumn(vertical: bool, onwidth: Option<EventHandler<f64>>) -> Element {
                 if !vertical { div { class: sep, "aria-hidden": "true" } }
             }
             div { class: pill, role: "group", "aria-label": "This browser",
+                if let Some(i) = window_i {
+                    if v.float {
+                        Tool { index: i, icon: "picture-in-picture", label: "Reattach", tip: "Back into the hub's window", side, onclick: move |_| crate::float::reattach(&v.id.peek()) }
+                    } else {
+                        Tool { index: i, icon: "picture-in-picture-2", label: "Detach window", tip: "The screen and its buttons in a window of their own", side, focus: crate::float::take_focus(&id),
+                            onclick: move |_| if let Some(p) = v.facts.peek().clone() { if crate::float::pop_out(&p) { crate::float::focus_next(&p.id) } } }
+                    }
+                }
                 if let Some(i) = tab_i {
                     Tool { index: i, icon: "arrow-right-to-line", label: "Send Tab to the device", tip: "Tab goes to the device until the screen loses the focus · F6 leaves it", side, off, pressed: Some(send_tab()),
                         onclick: move |_| {
@@ -758,6 +832,9 @@ fn Tool(
     #[props(default)]
     red: bool,
     #[props(default = TOOL.to_string(), into)] class: String,
+    /// takes the focus when it appears
+    #[props(default)]
+    focus: bool,
     onclick: EventHandler<()>,
 ) -> Element {
     let tool = use_tool_item(index);
@@ -767,7 +844,7 @@ fn Tool(
     rsx! {
         Tip { text: tip, side,
             button { class: "{cls}", r#type: "button", "aria-label": "{label}", "aria-pressed": pressed.map(|b| b.to_string()), "aria-disabled": off.then_some("true"), tabindex: tool.tabindex(),
-                onmounted: move |e| tool.mounted(e),
+                onmounted: move |e| { if focus { crate::ui::focus(Some(e.data())) } tool.mounted(e) },
                 onfocus: move |_| tool.focused(),
                 onkeydown: move |e| { tool.key(&e); },
                 onclick: move |_| if !off { onclick.call(()) },

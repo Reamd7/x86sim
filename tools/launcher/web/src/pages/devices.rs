@@ -409,7 +409,6 @@ fn Actions(p: Phone, #[props(default = true)] fixed_w: bool) -> Element {
     let off = p.state == "off";
     let name = p.name.clone();
     let id = p.id.clone();
-    let id2 = p.id.clone();
     let stop_first = if off { "" } else { "Stop it first" };
     let wrap_cls = if fixed_w { "flex w-36 shrink-0 items-center justify-end gap-1" } else { "flex shrink-0 items-center justify-end gap-1" };
     rsx! {
@@ -441,7 +440,7 @@ fn Actions(p: Phone, #[props(default = true)] fixed_w: bool) -> Element {
                             if p.paused { "Resume" } else { "Pause" }
                         }
                     }
-                    MenuItem { onclick: move |_| { let _ = api::window().open_with_url_and_target_and_features(&format!("#/phone/{}", api::enc(&id2)), &format!("x86sim-{id2}"), "popup,width=520,height=980"); }, "Open in own window" }
+                    if crate::float::can_detach() { MenuItem { onclick: { let p = p.clone(); move |_| { crate::float::pop_out(&p); } }, "Open in own window" } }
                     if let Some(st) = hold {
                         MenuSep {}
                         if st == "held" {

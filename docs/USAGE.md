@@ -21,8 +21,12 @@ Its pages:
   its own, rename, clone, erase or remove it. Drop an .app, .ipa or .xcarchive on a running device's row to install
   it. **Running** keeps to the devices that are on; **Table** shows every device as one table instead of the groups
   (state, model, memory, CPU, OS and uptime as the width allows; a pool's member keeps to Open there, its pool's
-  controls are in the list). Both are remembered in this browser. A device's page has its screen and buttons, its feature toggles, memory, CPU and processes, and its logs
-  (copied or saved).
+  controls are in the list). Both are remembered in this browser. A device's page has its screen and buttons, its
+  feature toggles, memory, CPU and processes, and its logs (copied or saved). **Detach window** (beside the screen;
+  **Open in own window** in the ⋯ menus) moves the screen and its buttons into a window of their own, fitted to them,
+  as Simulator gives each device a window. The device's page shows **Reattach** meanwhile, and the window has
+  **Reattach** where Detach was; closing the window also brings the screen back. Not offered on a phone or tablet, or
+  below 640 px.
   Its Simulate section sets appearance, text size, Increase Contrast, fidelity and the hardware keyboard, and erases
   or clones the device. Location sets the simulated location (as `x86sim location`): a place (latitude, longitude, or a
   map link with it), one of Apple's scenarios, or a route between places at a speed. Further folds hold Share, Web
