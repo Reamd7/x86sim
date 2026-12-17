@@ -24,6 +24,7 @@
 #include <time.h>
 #include <objc/runtime.h>
 #include <pthread.h>
+#include <pwd.h>
 #include <semaphore.h>
 #include <sqlite3.h>
 #include <stdbool.h>
@@ -1455,6 +1456,29 @@ __attribute__((constructor)) static void shim_owner_init(void)
 	if (!strcmp(getprogname(), "iconservicesagent"))
 		_dyld_register_func_for_add_image(shim_owner_added);
 }
+
+// x86Sim fidelity: the simulated user's own uid has no account in the simulator. On a Mac every simulator process runs
+// as the host user, whose account is in Directory Services, not in the host's /etc/passwd, and the simulator's
+// libsystem_info has no Directory Services module (cache, file, mdns): getpwuid of its own uid finds nothing, and
+// FileManager's attributes of the app's own files carry NSFileOwnerAccountID but no NSFileOwnerAccountName (the group,
+// staff, is in the host's /etc/group). Here that uid is Darling's user (root, or the invoking Linux user), which
+// Darling's /etc/passwd lists, so x86Sim answered "root". Lookups of other uids, and by name, are unchanged.
+static struct passwd* shim_getpwuid(uid_t uid)
+{
+	if (uid == getuid())
+		return NULL;
+	return getpwuid(uid);
+}
+DYLD_INTERPOSE(shim_getpwuid, getpwuid)
+static int shim_getpwuid_r(uid_t uid, struct passwd* pw, char* buf, size_t len, struct passwd** result)
+{
+	if (uid == getuid()) {
+		*result = NULL;
+		return 0;
+	}
+	return getpwuid_r(uid, pw, buf, len, result);
+}
+DYLD_INTERPOSE(shim_getpwuid_r, getpwuid_r)
 
 // x86Sim (arm64, Speed 24): the simulator build of RunningBoard never suspends an app whose Info.plist lists the
 // "audio" background mode (-[RBProcess _lock_suspend]: "Ignoring suspend because this process is simulated and has
