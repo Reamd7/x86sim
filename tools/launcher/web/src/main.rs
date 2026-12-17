@@ -10,6 +10,7 @@
 #![allow(unused_parens)]
 
 mod api;
+mod float;
 mod fmt;
 mod icons;
 mod pages;
@@ -54,6 +55,8 @@ pub struct Hub {
     pub kick: Signal<u64>,
     /// pages moved to since the page loaded: a page's heading takes the focus after a move (not on load)
     pub moves: Signal<u32>,
+    /// devices in a window of their own (float.rs): their pages here are placeholders
+    pub floating: Signal<Vec<String>>,
 }
 
 /// The page's shared state; works in components, event handlers and tasks
@@ -120,7 +123,9 @@ fn Root(me: Me) -> Element {
         share: Signal::new(None),
         kick: Signal::new(0),
         moves: Signal::new(0),
+        floating: Signal::new(vec![]),
     });
+    use_hook(|| float::listen(hubctx.floating));
     let Hub { mut phones, mut loaded, hub: mut hubstate, kick, .. } = hubctx;
     let owner = me.owner;
     // the device list every 2 s, at once when kicked (a resource restarts when kick changes)
@@ -208,6 +213,7 @@ fn Shell() -> Element {
     let me = h.me.read().clone();
     let route = use_route::<Route>();
     let start = use_context::<StartPhone>();
+    use_hook(float::name_main);
     // the start: a ?phone= link, or a link for one device
     use_hook(|| {
         if let Some(p) = start.0.clone().or(me.phone.clone()) {
@@ -229,17 +235,7 @@ fn Shell() -> Element {
             go(Route::Setup {});
         }
     });
-    // the look: Settings › Appearance (system, dark, light)
-    let appearance = use_memo(move || hubstate.read().as_ref().map(|h| h.hub.appearance.clone()).unwrap_or_else(|| "system".into()));
-    use_effect(move || {
-        let a = appearance();
-        let w = api::window();
-        let sys_dark = w.match_media("(prefers-color-scheme: dark)").ok().flatten().map(|m| m.matches()).unwrap_or(false);
-        let dark = a == "dark" || (a != "light" && sys_dark);
-        if let Some(e) = w.document().and_then(|d| d.document_element()) {
-            let _ = e.class_list().toggle_with_force("dark", dark);
-        }
-    });
+    use_appearance();
     // Settings › Open a device when it starts
     let mut prev = use_signal(std::collections::HashMap::<String, String>::new);
     let open_on_start = use_memo(move || hubstate.read().as_ref().is_some_and(|h| h.hub.open_on_start));
@@ -339,6 +335,21 @@ fn Shell() -> Element {
             }
         }
     }
+}
+
+/// The look: Settings › Appearance (system, dark, light); the Shell's and a device's own window's
+pub fn use_appearance() {
+    let hubstate = hub().hub;
+    let appearance = use_memo(move || hubstate.read().as_ref().map(|h| h.hub.appearance.clone()).unwrap_or_else(|| "system".into()));
+    use_effect(move || {
+        let a = appearance();
+        let w = api::window();
+        let sys_dark = w.match_media("(prefers-color-scheme: dark)").ok().flatten().map(|m| m.matches()).unwrap_or(false);
+        let dark = a == "dark" || (a != "light" && sys_dark);
+        if let Some(e) = w.document().and_then(|d| d.document_element()) {
+            let _ = e.class_list().toggle_with_force("dark", dark);
+        }
+    });
 }
 
 /// The page area (for the skip link)

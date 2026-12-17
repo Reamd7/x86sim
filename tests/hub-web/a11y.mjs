@@ -352,11 +352,16 @@ for (const [th, w, h] of [["light", 1280, 860], ["dark", 1280, 860], ["light", 3
     await go(`/?nodesync#/phone/device-a64-${dev}`, `document.body.innerText.includes('${dev}')`);
     await checkState(`${th}-${w}-phone-${dev}`, { title: dev, reflow: w < 500, narrow: w < 1024 });
   }
+  // a device in a window of its own (float.rs): its header the banner, its screen and tools the main, no sidebar
+  for (const dev of ["f-iphone", "f-pairphone"]) {
+    await go(`/?nodesync#/float/device-a64-${dev}`, `document.body.innerText.includes('${dev}')`);
+    await checkState(`${th}-${w}-float-${dev}`, { title: dev, reflow: w < 500, narrow: true });
+  }
 }
 // 320 px wide (400 % zoom of a 1280 px window): nothing scrolls sideways
 await theme("light");
 await vp(320, 640);
-for (const [p, path, title] of [...PAGES, ["phone", "/?nodesync#/phone/device-a64-f-iphone", "f-iphone"]]) {
+for (const [p, path, title] of [...PAGES, ["phone", "/?nodesync#/phone/device-a64-f-iphone", "f-iphone"], ["float", "/?nodesync#/float/device-a64-f-iphone", "f-iphone"]]) {
   await go(path);
   await checkState(`light-320-${p}`, { title, reflow: true, tab: false, narrow: true });
   if (p === "devices") {
@@ -370,6 +375,39 @@ for (const [p, path, title] of [...PAGES, ["phone", "/?nodesync#/phone/device-a6
 }
 // the stand-in translator above can't use the images x86sim aot names: the page says so and offers no run
 await vp(1280, 860);
+// Detach window: the focus goes to the placeholder's Reattach, and back to Detach window after it (2.4.3); the
+// placeholder is a page of its own (light and dark, 1280 and 390). No Detach where the screen's tools are under it
+// (below 640 px) or the pointer is a finger
+{
+  const DETACH = "document.querySelector('[role=toolbar] button[aria-label=\"Detach window\"]')";
+  const REATTACH = "[...document.querySelectorAll('main button')].find(b => b.textContent.trim() === 'Reattach')";
+  await go("/?nodesync#/phone/device-a64-f-iphone", `!!${DETACH}`);
+  await cdp("Runtime.evaluate", { expression: `${DETACH}.focus(); ${DETACH}.click()`, userGesture: true });
+  ok(await waitFor(`document.body.innerText.includes('In its own window') && document.activeElement === ${REATTACH}`), "floated: the device's page is a placeholder, the focus on its Reattach (2.4.3)");
+  for (const [th, w, h] of [["light", 1280, 860], ["dark", 1280, 860], ["light", 390, 844], ["dark", 390, 844]]) {
+    await theme(th);
+    await vp(w, h);
+    await sleep(300);
+    await checkState(`${th}-${w}-floated`, { title: "f-iphone", reflow: w < 500, narrow: w < 1024 });
+  }
+  await theme("light");
+  await vp(1280, 860);
+  ok(await ev(`[...document.querySelectorAll('main button')].filter(b => getComputedStyle(b).backgroundColor !== 'rgba(0, 0, 0, 0)' && !b.classList.contains('outline') && !b.classList.contains('ghost') && b.getClientRects().length).length <= 1`), "floated: one filled button at most");
+  await ev(`${REATTACH}.focus(); ${REATTACH}.click()`);
+  ok(await waitFor(`!!document.querySelector('canvas.screen') && document.activeElement === ${DETACH}`), "…Reattach: the screen back, the focus on Detach window (2.4.3)");
+  await vp(390, 844);
+  ok(await waitFor(`!${DETACH} || !${DETACH}.getClientRects().length`), "…no Detach window below 640 px (the tools are under the screen)");
+  await vp(1280, 860);
+  await cdp("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  await cdp("Emulation.setEmitTouchEventsForMouse", { enabled: true });
+  // (a reload: the same address again would only move within the page)
+  await cdp("Page.reload");
+  await waitFor("!!document.querySelector('canvas.screen')");
+  await sleep(700);
+  ok(await ev(`matchMedia('(pointer: coarse)').matches && !${DETACH}`), "…nor where the pointer is a finger (a phone's or tablet's browser has no windows beside each other)");
+  await cdp("Emulation.setEmitTouchEventsForMouse", { enabled: false });
+  await cdp("Emulation.setTouchEmulationEnabled", { enabled: false });
+}
 await go("/#/aot", "document.body.innerText.includes('Translator outdated')");
 ok(await ev("document.querySelector('#aot-head')?.textContent === 'Translator outdated'"), "aot: an outdated translator is the page's state");
 ok(await ev("[...document.querySelectorAll('main button')].some(b => b.textContent.trim() === 'Start' && b.disabled) && [...document.querySelectorAll('main button')].some(b => b.textContent.trim() === 'Redo all' && b.disabled)"), "aot: no run offered while the translator can't use the image");

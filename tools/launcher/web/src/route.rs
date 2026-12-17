@@ -1,7 +1,8 @@
 //! The hub's routes (dioxus-router) on the address's fragment, as links in the wild have them: `#/`, `#/settings`,
-//! `#/phone/<id>`. HubHistory is dioxus-web's HashHistory that keeps the query (`?nodesync`, `?flat=1`; the token is
-//! taken out before launch, api::token()), and CspDocument is dioxus-web's document with a title the page's CSP allows
-//! (dioxus-web sets it through eval, which the CSP refuses): `document::Title` works on every page.
+//! `#/phone/<id>`, `#/float/<id>` (a device in a window of its own, without the hub around it: float.rs). HubHistory is
+//! dioxus-web's HashHistory that keeps the query (`?nodesync`, `?flat=1`; the token is taken out before launch,
+//! api::token()), and CspDocument is dioxus-web's document with a title the page's CSP allows (dioxus-web sets it
+//! through eval, which the CSP refuses): `document::Title` works on every page.
 use crate::pages;
 use crate::phone;
 use dioxus::document::{Document, Eval, LinkProps, MetaProps};
@@ -13,6 +14,8 @@ use wasm_bindgen::{JsCast, JsValue};
 #[derive(Routable, Clone, PartialEq, Debug)]
 #[rustfmt::skip]
 pub enum Route {
+    #[route("/float/:id")]
+    Float { id: String },
     #[layout(crate::Shell)]
         #[route("/")]
         Devices {},
@@ -45,7 +48,7 @@ impl Route {
             Route::Setup {} => "Setup".into(),
             Route::Develop {} => "Develop".into(),
             Route::OAuth { .. } => "Connect an agent".into(),
-            Route::Phone { id } => crate::hub().phone(id).map(|p| p.name).unwrap_or_else(|| id.clone()),
+            Route::Phone { id } | Route::Float { id } => crate::hub().phone(id).map(|p| p.name).unwrap_or_else(|| id.clone()),
         }
     }
     pub fn phone(id: &str) -> Route {
@@ -124,8 +127,22 @@ fn Phone(id: String) -> Element {
     let name = crate::hub().phone(&id).map(|p| p.name).unwrap_or_else(|| id.clone());
     rsx! {
         // a one-item list: its key makes another device a new page (dioxus compares keys only in lists)
-        for k in [id.clone()] { phone::PhoneView { key: "{k}", id: k.clone() } }
+        // while it is in a window of its own (float.rs): a placeholder, no second stream
+        for k in [id.clone()] {
+            if crate::float::floats(&k) { phone::Floated { key: "{k}", id: k.clone() } } else { phone::PhoneView { key: "{k}", id: k.clone() } }
+        }
         document::Title { "{name} · x86Sim" }
+    }
+}
+/// A device in a window of its own (float.rs): its screen, frame and buttons
+#[component]
+fn Float(id: String) -> Element {
+    crate::use_appearance();
+    crate::float::use_window(id.clone());
+    let name = crate::hub().phone(&id).map(|p| p.name).unwrap_or_else(|| id.clone());
+    rsx! {
+        document::Title { "{name} · x86Sim" }
+        phone::PhoneView { id, float: true }
     }
 }
 

@@ -188,6 +188,7 @@ logic and UI tests) on iPhone, iPad, Apple TV, Apple Watch and Vision Pro.
 | Shared memory between devices | KSM opt-in for pool devices (`x86sim pool ksm`) | better (Linux only) |
 | Fast copies | reflink clones (`clone`, pool members) | same as APFS clones on a Mac |
 | Watch paired to an iPhone | yes (`x86sim pair`), both booted at once; started and stopped together; the watch's screen beside the iPhone in the hub; pairing from the device menu | same (WatchConnectivity, the Watch app); better: Simulator shows them as separate windows |
+| A device in a window of its own | the hub's **Detach window**: the screen, its frame and its buttons in a window fitted to them, one per device; the device's page shows a placeholder with **Reattach** meanwhile | close: Simulator gives each device a window; Window › Physical Size, Point Accurate and Pixel Accurate aren't offered (the window fits the screen), nor Stay On Top (a page can't keep a window on top; the desktop's own Keep Above can) |
 | A paired set from the pool | `phone_take paired_watch=true` (`x86sim pool take --paired-watch`): a booted iPhone and its watch, released and reset together | better (no pool on a Mac) |
 
 ## Speed
