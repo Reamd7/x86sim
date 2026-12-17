@@ -187,6 +187,7 @@ logic and UI tests) on iPhone, iPad, Apple TV, Apple Watch and Vision Pro.
 | Trimming a device | feature sets (Full, Lean, Minimal) with each part's memory cost; per-device memory cap; idle clean-up | better |
 | Shared memory between devices | KSM opt-in for pool devices (`x86sim pool ksm`) | better (Linux only) |
 | Fast copies | reflink clones (`clone`, pool members) | same as APFS clones on a Mac |
+| Siri and Search language assets on a new device | `device create` reflinks them from a stopped device on the same runtime (`data/private/var/MobileAsset`, iOS 27: ~870 MB); mobileassetd downloads only what is missing | better (a Mac's new simulator device downloads them in its first minutes) |
 | Watch paired to an iPhone | yes (`x86sim pair`), both booted at once; started and stopped together; the watch's screen beside the iPhone in the hub; pairing from the device menu | same (WatchConnectivity, the Watch app); better: Simulator shows them as separate windows |
 | A paired set from the pool | `phone_take paired_watch=true` (`x86sim pool take --paired-watch`): a booted iPhone and its watch, released and reset together | better (no pool on a Mac) |
 
