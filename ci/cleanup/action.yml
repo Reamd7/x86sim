@@ -1,5 +1,5 @@
 name: x86Sim devices cleanup
-description: Collect what the x86Sim devices show (screens, last seconds of video, snapshots, logs), upload it and stop the devices. Run it with `if always()`.
+description: Collect what the x86Sim devices show (screens, last seconds of video, snapshots, logs), upload it, list the captures on the job's summary page and stop the devices. Run it with `if always()`.
 
 inputs:
   dir:
@@ -16,6 +16,11 @@ inputs:
   collect:
     description: Capture each running device (true) or only upload and stop (false).
     default: "true"
+  summary:
+    description: >
+      Add the captures to the job's summary page (true): the index of x86sim test --capture-on-failure's captures and
+      each failed test's message, with the device captures made here.
+    default: "true"
 
 runs:
   using: composite
@@ -27,6 +32,14 @@ runs:
       env:
         DIR: ${{ inputs.dir }}
       run: '"$GITHUB_ACTION_PATH/../x86sim-ci.sh" collect "$DIR"'
+
+    - name: Job summary
+      if: inputs.summary == 'true'
+      shell: bash
+      env:
+        DIR: ${{ inputs.dir }}
+        NAME: ${{ inputs.name }}
+      run: '"$GITHUB_ACTION_PATH/../x86sim-ci.sh" summary "$DIR" "$NAME"'
 
     - name: Upload
       uses: actions/upload-artifact@v4
