@@ -152,7 +152,7 @@ pub fn darling_state() -> DarlingState {
     DarlingState::Ready
 }
 
-/// A checkout whose external/darling is not the commit it pins (a pull without a submodule update): phones boot on a
+/// A checkout whose external/darling is behind the commit it pins (a pull without a submodule update): phones boot on a
 /// Darling without the fixes merged since (2026-12-16: one built before #439's fix, so a Vision Pro never reached its
 /// home screen). None: the pinned commit, or no Darling checkout (an AppImage, a worktree using another's build).
 pub fn darling_behind() -> Option<String> {
@@ -166,7 +166,10 @@ pub fn darling_behind() -> Option<String> {
         return None;
     }
     let (pin, head) = (git(&root, "HEAD:external/darling")?, git(&src, "HEAD")?);
-    (pin != head).then(|| format!("external/darling is at {head:.9}, x86Sim pins {pin:.9}: run build/submodules.sh external/darling, then make darling-install"))
+    // behind only: a Darling checkout ahead of the pin (work on the fork) is no reason to reset it
+    let behind = pin != head
+        && Command::new("git").arg("-C").arg(&src).args(["merge-base", "--is-ancestor", &head, &pin]).stdin(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    behind.then(|| format!("external/darling is at {head:.9}, x86Sim pins {pin:.9}: run build/submodules.sh external/darling, then make darling-install"))
 }
 
 /// Darling runs without root, through a user namespace (the AppImage's userns mode, build/release/darling-userns.sh)
@@ -470,7 +473,7 @@ pub fn checks() -> Vec<Check> {
         }
     });
     if let Some(why) = darling_behind() {
-        v.push(check("Darling source", Level::Warn, "not the commit x86Sim pins", format!("{why}.")));
+        v.push(check("Darling source", Level::Warn, "behind the commit x86Sim pins", format!("{why}.")));
     }
     v
 }
