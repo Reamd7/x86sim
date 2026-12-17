@@ -101,9 +101,10 @@ pub fn stop_all(state: &Path, own_prefix: Option<&Path>) {
 const PHONE_VARS: [&str; 6] = ["A64_DEVICE", "X86SIM_DEVICE", "DPREFIX", "A64_DPREFIX", "__mldr_sockpath", "SIMULATOR_UDID"];
 
 /// Starts a helper on `base`.sock (log appended or new), not as this process's child: a stop that ends an earlier
-/// boot's children must not take a helper other phones started sharing. Waits up to 5 s for its socket. It gets the
-/// boot's environment without the device's own variables: it belongs to no one phone, and with A64_DEVICE the phone
-/// that started it looked booted for as long as any phone rendered through it (devlife::boot_processes, #293).
+/// boot's children must not take a helper other phones started sharing. Waits for its socket while it runs, up to
+/// START_WAIT. It gets the boot's environment without the device's own variables: it belongs to no one phone, and with
+/// A64_DEVICE the phone that started it looked booted for as long as any phone rendered through it
+/// (devlife::boot_processes, #293).
 ///
 /// Issue #307: it runs in a systemd scope of its own (x86sim-mtlvk<key>-*, under x86sim.slice: counted in
 /// X86SIM_TOTAL_MEM_MAX, never in one phone's X86SIM_MEM_MAX). In the scope of the phone that started it, its shared
@@ -140,19 +141,30 @@ fn spawn(bin: &Path, base: &Path, env: &[(String, String)], append_log: bool, in
     // pid and start time (kept across systemd-run's exec of mtlvk): a reused pid is not it
     let id = proc::ProcId::of(pid);
     let _ = std::fs::write(with(base, "pid"), format!("{pid}\n"));
-    for _ in 0..50 {
+    let t0 = std::time::Instant::now();
+    while t0.elapsed() < START_WAIT {
         if with(base, "sock").exists() {
             break;
         }
-        // systemd-run that could not make the scope exits without running mtlvk
-        if in_scope && !id.is_some_and(proc::ProcId::alive) {
-            tracing::warn!("mtlvk: no scope of its own ({} did not start it): running it here", unit(base));
-            return None;
+        if !id.is_some_and(proc::ProcId::alive) {
+            // systemd-run that could not make the scope exits without running mtlvk
+            if in_scope {
+                tracing::warn!("mtlvk: no scope of its own ({} did not start it): running it here", unit(base));
+                return None;
+            }
+            // a helper that found no device has ended: no reason to wait on
+            break;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
     Some(pid)
 }
+
+/// How long a helper that is still starting may take to listen. It was 5 s whatever the helper did: on WSL 2 the first
+/// start of Mesa's Dozen (Vulkan on Direct3D 12) after its files left the page cache took 4.5 s to enumerate the
+/// adapters alone, and GPU boots on a loaded host went on with Metal off, the helper they had started stopped half way
+/// (its log empty). One that ends (no device, a crash) ends the wait at once.
+const START_WAIT: Duration = Duration::from_secs(30);
 
 /// The helper's scope unit: x86sim-mtlvk<key>-<this pid>-<ms> (unique: an ended helper's scope may still be
 /// collected while the next one starts)

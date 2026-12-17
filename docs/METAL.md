@@ -94,8 +94,8 @@ Cross-process IOSurfaces (`com.apple.IOSurface.Remote`, host/iosurfaced/iosurfac
 `x86sim ctl boot` (core `boot/mtlvk.rs`) starts this boot's mtlvk on `mtlvk<key>.sock` in its socket dir (log
 `mtlvk<key>.log` beside it; the socket dir is `x86sim-st-<hash of the state dir>` in the run dir, short whatever the
 root, #455; the key names the GPU choice, see [GPU selection](#gpu-selection)), or shares a
-running one (`A64_MTLVK_SOCKET`), and waits up to 5 s for the socket. If mtlvk does not come up, it boots with
-`X86SIM_METAL=0`:
+running one (`A64_MTLVK_SOCKET`), and waits for the socket while mtlvk runs, up to 30 s (Dozen's first start on WSL 2
+can take seconds to enumerate the adapters). If mtlvk does not come up, it boots with `X86SIM_METAL=0`:
 - `X86SIM_METAL=1`: `com.apple.metal.simulator.mtlprobe` only (the test client).
 - `X86SIM_METAL=proc1,proc2`: `com.apple.metal.simulator.<proc>` for those processes (MTLSimDriver looks up
   `com.apple.metal.simulator.<getprogname()>` first).
