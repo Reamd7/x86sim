@@ -678,7 +678,10 @@ impl Boot {
 
     /// The GPU helper this boot renders through (sets X86SIM_MTLVK_SOCKET, or X86SIM_METAL=0); returns mtlvk's path
     fn gpu_helper(&mut self, st: &Path, prefix: &Path) -> Option<PathBuf> {
-        let id = mtlvk::device_id(&self.cfg.var("MTLVK_DEVICE_ID"), &crate::instance::load_settings(&self.d.dev).gpu);
+        // the boot's own environment first, then the phone's setting, then x86sim.env (a host-wide default only)
+        let given = self.cfg.env.get("MTLVK_DEVICE_ID").cloned().unwrap_or_default();
+        let id = mtlvk::device_id(&given, &crate::instance::load_settings(&self.d.dev).gpu)
+            .or_else(|| Some(self.cfg.var("MTLVK_DEVICE_ID")).filter(|v| !v.is_empty()));
         if let Some(id) = &id {
             self.cfg.set("MTLVK_DEVICE_ID", id);
         }

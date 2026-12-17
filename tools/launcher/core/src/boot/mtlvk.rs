@@ -13,8 +13,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-/// The GPU a boot asks for: MTLVK_DEVICE_ID when given (environment, x86sim.env), else the phone's own setting
-/// (BootSettings::gpu, crate::gpu); none for auto, so MTLVK_DEVICE's index still applies
+/// The GPU a boot asks for: MTLVK_DEVICE_ID when its environment gives one, else the phone's own setting
+/// (BootSettings::gpu, crate::gpu); none for auto (the boot then takes x86sim.env's MTLVK_DEVICE_ID, else
+/// MTLVK_DEVICE's index)
 pub fn device_id(given: &str, setting: &str) -> Option<String> {
     Some(given).filter(|v| !v.is_empty()).or(Some(setting).filter(|v| !matches!(*v, "" | "auto"))).map(str::to_string)
 }

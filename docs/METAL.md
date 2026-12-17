@@ -200,8 +200,9 @@ and the one a running device renders on.
   card moved to another slot gets a new one). The loader's index is never stored: its order can change between boots.
 - **Passing it on**: the setting is kept per device (`BootSettings::gpu`, `core/src/gpu.rs`), and every boot of the
   device reads it, `x86sim ctl boot` run by hand too (`boot::mtlvk::device_id`), and passes it to mtlvk as
-  `MTLVK_DEVICE_ID`. `MTLVK_DEVICE_ID=<id>|cpu|auto` in the boot's environment or `x86sim.env` wins over the setting;
-  `MTLVK_DEVICE=<n>` (the n-th device in the loader's order) applies when neither names a GPU. A choice that is not
+  `MTLVK_DEVICE_ID`. `MTLVK_DEVICE_ID=<id>|cpu|auto` in the boot's environment wins over the setting; in `x86sim.env` it is a
+  host-wide default for devices left on auto. `MTLVK_DEVICE=<n>` (the n-th device in the loader's order) applies when
+  none of them names a GPU. A choice that is not
   there (`cpu` on a host without lavapipe, a GPU taken out) falls back to mtlvk's own pick; the boot's log names the
   device used and warns when `cpu` got a GPU.
 - **One mtlvk per GPU choice**: the boot derives a key from the choice (`boot::mtlvk::key`: none for auto, `-cpu`,
