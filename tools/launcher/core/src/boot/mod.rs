@@ -903,7 +903,7 @@ impl Boot {
         let lower = PathBuf::from(self.cfg.or("X86SIM_DARLING_ROOT", &root.join("darling-prefix/libexec/darling").to_string_lossy()));
         let heal = self.cfg.var("A64_PREFIX_HEAL");
         if heal != "0" {
-            prep::heal(root, &lower, prefix, heal == "force");
+            prep::heal(Path::new(&self.cfg.or("X86SIM_DARLING_BUILD", &root.join("external/darling/build").to_string_lossy())), &lower, prefix, heal == "force");
         }
         // A64_HOST_DAEMONS=all: every job as installed
         let r = if self.cfg.var("A64_HOST_DAEMONS") == "all" {

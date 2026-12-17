@@ -89,6 +89,11 @@ phone) from the hub's Setup page; see [docs/RELEASE.md](RELEASE.md). From source
    ```sh
    make darling-install                  # configures external/darling -> $X86SIM_PREFIX, builds, installs
    ```
+   After a pull that moves the `external/darling` pin, run `build/submodules.sh external/darling` and this again:
+   `x86sim check` warns ("Darling source") while the checkout is not the pinned commit, and so does each boot's log.
+   Each boot puts the newer of its build's darlingserver, libsystem_kernel, libsystem_c, libSystem and libkqueue_sim
+   (from `$X86SIM_DARLING_BUILD`) into the install (the prefix heal; `A64_PREFIX_HEAL=0` skips it, `=force` installs
+   the build even when older).
 4. **Build the Linux pieces:**
    ```sh
    make mtlvk                            # Metal on Vulkan

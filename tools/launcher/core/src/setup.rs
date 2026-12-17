@@ -152,6 +152,26 @@ pub fn darling_state() -> DarlingState {
     DarlingState::Ready
 }
 
+/// A checkout whose external/darling is behind the commit it pins (a pull without a submodule update): phones boot on a
+/// Darling without the fixes merged since (2026-12-16: one built before #439's fix, so a Vision Pro never reached its
+/// home screen). None: the pinned commit, or no Darling checkout (an AppImage, a worktree using another's build).
+pub fn darling_behind() -> Option<String> {
+    let root = repo_root();
+    let src = root.join("external/darling");
+    let git = |dir: &Path, rev: &str| {
+        let o = Command::new("git").arg("-C").arg(dir).args(["rev-parse", rev]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    if !src.join(".git").exists() {
+        return None;
+    }
+    let (pin, head) = (git(&root, "HEAD:external/darling")?, git(&src, "HEAD")?);
+    // behind only: a Darling checkout ahead of the pin (work on the fork) is no reason to reset it
+    let behind = pin != head
+        && Command::new("git").arg("-C").arg(&src).args(["merge-base", "--is-ancestor", &head, &pin]).stdin(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    behind.then(|| format!("external/darling is at {head:.9}, x86Sim pins {pin:.9}: run build/submodules.sh external/darling, then make darling-install"))
+}
+
 /// Darling runs without root, through a user namespace (the AppImage's userns mode, build/release/darling-userns.sh)
 pub fn userns() -> bool {
     repo_root().join("darling-prefix/.x86sim-userns").exists()
@@ -452,6 +472,9 @@ pub fn checks() -> Vec<Check> {
             check("Darling", Level::Warn, format!("an older build is installed ({})", if installed.is_empty() { "unknown" } else { &installed }), "Update it below (asks for your password once).")
         }
     });
+    if let Some(why) = darling_behind() {
+        v.push(check("Darling source", Level::Warn, "behind the commit x86Sim pins", format!("{why}.")));
+    }
     v
 }
 
