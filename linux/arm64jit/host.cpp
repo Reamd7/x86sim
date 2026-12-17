@@ -1267,7 +1267,9 @@ static void memlog_once(bool with_save) {
 // action of its own for SIGUSR1 (a handler, or SIG_IGN, e.g. for a dispatch signal source), the signal is the guest's
 // and goes to Darling's handler as before (Darling's sigaction only records guest handlers; its Linux handler is what
 // runs them). Replacing it outright swallowed every guest SIGUSR1: raise/kill/pthread_kill never reached the app.
-// Only a guest that left SIGUSR1 at SIG_DFL (where Darwin would terminate it) gets the memlog dump.
+// A guest that left SIGUSR1 at SIG_DFL ends by it, as Darwin's default action (#672: the memlog dump used to take
+// every such SIGUSR1, so the process never ended and its parent never saw it exit). The translator's own requests
+// are the ones queued with kToolSigValue (x86sim profile / debug); only those get the memlog thread.
 bool guest_sig_action_set(int sig);  // signals.cpp
 static sem_t g_memlog_sem;
 static void (*g_darling_usr1)(int, siginfo_t *, void *) = nullptr;
@@ -1278,12 +1280,22 @@ constexpr int kToolSigValue = 0x78367331;  // "x6s1"
 static void on_usr1(int sig, siginfo_t *si, void *uc) {
     const bool tool = si && si->si_code == SI_QUEUE && si->si_value.sival_int == kToolSigValue;
     if (!tool && g_darling_usr1 && guest_sig_action_set(30 /* Darwin SIGUSR1 */)) { g_darling_usr1(sig, si, uc); return; }
+    if (!tool) {
+        // SIG_DFL, then the signal again: SIGUSR1 is blocked in this handler, so it is delivered (and ends the whole
+        // process) when the handler returns
+        struct sigaction dfl{};
+        dfl.sa_handler = SIG_DFL;
+        sigaction(SIGUSR1, &dfl, nullptr);
+        raise(SIGUSR1);
+        return;
+    }
     const int e = errno;
     sem_post(&g_memlog_sem);  // async-signal-safe
     errno = e;
 }
 // X86SIM_A64_MEMLOG=<seconds>: a native thread logs the ELF side's malloc use (glibc mallinfo2) and the anon RSS.
-// SIGUSR1 always dumps one memlog line (no env needed) for live attribution of host anon blobs.
+// A SIGUSR1 queued with kToolSigValue that isn't a debug / profile request dumps one memlog line (no env needed) for
+// live attribution of host anon blobs.
 static void start_memlog() {
     sigset_t all, old;  // RAM 14: native threads block every signal (see gheap.cpp start_scavenger)
     sigfillset(&all);

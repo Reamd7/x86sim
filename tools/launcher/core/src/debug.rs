@@ -82,9 +82,11 @@ fn ensure_stub(dir: &Path, udid: &str, gpid: i32, exe: Option<&Path>) -> Result<
         if asked.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
             asked = Some(Instant::now());
             let _ = std::fs::File::create(dir.join(format!("x86sim-dbg-req-{udid}-{gpid}")));
-            // with the translator's value: taken even when the guest handles SIGUSR1 (host.cpp on_usr1)
+            // with the translator's value: taken even when the guest handles SIGUSR1, and never a plain SIGUSR1,
+            // which ends a guest that left it at its default action (host.cpp on_usr1)
             let val = libc::sigval { sival_ptr: crate::profile::TOOL_SIGVAL as *mut libc::c_void };
-            if unsafe { libc::sigqueue(hp, libc::SIGUSR1, val) } != 0 && unsafe { libc::kill(hp, libc::SIGUSR1) } != 0 {
+            // SAFETY: sigqueue(2) of the pid just looked up
+            if unsafe { libc::sigqueue(hp, libc::SIGUSR1, val) } != 0 {
                 return Err(anyhow!("no process {gpid} in this device"));
             }
         }
