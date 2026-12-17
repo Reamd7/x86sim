@@ -131,7 +131,7 @@ has = the same feature, partial = some of it, missing = not there. "core" names 
 
 | Feature | Before | After |
 |---|---|---|
-| Hover help on every control | egui tooltips (beside the pointer, inside the window) | Tip components and one tooltip layer: preferred side, else another; inside the window, wrapping to fit; never over a device screen; over its own element only when nothing else is free; the screen's tool column opens away from the screen; tested by hovering every tooltip at 1280, 800 and 390 px wide |
+| Hover help on every control | egui tooltips (beside the pointer, inside the window) | Tip components and one tooltip layer: preferred side, else another; inside the window, wrapping to fit; never over a device screen (above or below its element it moves sideways off one, and with no room for one line it wraps to the free stretch of its element's row, as in a device's own window); over its own element only when nothing else is free; the screen's tool column opens away from the screen; tested by hovering every tooltip at 1280, 800 and 390 px wide and every tool's in a fitted device window |
 
 ## Pool (pool.rs)
 

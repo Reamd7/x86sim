@@ -2,8 +2,8 @@
 // The hub's page in a real browser (headless Chrome over the DevTools protocol; Node's own WebSocket, no packages),
 // against a private x86sim serve with its own X86SIM_ROOT (one stopped fake device with log files, a pool made on the
 // way): every page renders, the hub has no keys of its own, settings persist, the add-device dialog opens, Pools sits
-// at the top of Devices, every tooltip stays inside the window and off the device screen at several window sizes, the
-// log panel keeps one line per entry (full on hover), selects, picks, copies and follows, and the server's access rules
+// at the top of Devices, every tooltip stays inside the window and off the device screen at several window sizes (and
+// every tool's shows in a device's own window, fitted narrow), the log panel keeps one line per entry (full on hover), selects, picks, copies and follows, and the server's access rules
 // hold (owner-only hub API, the Apple Account and Darling install for this machine's browser only, the CSP, gzip). It
 // never touches a real device.
 //
@@ -213,9 +213,10 @@ ok(await waitFor("!!document.querySelector('[data-pool-group=\"Offline\"] [data-
 // ---- tooltips: inside the window, never over a device screen, wrapping when long
 // a screen's visible box: its rectangle cut by the window and every ancestor that clips (what the eye sees)
 const VIS = `window.__visScreens = () => [...document.querySelectorAll('canvas.screen, canvas.pairscreen, canvas.duo3d')].map(c => { const r = c.getBoundingClientRect(); let x0 = Math.max(r.x, 0), y0 = Math.max(r.y, 0), x1 = Math.min(r.right, innerWidth), y1 = Math.min(r.bottom, innerHeight); for (let a = c.parentElement; a; a = a.parentElement) { const cs = getComputedStyle(a); if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') { const b = a.getBoundingClientRect(); x0 = Math.max(x0, b.x); y0 = Math.max(y0, b.y); x1 = Math.min(x1, b.right); y1 = Math.min(y1, b.bottom); } } return { x: x0, y: y0, right: x1, bottom: y1, width: x1 - x0, height: y1 - y0 }; }).filter(c => c.width > 0 && c.height > 0)`;
-async function hoverAll(where) {
+// every: the elements whose tooltips must all show (default: any element with one, none required)
+async function hoverAll(where, every) {
   await ev(VIS);
-  const triggers = await ev(`[...document.querySelectorAll('[data-tip]')].map((e, i) => { e.setAttribute('data-tip-i', i); const r = e.getBoundingClientRect(); return { i, x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, h: r.height }; }).filter(t => t.w > 0 && t.h > 0 && t.x >= 0 && t.y >= 0 && t.x < innerWidth && t.y < innerHeight)`);
+  const triggers = await ev(`[...document.querySelectorAll('${every || "[data-tip]"}')].map((e, i) => { e.setAttribute('data-tip-i', i); const r = e.getBoundingClientRect(); return { i, tip: e.dataset.tip, x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, h: r.height }; }).filter(t => t.w > 0 && t.h > 0 && t.x >= 0 && t.y >= 0 && t.x < innerWidth && t.y < innerHeight)`);
   let bad = [], seen = 0;
   for (const t of triggers) {
     await mouse("mouseMoved", 1, 1);
@@ -223,7 +224,7 @@ async function hoverAll(where) {
     await mouse("mouseMoved", t.x, t.y);
     let r = null;
     for (let k = 0; k < 15 && !r; k++) { await sleep(60); r = await ev("(() => { const e = document.getElementById('x86sim-tip'); if (!e || e.hidden || getComputedStyle(e).visibility !== 'visible') return null; const b = e.getBoundingClientRect(); const scr = window.__visScreens(); return { x: b.x, y: b.y, w: b.width, h: b.height, vw: innerWidth, vh: innerHeight, hit: scr.some(c => b.x < c.right && c.x < b.right && b.y < c.bottom && c.y < b.bottom), text: e.textContent }; })()"); }
-    if (!r) continue;
+    if (!r) { if (every) bad.push(`none for ${t.tip.slice(0, 40)}`); continue; }
     // where it settles (a screen that is still fitting itself to the window moves it)
     await sleep(300);
     r = (await ev("(() => { const e = document.getElementById('x86sim-tip'); if (!e || e.hidden) return null; const b = e.getBoundingClientRect(); const scr = window.__visScreens(); return { x: b.x, y: b.y, w: b.width, h: b.height, vw: innerWidth, vh: innerHeight, hit: scr.some(c => b.x < c.right && c.x < b.right && b.y < c.bottom && c.y < b.bottom), text: e.textContent }; })()")) || r;
@@ -231,7 +232,7 @@ async function hoverAll(where) {
     const inside = r.x >= 0 && r.y >= 0 && r.x + r.w <= r.vw + 0.5 && r.y + r.h <= r.vh + 0.5;
     if (!inside || r.hit) bad.push(`${r.text.slice(0, 40)} @${Math.round(r.x)},${Math.round(r.y)} ${Math.round(r.w)}x${Math.round(r.h)}${r.hit ? " over the screen" : ""}`);
   }
-  ok(seen > 0 && bad.length === 0, `tooltips ${where}: ${seen} shown, all inside the window and off the screen` + (bad.length ? ": " + bad.slice(0, 3).join(" | ") : ""));
+  ok(seen > 0 && bad.length === 0, `tooltips ${where}: ${seen} shown${every ? ` of ${triggers.length}` : ""}, all inside the window and off the screen` + (bad.length ? ": " + bad.slice(0, 3).join(" | ") : ""));
 }
 // a stand-in device screen with tool buttons beside it, as on the device page (its tooltips must open away from it)
 const STAGE = `(() => { document.getElementById('tt-stage')?.remove(); const d = document.createElement('div'); d.id = 'tt-stage'; d.className = 'fixed z-50'; d.style.left = '0'; d.style.top = '60px';
@@ -249,6 +250,23 @@ for (const [w, hh] of [[1280, 860], [800, 700], [390, 760]]) {
   await ev(STAGE);
   await hoverAll(`beside a screen ${w}×${hh}`);
   await ev("document.getElementById('tt-stage')?.remove()");
+}
+// a device's own window fitted to its screen and tools (float.rs fit, whose resizeBy here resizes the emulated window):
+// little room beside the tool column, yet every tool's tooltip shows
+{
+  const fit = await cdp("Page.addScriptToEvaluateOnNewDocument", { source: "window.resizeBy = (dx, dy) => { window.__fit = [dx, dy]; };" });
+  let [w, hh] = [700, 900];
+  await vp(w, hh);
+  await cdp("Page.navigate", { url: base + "/?nodesync#/float/device-a64-logtest" });
+  for (let k = 0; k < 4; k++) {
+    await sleep(1200);
+    const d = await ev("(() => { const d = window.__fit; window.__fit = null; return d; })()");
+    if (!d) break;
+    [w, hh] = [w + d[0], hh + d[1]];
+    await vp(w, hh);
+  }
+  await hoverAll(`in a device's own window ${w}×${hh}`, "[role=toolbar] [data-tip]");
+  await cdp("Page.removeScriptToEvaluateOnNewDocument", { identifier: fit.result.identifier });
 }
 await vp(1280, 860);
 

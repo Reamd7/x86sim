@@ -156,6 +156,8 @@ pub struct TipReq {
     pub text: String,
     pub side: &'static str,
     pub at: (f64, f64, f64, f64),
+    /// wrapped to this width (TipBox: it fits nowhere at its own)
+    pub wrap: Option<f64>,
 }
 
 pub static TIP: GlobalSignal<Option<TipReq>> = Signal::global(|| None);
@@ -197,7 +199,7 @@ pub fn Tip(#[props(into)] text: String, #[props(default)] side: &'static str, #[
             let Some(m) = me.peek().clone() else { return };
             let Ok(r) = m.get_client_rect().await else { return };
             if *mine.peek() == n {
-                *TIP.write() = Some(TipReq { n, text, side, at: (r.origin.x, r.origin.y, r.size.width, r.size.height) });
+                *TIP.write() = Some(TipReq { n, text, side, at: (r.origin.x, r.origin.y, r.size.width, r.size.height), wrap: None });
             }
         });
     };
@@ -260,19 +262,42 @@ fn screens() -> Vec<(f64, f64, f64, f64)> {
         .collect()
 }
 
+/// A tooltip's distance from the window's edges
+const EDGE: f64 = 8.0;
+
+/// The free stretch `(lo, hi)` of the row `y0`..`y1` around `x`: up to the nearest screens left and right of `x`, else
+/// the window's edges (empty when a screen covers `x`)
+fn free_x(x: f64, (y0, y1): (f64, f64), vw: f64, screens: &[(f64, f64, f64, f64)]) -> (f64, f64) {
+    screens.iter().filter(|s| s.1 < y1 && y0 < s.1 + s.3).fold((EDGE, vw - EDGE), |(lo, hi), s| {
+        if s.0 + s.2 <= x {
+            (lo.max(s.0 + s.2), hi)
+        } else if s.0 >= x {
+            (lo, hi.min(s.0))
+        } else {
+            (x, x)
+        }
+    })
+}
+
 /// Where a tooltip of size `(w, h)` goes for an element at `t` in a `vw` × `vh` window: on its preferred side, else
-/// another one, inside the window, never over a `screen`, over the element itself only when nothing else is free.
+/// another one, inside the window, never over a `screen` (above or below the element it moves sideways off one), over
+/// the element itself only when nothing else is free.
 pub fn place(t: (f64, f64, f64, f64), (w, h): (f64, f64), (vw, vh): (f64, f64), side: &str, screens: &[(f64, f64, f64, f64)]) -> Option<(f64, f64)> {
     const GAP: f64 = 6.0;
-    const EDGE: f64 = 8.0;
     let hits = |a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)| a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3;
     let cx = |x: f64| x.max(EDGE).min((vw - EDGE - w).max(EDGE));
     let cy = |y: f64| y.max(EDGE).min((vh - EDGE - h).max(EDGE));
     let (tx, ty, tw, th) = t;
+    // above or below: centred on the element, moved along the free stretch of its row when a screen is in the way
+    let along = |y: f64| {
+        let (lo, hi) = free_x(tx + tw / 2.0, (y, y + h), vw, screens);
+        let x = tx + tw / 2.0 - w / 2.0;
+        if hi - lo >= w { x.max(lo).min(hi - w) } else { x }
+    };
     let at = |s: &str| -> Option<(f64, f64, f64, f64)> {
         let (x, y, fits) = match s {
-            "top" => (tx + tw / 2.0 - w / 2.0, ty - GAP - h, ty - GAP - h >= EDGE),
-            "bottom" => (tx + tw / 2.0 - w / 2.0, ty + th + GAP, ty + th + GAP + h <= vh - EDGE),
+            "top" => (along(ty - GAP - h), ty - GAP - h, ty - GAP - h >= EDGE),
+            "bottom" => (along(ty + th + GAP), ty + th + GAP, ty + th + GAP + h <= vh - EDGE),
             "left" => (tx - GAP - w, ty + th / 2.0 - h / 2.0, tx - GAP - w >= EDGE),
             _ => (tx + tw + GAP, ty + th / 2.0 - h / 2.0, tx + tw + GAP + w <= vw - EDGE),
         };
@@ -292,8 +317,13 @@ pub fn place(t: (f64, f64, f64, f64), (w, h): (f64, f64), (vw, vh): (f64, f64), 
 #[component]
 pub fn TipLayer() -> Element {
     let req = TIP.read().clone();
-    let Some(req) = req else { return rsx! {} };
-    rsx! { TipBox { key: "{req.n}", req } }
+    // a keyed list of none or one: another tooltip, or this one wrapped, is a new box that measures itself again
+    // (Dioxus diffs a lone root by its template, not its key)
+    rsx! {
+        for req in req {
+            TipBox { key: "{req.n}-{req.wrap:?}", req }
+        }
+    }
 }
 
 #[component]
@@ -323,21 +353,33 @@ fn TipBox(req: TipReq) -> Element {
         Some((x, y)) => (format!("{x}px"), format!("{y}px"), "visible"),
         None => ("0px".into(), "0px".into(), "hidden"),
     };
-    let side = req.side;
-    let at = req.at;
+    let (side, at) = (req.side, req.at);
+    let max_w = req.wrap.unwrap_or((vw - 2.0 * EDGE).min(320.0));
+    let again = req.clone();
     rsx! {
         // the text is already the description of what it explains (Tip): not read twice
         div { id: "x86sim-tip", class: "tip", role: "tooltip", "aria-hidden": "true",
-            left, top, visibility: vis, max_width: "{(vw - 16.0).min(320.0)}px",
+            left, top, visibility: vis, max_width: "{max_w}px",
             onmouseenter: move |_| *TIP_HOVER.write() = true,
             onmouseleave: move |_| { *TIP_HOVER.write() = false; *TIP.write() = None; },
             onmounted: move |e| {
+                let req = again.clone();
                 spawn(async move {
                     let Ok(r) = e.data().get_client_rect().await else { return };
-                    match place(at, (r.size.width, r.size.height), (vw, vh), side, &screens()) {
+                    let scr = screens();
+                    match place(at, (r.size.width, r.size.height), (vw, vh), side, &scr) {
                         Some(p) => pos.set(Some(p)),
-                        // nowhere free of a screen: no tooltip
-                        None => *TIP.write() = None,
+                        // nowhere free of a screen at its own width: once more, wrapped to the free stretch of its
+                        // element's row (style.css .tip: at spaces, inside a word only when it is too wide for a line)
+                        // when that is narrower and has room for a few letters; still nowhere: no tooltip
+                        None => {
+                            let (lo, hi) = free_x(at.0 + at.2 / 2.0, (at.1, at.1 + at.3), vw, &scr);
+                            let room = (hi - lo).floor();
+                            let mut tip = TIP.write();
+                            if tip.as_ref().is_some_and(|t| t.n == req.n) {
+                                *tip = (req.wrap.is_none() && (40.0..r.size.width).contains(&room)).then(|| TipReq { wrap: Some(room), ..req });
+                            }
+                        }
                     }
                 });
             },
