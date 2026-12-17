@@ -65,8 +65,8 @@ status bar: 2:23 AM | Cellular: No signal | 100% battery power: Not charging
   bad step fails the call with nothing run and says which step; a step that fails while running stops the batch, and
   the answer lists which steps ran.
 - **Other UI kits**: Flutter apps show their semantics tree, SpriteKit and SceneKit scenes their named nodes, Unity
-  games their objects (read through IL2CPP, also in stripped builds; closed panels left out); the screen-reader switch
-  is turned on for Unity, Unreal and Godot apps. `ax_action activate` submits a Unity uGUI control as the game's
+  games their objects (read through IL2CPP, also in stripped builds; closed panels left out; the game never sees
+  VoiceOver on, so its taps keep working); the screen-reader switch is turned on for Flutter, Unreal and Godot apps. `ax_action activate` submits a Unity uGUI control as the game's
   EventSystem would (a game whose UI takes no touches, only gamepad / keyboard, is driven this way).
 
 Each of these MCP tools takes `phone` (a name, a folder or a path). The same commands are on the command line:

@@ -7,6 +7,8 @@
 //   count), and a game object "Player" with a renderer (seen through Camera.main), "Ghost" (inactive: never listed).
 // X86UNITY_STRIPPED=1: Object.FindObjectsByType / FindObjectsOfType are missing (code stripping); SceneManager and the
 // transform walk are there (the reader's fallback). Every touch / text change is logged as an X86TEST line.
+// While UIAccessibilityIsVoiceOverRunning() says yes here, a tap only moves a green focus outline, as games with a
+// VoiceOver-style accessibility plugin built into UnityFramework do (issue #264): a snapshot must not make it say yes.
 #import <UIKit/UIKit.h>
 #include <stdlib.h>
 #include <string.h>
@@ -533,6 +535,12 @@ static void refresh(void) {
 	for (int i = ngo - 1; i >= 0; i--) {
 		GO* g = gos[i];
 		if (!active_in_hierarchy(g) || !CGRectContainsPoint(g->rect, p) || find_in(g, kText) || !strcmp(g->name, "Canvas")) continue;
+		if (UIAccessibilityIsVoiceOverRunning()) {
+			for (int j = 0; j < ngo; j++) gos[j]->layer.borderWidth = gos[j] == g ? 4 : 0;
+			g->layer.borderColor = UIColor.greenColor.CGColor;
+			x86unity_log("focus", g->name);
+			return;
+		}
 		g_input->focused = find_in(g, kInputField) != NULL;
 		if (find_in(g, kButton)) g_score_n++;
 		if (find_in(g, kToggle)) g_toggle->on = !g_toggle->on;
