@@ -7,15 +7,23 @@
 //   task_get_special_port returns it (xnu-7195 refused it with KERN_INVALID_RIGHT)
 //   ffsctl(FSIOC_FD_ONLY_OPEN_ONCE): 0 for the file's only open, also with a dup() of it; EBUSY with a second open
 //   of the file; fsctl() with it: EINVAL (Darling: ENOTTY for both)
+//   proc_pid_rusage of an exited, unreaped child: times in mach time units (ri_user_time of ~0.3 s of CPU),
+//   ri_proc_start_abstime not after now, ri_proc_exit_abstime set (Darling: nanoseconds, /proc's boot clock, 0)
+//   a pipe's EV_DISPATCH2 | EV_VANISHED knote, disabled, outlives a close() of the pipe until its EV_DELETE, which
+//   succeeds (libkqueue deleted it at close: ENOENT, libdispatch's "kevent delete" BUG line); and an EV_ADD of the
+//   same udata on the number's next file watches that file
 // Prints one line per check; "BAD" lines are differences. Exit status: the number of BAD lines.
 // Built on Linux like the other probes (build/mac-build-arm64-tests.sh); run: tests/arm64/run.sh kparity.sim
 #include <errno.h>
 #include <fcntl.h>
+#include <libproc.h>
 #include <mach/mach.h>
+#include <mach/mach_time.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/event.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -107,5 +115,79 @@ int main(void) {
     CHECK(r == -1 && errno == EINVAL, "fsctl(FSIOC_FD_ONLY_OPEN_ONCE): %d errno %d (want -1 EINVAL)", r, errno);
     close(fd);
     unlink(path);
+
+    // an exited child that burnt ~0.3 s of CPU, before it is reaped
+    int go[2];
+    pipe(go);
+    pid_t pid = fork();
+    if (pid == 0) {
+        char c;
+        read(go[0], &c, 1);
+        struct rusage ru;
+        do
+            getrusage(RUSAGE_SELF, &ru);
+        while (ru.ru_utime.tv_sec * 1000000 + ru.ru_utime.tv_usec < 300000);
+        _exit(0);
+    }
+    int kq = kqueue();
+    EV_SET(&ev, pid, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, NULL);
+    kevent(kq, &ev, 1, NULL, 0, NULL);
+    write(go[1], "x", 1);
+    struct timespec timeout = {20, 0};
+    kevent(kq, NULL, 0, &ev, 1, &timeout);
+    struct rusage_info_v4 ri = {0};
+    r = proc_pid_rusage(pid, RUSAGE_INFO_V4, (rusage_info_t*)&ri);
+    uint64_t now = mach_absolute_time();
+    mach_timebase_info_data_t tb;
+    mach_timebase_info(&tb);
+    double user_s = (double)ri.ri_user_time * tb.numer / tb.denom / 1e9;
+    CHECK(r == 0 && user_s > 0.2 && user_s < 3, "proc_pid_rusage ri_user_time of ~0.3 s of CPU: %d, %.3f s (in mach time)",
+        r, user_s);
+    CHECK(ri.ri_proc_start_abstime != 0 && ri.ri_proc_start_abstime <= now,
+        "ri_proc_start_abstime %llu not after now %llu", ri.ri_proc_start_abstime, now);
+    CHECK(ri.ri_proc_exit_abstime >= ri.ri_proc_start_abstime && ri.ri_proc_exit_abstime <= now &&
+            (ri.ri_proc_exit_abstime - ri.ri_proc_start_abstime) * tb.numer / tb.denom < 20000000000ull,
+        "an exited child's ri_proc_exit_abstime %llu (start %llu, now %llu)", ri.ri_proc_exit_abstime,
+        ri.ri_proc_start_abstime, now);
+    int status;
+    waitpid(pid, &status, 0);
+    close(go[0]);
+    close(go[1]);
+
+    // libdispatch's read source: EV_DISPATCH2 | EV_VANISHED, disabled, the descriptor closed, then its EV_DELETE
+    int p[2];
+    pipe(p);
+    struct kevent64_s k, out;
+    EV_SET64(&k, p[0], EVFILT_READ, EV_ADD | EV_DISPATCH | EV_UDATA_SPECIFIC | EV_VANISHED, 0, 0, 0x1234, 0, 0);
+    errno = 0;
+    r = kevent64(kq, &k, 1, NULL, 0, 0, NULL);
+    CHECK(r == 0, "EV_ADD | EV_DISPATCH2 | EV_VANISHED of a pipe: %d errno %d", r, errno);
+    EV_SET64(&k, p[0], EVFILT_READ, EV_DISABLE | EV_UDATA_SPECIFIC, 0, 0, 0x1234, 0, 0);
+    kevent64(kq, &k, 1, NULL, 0, 0, NULL);
+    int closed = p[0];
+    close(p[0]);
+    close(p[1]);
+    EV_SET64(&k, closed, EVFILT_READ, EV_DELETE | EV_ENABLE | EV_UDATA_SPECIFIC | EV_RECEIPT, 0, 0, 0x1234, 0, 0);
+    out = (struct kevent64_s){0};
+    r = kevent64(kq, &k, 1, &out, 1, 0, NULL);
+    CHECK(r == 1 && (out.flags & EV_ERROR) && out.data == 0,
+        "its EV_DELETE after close(): %d, flags 0x%x data %lld (want EV_ERROR, 0)", r, out.flags, (long long)out.data);
+    // the same udata on the next file given that number
+    pipe(p);
+    if (p[0] == closed) {
+        EV_SET64(&k, p[0], EVFILT_READ, EV_ADD | EV_DISPATCH | EV_UDATA_SPECIFIC | EV_VANISHED, 0, 0, 0x1234, 0, 0);
+        kevent64(kq, &k, 1, NULL, 0, 0, NULL);
+        write(p[1], "x", 1);
+        struct timespec two = {2, 0};
+        out = (struct kevent64_s){0};
+        r = kevent64(kq, NULL, 0, &out, 1, 0, &two);
+        CHECK(r == 1 && out.ident == (uint64_t)p[0] && out.data == 1, "the next pipe on that number: %d ident %llu data %lld",
+            r, out.ident, (long long)out.data);
+        EV_SET64(&k, p[0], EVFILT_READ, EV_DELETE | EV_ENABLE | EV_UDATA_SPECIFIC, 0, 0, 0x1234, 0, 0);
+        kevent64(kq, &k, 1, NULL, 0, 0, NULL);
+    }
+    close(p[0]);
+    close(p[1]);
+    close(kq);
     return bad;
 }
