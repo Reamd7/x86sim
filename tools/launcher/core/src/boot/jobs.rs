@@ -181,6 +181,13 @@ const MIN: &str = "com.apple.cfprefsd.xpc.daemon com.apple.cfprefsd.xpc.daemon.s
 // sounds (ToneLibrary's TLAlertSystemSoundController for a push's or a local notification's "default") and its lock sound.
 // Without the job each call returned with nothing played: a push showed its banner in silence, AudioServicesPlaySystemSound
 // (1007)'s completion came back after ~15 ms, and `x86sim audio record` saw no stream. ~14 MB PSS once a sound has played.
+// watchOS and visionOS too (their runtimes have the same job): without it AudioServicesPlaySystemSound was silent there,
+// its completion coming at once. With it, 1007, alarm.caf and lock.caf reach simaudio's tap (watchOS 27.2 and visionOS
+// 27.2, 2026-12-16); the watch's lock button locks in silence (not compared with Apple's simulator). ~14 MB PSS on the
+// watch, ~40 MB on Vision Pro once a sound has played. Compressed sounds
+// (IMA4, AAC) stay silent on every platform: CA_UISoundClient::DequeueOutput pulls them with
+// AudioConverterFillComplexBufferRealtimeSafe, which won't refill a codec ("AudioConverter realtime-safety violation:
+// calling an unsafe AudioCodec"); not compared with Apple's simulator yet.
 // akd (iOS, on demand: AuthKit's com.apple.ak.* Mach services): Sign in with Apple. ASAuthorizationAppleIDProvider's
 // request asks it (com.apple.ak.authorizationservices.xpc); without it the request failed at once with
 // ASAuthorizationError 1000 ("Connection init failed at lookup with error 3"), where Apple's 27.2 simulator shows its
@@ -368,7 +375,7 @@ const WATCH_UI: &str = "com.apple.installcoordinationd com.apple.backboardd com.
     com.apple.amsaccountsd com.apple.watchgesturesd com.apple.devicecheckd com.apple.contactsd com.apple.calaccessd
     com.apple.remindd com.apple.mediaremoted com.apple.gamed com.apple.linkd
     com.apple.telephonyutilities.callservicesd com.apple.corespotlightd com.apple.itunescloudd com.apple.shazamd
-    com.apple.akd com.apple.intelligencecontextd";
+    com.apple.akd com.apple.intelligencecontextd com.apple.audio.systemsoundserver-simd";
 const WATCH_UI_SLIM: &str = "com.apple.backboardd com.apple.Carousel com.apple.TextInput.kbd com.apple.FileCoordination
     com.apple.nanoregistryd com.apple.nanotimekitd";
 // Platforms 2: visionOS. SurfBoard is its SpringBoard; vhmdd (the simulator's virtual head-mounted display,
@@ -415,7 +422,8 @@ const XR_UI: &str = "com.apple.togetherd com.apple.installcoordinationd com.appl
     com.apple.mediaanalysisd com.apple.mediaanalysisd.service com.apple.siriactionsd com.apple.managedassetsd
     com.apple.eligibilityd com.apple.telephonyutilities.callservicesd com.apple.videosubscriptionsd
     com.apple.shazamd com.apple.WebBookmarks.webbookmarksd com.apple.medialibraryd com.apple.backgroundassets.user
-    com.apple.itunescloudd com.apple.biomed com.apple.akd com.apple.intelligencecontextd com.apple.ShortcutsUI";
+    com.apple.itunescloudd com.apple.biomed com.apple.akd com.apple.intelligencecontextd com.apple.ShortcutsUI
+    com.apple.audio.systemsoundserver-simd";
 const XR_UI_SLIM: &str = "com.apple.backboardd com.apple.SurfBoard com.apple.vhmdd com.apple.wakeboardd com.apple.RealityEnvironment
     com.apple.TextInput.kbd com.apple.FileCoordination";
 // No fpsim2host on tvOS / watchOS: their FileProvider has no FPSimulatorSupportInterface (no Files app), so it exited 1
@@ -545,8 +553,8 @@ mod tests {
             assert!(list(p, "arm64", "std", false, false).contains(&"com.apple.ShortcutsUI".into()), "{p}");
         }
         assert!(!list("tvos", "arm64-tvos", "std", false, false).contains(&"com.apple.ShortcutsUI".into()));
-        // system sounds, notification sounds: AudioToolbox's system sound server, on iOS as on tvOS
-        for p in ["ios", "tvos"] {
+        // system sounds, notification sounds: AudioToolbox's system sound server, on every platform
+        for p in ["ios", "tvos", "watchos", "xros"] {
             assert!(list(p, "arm64", "std", false, false).contains(&"com.apple.audio.systemsoundserver-simd".into()), "{p}");
         }
     }
