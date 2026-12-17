@@ -251,6 +251,18 @@ pub fn host_bundles(runtime: &Path, prefix: &Path, lower: &Path, root: &Path) ->
         }
     }
     link(dv(&sl("PrivateFrameworks/TextToSpeechMauiSupport.framework")), &prefix.join("System/Library/PrivateFrameworks/TextToSpeechMauiSupport.framework"));
+    // x86Sim fidelity: CFError's NSPOSIXErrorDomain provider takes the localized failure reason (strerror's text) from
+    // the ErrnoErrors table of <system Library>/CoreServices/CoreTypes.bundle, which in the simulator is the host's
+    // /System/Library (a Mac's CoreTypes.bundle has the table). Darling's bundle there is an Info.plist only, so every
+    // POSIX error read "The operation couldn't be completed. (POSIX error 2 - No such file or directory)" where Apple's
+    // simulator says "The operation couldn't be completed. No such file or directory". The runtime's Resources (the
+    // ErrnoErrors tables, nothing else) are linked into the upper layer's bundle; Darling's Info.plist stays.
+    let ct = "CoreServices/CoreTypes.bundle/Contents";
+    if sl(ct).join("Resources").is_dir() && !lower.join("System/Library").join(ct).join("Resources").exists() {
+        let dst = prefix.join("System/Library").join(ct);
+        std::fs::create_dir_all(&dst)?;
+        link(dv(&sl(ct).join("Resources")), &dst.join("Resources"));
+    }
     let auth = "PrivateFrameworks/AuthKitUI.framework";
     if sl(auth).is_dir() {
         let dst = prefix.join("System/Library").join(auth);
