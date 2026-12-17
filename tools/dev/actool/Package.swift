@@ -25,7 +25,8 @@ let package = Package(
         // .imagestacks compile under their own names.
         // A JPEG under a .png name is drawn as a bitmap (Productivity Pro), as actool 27.2.
         // Icon Composer layers named by image-name-specializations (Delta's alternate icon), as actool 27.2.
-        .package(url: "https://github.com/x86sim/AssetKit", revision: "171ecb22b222cc4efb151e925a9dfd1539813808"),
+        // A symbol template's layer scale (`translate(x y) scale(4.6)`) applied, as actool 27.3 (x86sim/AssetKit#2).
+        .package(url: "https://github.com/x86sim/AssetKit", revision: "8fcaa5ca0bf47844cb8349e8b988edc3553d1aa2"),
         .package(url: "https://github.com/tayloraswift/swift-png", from: "4.5.0"),
     ],
     targets: [
