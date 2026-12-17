@@ -1052,13 +1052,23 @@ static void h_geteuid(GuestThread &t, u32) {
 // process's TASK_DYLD_INFO is the host dyld's struct, which dyld_sim fills: here the translator's Mac-shaped copy of
 // dyld_sim's list (host.cpp a64_all_image_infos: the main executable first, the struct's own address set), as the
 // debugger gets it. Another task's, and every other flavor, stay Darling's.
+// The struct is the task's, not the name's: task_read_for_pid / task_inspect_for_pid of the process itself give another
+// port, so another name, for the same task, and XNU answers it with the same struct. CoreSymbolication's
+// CSSymbolicatorCreateWithPid(getpid()) (Kotlin/Native's symbolicated stack traces) reads its own process that way,
+// and was given Darling's x86_64 image list (Darling's libraries, platform macOS). Any name of the own task (Darling's
+// mach_task_is_self, asked only for this flavor and a name other than mach_task_self_) now gets the copy.
 u64 a64_all_image_infos();
+static bool own_task_port(uint32_t task, uint32_t self) {
+    if (task == self) return true;
+    static auto *is_self = (unsigned (*)(uint32_t))dsym("mach_task_is_self");
+    return task != 0 && is_self && is_self(task) != 0;
+}
 static void h_task_info(GuestThread &t, u32 i) {
     static auto *task_self = (unsigned *)dsym("mach_task_self_");
     const u64 flavor = t.x(1);
     u64 *out = (u64 *)t.x(2);
     uint32_t *cnt = (uint32_t *)t.x(3);
-    if (flavor == 17 /* TASK_DYLD_INFO */ && out && cnt && *cnt >= 5 && task_self && (uint32_t)t.x(0) == *task_self) {
+    if (flavor == 17 /* TASK_DYLD_INFO */ && out && cnt && *cnt >= 5 && task_self && own_task_port((uint32_t)t.x(0), *task_self)) {
         if (const u64 a = a64_all_image_infos()) {
             out[0] = a;    // all_image_info_addr
             out[1] = 368;  // all_image_info_size (struct dyld_all_image_infos, version 17)
@@ -1067,6 +1077,39 @@ static void h_task_info(GuestThread &t, u32 i) {
             t.set_x(0, 0);
             return;
         }
+    }
+    h_generic(t, i);
+}
+
+// task_suspend / task_suspend2 of the process's own task through another name than mach_task_self_ (a read or inspect
+// port from task_read_for_pid / task_inspect_for_pid of itself). XNU takes task_read_t there and suspends the task,
+// the calling thread included, so on a Mac only another process could ever resume it; nothing in Apple's runtime asks
+// for that, but Dyld.framework does here: its process info (CoreSymbolication, _dyld_process_info_create) reads the
+// compact image info ("atlas") the host dyld keeps in TASK_DYLD_INFO's struct, and with none, as under x86sim (the
+// translator stands in for the host dyld and keeps only the legacy image list), it takes the process for one whose
+// dyld has not run yet and "scavenges" it, task_suspend first. CSSymbolicatorCreateWithPid(getpid()) (Kotlin/Native's
+// symbolicated stack traces) then suspended its own process for good. Refused (KERN_FAILURE): the scavenger gives up,
+// CoreSymbolication answers with a symbolicator that finds no owner, and the caller goes on. The control port
+// (mach_task_self()) and other tasks' ports are Darling's as before.
+static bool own_task_other_name(GuestThread &t) {
+    static auto *task_self = (unsigned *)dsym("mach_task_self_");
+    const uint32_t task = (uint32_t)t.x(0);
+    if (!task_self || task == *task_self || !own_task_port(task, *task_self)) return false;
+    static std::atomic<bool> said{false};
+    if (!said.exchange(true))
+        logf("task_suspend of the own task through port %#x (not mach_task_self): refused, it would suspend this thread for "
+             "good (lr %#lx)", task, (unsigned long)t.x(30));
+    return true;
+}
+static void h_task_suspend(GuestThread &t, u32 i) {
+    if (own_task_other_name(t)) { t.set_x(0, 5 /* KERN_FAILURE */); return; }
+    h_generic(t, i);
+}
+static void h_task_suspend2(GuestThread &t, u32 i) {  // task_suspend2(task, task_suspension_token_t *)
+    if (own_task_other_name(t)) {
+        if (uint32_t *token = (uint32_t *)t.x(1)) *token = 0;  // MACH_PORT_NULL
+        t.set_x(0, 5 /* KERN_FAILURE */);
+        return;
     }
     h_generic(t, i);
 }
@@ -1326,7 +1369,8 @@ Handler special_handler(const std::string &n, int *nfixed, const char **native_n
     if (ren != renamed.end()) return h_generic;
     static const std::map<std::string, Handler> special = {
         {"____chkstk_darwin", h_noop}, {"_thread_chkstk_darwin", h_noop}, {"_geteuid", h_geteuid},
-        {"_task_info", h_task_info}, {"___shared_region_check_np", h_shared_region_check},
+        {"_task_info", h_task_info}, {"_task_suspend", h_task_suspend}, {"_task_suspend2", h_task_suspend2},
+        {"___shared_region_check_np", h_shared_region_check},
         {"_sys_icache_invalidate", h_icache_invalidate}, {"_sys_cache_control", h_cache_control}, {"_sys_dcache_flush", h_noop},
         {"___libkernel_init", h_libkernel_init}, {"___libkernel_platform_init", h_zero}, {"___libkernel_voucher_init", h_zero},
         {"___libkernel_init_after_boot_tasks", h_zero}, {"___libplatform_init", h_zero}, {"___pthread_init", h_zero},
