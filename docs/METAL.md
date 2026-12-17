@@ -94,8 +94,8 @@ Cross-process IOSurfaces (`com.apple.IOSurface.Remote`, host/iosurfaced/iosurfac
 `x86sim ctl boot` (core `boot/mtlvk.rs`) starts this boot's mtlvk on `mtlvk<key>.sock` in its socket dir (log
 `mtlvk<key>.log` beside it; the socket dir is `x86sim-st-<hash of the state dir>` in the run dir, short whatever the
 root, #455; the key names the GPU choice, see [GPU selection](#gpu-selection)), or shares a
-running one (`A64_MTLVK_SOCKET`), and waits up to 5 s for the socket. If mtlvk does not come up, it boots with
-`X86SIM_METAL=0`:
+running one (`A64_MTLVK_SOCKET`), and waits for the socket while mtlvk runs, up to 30 s (Dozen's first start on WSL 2
+can take seconds to enumerate the adapters). If mtlvk does not come up, it boots with `X86SIM_METAL=0`:
 - `X86SIM_METAL=1`: `com.apple.metal.simulator.mtlprobe` only (the test client).
 - `X86SIM_METAL=proc1,proc2`: `com.apple.metal.simulator.<proc>` for those processes (MTLSimDriver looks up
   `com.apple.metal.simulator.<getprogname()>` first).
@@ -504,6 +504,11 @@ it since 2026-11-23 (`linux/mtlvk/Cargo.toml` takes the crate from `external/met
   says, `Device::new`. Lowerings and the pipeline cache live in `pipeline_cache_dir`:
   `$XDG_CACHE_HOME/metal2vulkan-rt` (`MTLVK_PIPELINE_CACHE=<dir>`, `0` for none; `MTLVK_PIPELINE_CACHE_MB` caps the
   lowerings, default 128). The registryID is Vulkan's vendor << 32 | device id.
+- **Pipelines made when their state is**: the runtime answers a render or compute pipeline state's creation before
+  the driver compiles it, and leaves the compile (`finish_pipeline`) to its consumer, on a thread of the consumer's.
+  mtlvk queues every new state to two finisher threads, as Metal compiles a state when it is made; a state no
+  finisher has reached yet is made by its first draw or dispatch, on the thread that encodes the command buffer (a
+  first-use wait, `first_use_unfinished_waits` in the metrics `SIGUSR1` prints).
 - **Indices**: textures and samplers sit at set-1 indices the consumer chooses. mtlvk grants both whole ranges and
   hands them out process-wide (one device for every phone), a released index again only after 5 s; constexpr
   samplers keep the index their state words took first. Sampler states are shared by descriptor across every
