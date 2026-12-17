@@ -160,8 +160,8 @@ A model can be created only on a runtime that takes it (the runtime's own profil
 Each device renders on its own GPU setting: `auto` (a discrete GPU first), one GPU, or `cpu` (lavapipe, Mesa's CPU
 Vulkan driver: no GPU is used). `cpu` is always there: x86Sim comes with its own lavapipe and needs no driver installed.
 `x86sim gpu [PHONE] list` shows the host's GPUs, the setting and the GPU a running device uses; `x86sim gpu [PHONE]
-set auto|cpu|NAME|ID` changes it for the next start (the hub: the device's GPU fold; MCP `sim_gpu`). Devices on the
-same GPU share one GPU helper process (mtlvk). On an AMD GPU, give your user read-write access to `/dev/udmabuf`
+set auto|cpu|NAME|ID` changes it for the next start, however the device is started (the hub: the device's GPU fold;
+MCP `sim_gpu`). Devices on the same GPU share one GPU helper process (mtlvk). On an AMD GPU, give your user read-write access to `/dev/udmabuf`
 (the Setup page checks it): without it every buffer is copied to the GPU and rendering is slower. How it works:
 [METAL.md](METAL.md#gpu-selection).
 

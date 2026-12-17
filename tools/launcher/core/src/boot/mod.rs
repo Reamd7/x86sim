@@ -19,7 +19,8 @@
 //! it. The container's processes never are its children (proc::spawn_detached).
 //!
 //! Its knobs are environment variables (as the launcher and the scripts pass them): A64_KEEP, SECS, A64_JOBS
-//! (min|slim|std|full), X86SIM_METAL (0|1|backboardd|all, default all), MTLVK_DEVICE_ID / MTLVK_DEVICE, A64_MTLVK_SOCKET
+//! (min|slim|std|full), X86SIM_METAL (0|1|backboardd|all, default all), MTLVK_DEVICE_ID (default: the phone's own GPU
+//! setting, crate::gpu) / MTLVK_DEVICE, A64_MTLVK_SOCKET
 //! (share a running helper), A64_MTLVK_WAIT (a paired partner's state dir: wait for its helper), A64_ENV (extra K=V for
 //! launchd_sim), A64_RUNTIME, A64_DROP, A64_PARK, A64_SLIM, A64_KEEP_WIDGETS, A64_CLONE_FROM, A64_GATE_ONLY,
 //! X86SIM_LIMITS(_WAIT), A64_LAUNCH_WAIT, A64_PREFETCH (0: off; A64_PREFETCH_EARLY_CAPPED, A64_PREFETCH_EARLY_SECS), A64_BOOTWATCH, A64_MTLVK_WATCH, A64_PREFIX_HEAL, A64_HOST_DAEMONS, X86SIM_MDNS,
@@ -677,7 +678,14 @@ impl Boot {
 
     /// The GPU helper this boot renders through (sets X86SIM_MTLVK_SOCKET, or X86SIM_METAL=0); returns mtlvk's path
     fn gpu_helper(&mut self, st: &Path, prefix: &Path) -> Option<PathBuf> {
-        let key = mtlvk::key(Some(self.cfg.var("MTLVK_DEVICE_ID")).filter(|v| !v.is_empty()).as_deref(), Some(&self.cfg.var("MTLVK_DEVICE")));
+        // the boot's own environment first, then the phone's setting, then x86sim.env (a host-wide default only)
+        let given = self.cfg.env.get("MTLVK_DEVICE_ID").cloned().unwrap_or_default();
+        let id = mtlvk::device_id(&given, &crate::instance::load_settings(&self.d.dev).gpu)
+            .or_else(|| Some(self.cfg.var("MTLVK_DEVICE_ID")).filter(|v| !v.is_empty()));
+        if let Some(id) = &id {
+            self.cfg.set("MTLVK_DEVICE_ID", id);
+        }
+        let key = mtlvk::key(id.as_deref(), Some(&self.cfg.var("MTLVK_DEVICE")));
         let m = crate::rundir::sockets(st).join(format!("mtlvk{key}"));
         let sock = |b: &Path| PathBuf::from(format!("{}.sock", b.display()));
         if !self.metal() {
