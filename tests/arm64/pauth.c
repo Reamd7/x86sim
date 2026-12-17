@@ -3,9 +3,9 @@
 // instructions written out. Prints what each one gives, so a run on Apple's simulator and one on x86Sim compare:
 // "same" where the instruction left the pointer unchanged, otherwise the value. A wrong authentication runs in a
 // child (it may fault).
-// Build: xcrun -sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.0 -Xclang -target-feature -Xclang +pauth \
-//          -mbranch-protection=standard -O1 pauth.c -o pauth.sim
-// pauth.mac: the same for macOS (xcrun -sdk macosx clang -arch arm64 -mmacosx-version-min=11.0 ...): an arm64
+// Build: build/mac-build-arm64-tests.sh (pauth.sim and pauth.mac), e.g. xcrun -sdk iphonesimulator clang -arch arm64 \
+//   -mios-simulator-version-min=17.0 -Xclang -target-feature -Xclang +pauth -mbranch-protection=standard -O1 pauth.c
+// pauth.mac: the same for macOS (xcrun -sdk macosx clang -arch arm64 ...): an arm64
 // process on the same kernel as a simulator process, run on the Mac where simctl is not at hand
 #include <signal.h>
 #include <stdint.h>

@@ -24,6 +24,13 @@ xcrun -sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.0 -O
 xcrun -sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.0 -O1 -fobjc-arc -framework Foundation -o "$O/dprotfault.sim" "$S/dprotfault.m"
 # GitHub issue #264: a program's own XNU system calls (svc #0x80, x16 = number; Unity's indirect form)
 $SIM -O1 -o "$O/rawsvc.sim" "$S/rawsvc.c"
+# GitHub issue #676: pointer authentication (-mbranch-protection=standard's paciasp / retaa, and the PAuth instructions
+# written out); pauth.mac runs on the Mac for comparison
+PAUTH="-Xclang -target-feature -Xclang +pauth -mbranch-protection=standard -O1"
+$SIM $PAUTH -o "$O/pauth.sim" "$S/pauth.c"
+$MAC $PAUTH -o "$O/pauth.mac" "$S/pauth.c"
+# x86sim/dynarmic#7: a 4-byte invalidation inside a cached block that starts on the page before
+$SIM -O1 -o "$O/icreach.sim" "$S/icreach.c"
 # probes that had no line here (built by hand from their headers' commands)
 for t in threadstack deadname forkstress sigmaskprobe fcntlprobe setattrprobe gheapzero dualbind usr1dfl; do $SIM -O1 -o "$O/$t.sim" "$S/$t.c"; done
 # GitHub issue #231: a hooking library that rewrites every image's symbol pointers, with libsimshim inserted (the same
