@@ -113,13 +113,14 @@ struct disp {
 	IOSurfaceRef lazy_s;
 	SFBSwapchainRef lazy_sc;
 	uint64_t lazy_t0ns, st_lazy;
+	bool lazy_synced;
 	// presents waiting for the GPU, refresh pacing (see below)
 	struct waiting present[PRESENT_QUEUE];
 	size_t npresent;
 	IOSurfaceRef vs_s;
 	SFBSwapchainRef vs_sc;
 	uint64_t vs_t0ns, vs_last_ns;
-	bool vs_armed;
+	bool vs_armed, vs_synced;
 	uint64_t st_submits, st_superseded, st_watchdog, st_ready, st_wait_ns, st_wait_max_ns;
 	// GitHub #309: the present the watchdog copied before its GPU work was done (copied again once it is), and the
 	// id of the display's newest present (a newer one makes that copy moot)
@@ -605,7 +606,7 @@ static bool same_frame(const char* a, const char* b, size_t stride, uint32_t h) 
 // surface is CA's newest presented one, which it does not draw into again before two newer presents.
 static uint64_t lazy_ns = 1;   // 1: not read yet
 static dispatch_source_t lazy_timer;
-static void dump(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns);
+static void dump(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bool synced);
 // Load 1b: a reader that does not stamp want_ns (a web server, launcher or tool built before ring version 3) but waits
 // for frames on the futex counts too: a publish that woke one keeps frames wanted for WAITER_NS. Without it such a
 // viewer got one frame a second (ram2 in a Nov 26 x86sim-serve). It then misses at most the first second.
@@ -626,11 +627,11 @@ static void lazy_tick(void) {   // on dump_q
 		D->lazy_s = NULL; D->lazy_sc = NULL;
 		atomic_store(&D->ring->held, 0);
 		D->ring_pub_ns = 0;   // publish now (dump's own lazy check passes)
-		dump(sc, s, D->lazy_t0ns);
+		dump(sc, s, D->lazy_t0ns, D->lazy_synced);
 		CFRelease(s); CFRelease(sc);
 	}
 }
-static bool lazy_hold(struct disp* D, SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns) {   // on dump_q
+static bool lazy_hold(struct disp* D, SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bool synced) {   // on dump_q
 	if (lazy_ns == 1) {
 		const char* e = getenv("SIMFB_LAZY_MS");
 		long ms = e ? atol(e) : 1000;
@@ -644,6 +645,7 @@ static bool lazy_hold(struct disp* D, SFBSwapchainRef sc, IOSurfaceRef s, uint64
 	atomic_store(&D->ring->held, 1);
 	lazy_release(D);
 	D->lazy_s = (IOSurfaceRef)CFRetain(s); D->lazy_sc = (SFBSwapchainRef)CFRetain(sc); D->lazy_t0ns = submit_ns;
+	D->lazy_synced = synced;
 	if (D->st_lazy++ == 0) fprintf(stderr, "simfb: display %u: no reader, changed frames published at most every %llu ms\n",
 		D->id, (unsigned long long)(lazy_ns / 1000000));
 	if (!lazy_timer) {
@@ -655,11 +657,26 @@ static bool lazy_hold(struct disp* D, SFBSwapchainRef sc, IOSurfaceRef s, uint64
 	return true;
 }
 
-static void dump(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns) {   // on dump_q
+// A frame is copied into the ring in COPY_SLICES slices at once (on the global queue's threads): an iPhone 17 Pro's
+// 12.2 MB took 1.55 ms in one memcpy on a WSL 2 host, 0.95 ms in four (#693).
+#define COPY_SLICES 4
+static void copy_frame(char* dst, const char* src, size_t n) {
+	if (n < (4u << 20)) { memcpy(dst, src, n); return; }
+	size_t part = ((n / COPY_SLICES) + 4095) & ~(size_t)4095;
+	dispatch_apply(COPY_SLICES, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^(size_t i) {
+		size_t at = i * part;
+		if (at < n) memcpy(dst + at, src + at, at + part <= n ? part : n - at);
+	});
+}
+// synced: every command buffer committed before the present's SwapSubmit has completed, so the surface's pages hold
+// the frame and IOSurfaceLock's wait for its GPU work (host/iosurfaced, GitHub #309) has nothing to wait for. The
+// lock is then skipped: with the unlock it is two round trips to iosurfaced, 1.45 of the 3.0 ms a copy took on a WSL 2
+// host (#693). A present the watchdog copies before its GPU work is done still locks.
+static void dump(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bool synced) {   // on dump_q
 	struct disp* D = sc->d ?: &disps[0];
-	if (lazy_hold(D, sc, s, submit_ns)) return;
+	if (lazy_hold(D, sc, s, submit_ns, synced)) return;
 	uint64_t t0 = now_ns();
-	IOSurfaceLock(s, kIOSurfaceLockReadOnly, NULL);
+	if (!synced) IOSurfaceLock(s, kIOSurfaceLockReadOnly, NULL);
 	uint32_t w = (uint32_t)IOSurfaceGetWidth(s), h = (uint32_t)IOSurfaceGetHeight(s), stride = (uint32_t)IOSurfaceGetBytesPerRow(s);
 	uint64_t seq = ++sc->seq;
 	ring_open(D, stride, h);
@@ -671,7 +688,7 @@ static void dump(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns) {   // 
 	struct ring_slot* cur = ring && ring->seq ? &ring->slots[atomic_load_explicit(&ring->latest, memory_order_relaxed)] : NULL;
 	if (cur && cur->width == w && cur->height == h && cur->stride == stride && (size_t)stride * h <= ring_slot_bytes &&
 	    same_frame((char*)ring + RING_HDR + (size_t)(cur - ring->slots) * ring_slot_bytes, IOSurfaceGetBaseAddress(s), stride, h)) {
-		IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
+		if (!synced) IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
 		if (now_ns() - D->ring_pub_ns >= 1000000000ull) {
 			D->ring_pub_ns = now_ns();
 			cur->time_ns = wall_ns();
@@ -687,7 +704,7 @@ static void dump(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns) {   // 
 		struct ring_slot* rs = &ring->slots[slot];
 		atomic_store_explicit(&rs->seq, 0, memory_order_relaxed);
 		atomic_thread_fence(memory_order_release);
-		memcpy((char*)ring + RING_HDR + slot * ring_slot_bytes, IOSurfaceGetBaseAddress(s), (size_t)stride * h);
+		copy_frame((char*)ring + RING_HDR + slot * ring_slot_bytes, IOSurfaceGetBaseAddress(s), (size_t)stride * h);
 		rs->time_ns = wall_ns(); rs->width = w; rs->height = h; rs->stride = stride;
 		{ uint64_t age = submit_ns ? (now_ns() - submit_ns) / 1000 : 0; rs->age_us = age > 0xffffffffu ? 0xffffffffu : (uint32_t)age; }
 		ring->width = w; ring->height = h; ring->stride = stride;
@@ -696,7 +713,7 @@ static void dump(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns) {   // 
 		atomic_store_explicit(&ring->latest, slot, memory_order_release);
 		atomic_store_explicit(&ring->seq, D->ring_frames, memory_order_release);
 		ring_woke(ring_wake((void*)&ring->seq));
-		IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
+		if (!synced) IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
 		// the file (display 1 only): at most every 2 s, from the ring; the timer writes a newer last frame later
 		if (D == &disps[0] && now_ns() - file_last_ns >= 2000000000ull) file_from_ring();
 		if (D == &disps[0] && !file_timer) {
@@ -707,7 +724,7 @@ static void dump(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns) {   // 
 		}
 	} else {   // no ring: every frame to the file, as before (display 1)
 		if (D == &disps[0]) file_write(IOSurfaceGetBaseAddress(s), w, h, stride, seq);
-		IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
+		if (!synced) IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
 	}
 	uint64_t dt = now_ns() - t0;
 	if (ring) {
@@ -751,20 +768,21 @@ static bool gpu_done_upto(uint64_t target) {
 static uint64_t vs_period_ns;
 static void vsync_fire(struct disp* D) {   // on dump_q
 	pthread_mutex_lock(&gpu_lock);
-	IOSurfaceRef s = D->vs_s; SFBSwapchainRef sc = D->vs_sc; uint64_t t0ns = D->vs_t0ns;
+	IOSurfaceRef s = D->vs_s; SFBSwapchainRef sc = D->vs_sc; uint64_t t0ns = D->vs_t0ns; bool synced = D->vs_synced;
 	D->vs_s = NULL; D->vs_sc = NULL; D->vs_armed = false;
 	uint64_t now = now_ns();
 	// keep the slot grid while frames keep coming; start a new one after a pause
 	D->vs_last_ns = (now - D->vs_last_ns < 2 * vs_period_ns) ? D->vs_last_ns + vs_period_ns : now;
 	if (D->vs_last_ns > now) D->vs_last_ns = now;
 	pthread_mutex_unlock(&gpu_lock);
-	if (s) { dump(sc, s, t0ns); CFRelease(s); CFRelease(sc); }
+	if (s) { dump(sc, s, t0ns, synced); CFRelease(s); CFRelease(sc); }
 }
 static void present_fire_locked(struct disp* D, size_t i) {   // gpu_lock held: copy waiting present i (and drop it from the queue)
 	struct waiting* present = D->present;
 	SFBSwapchainRef sc = present[i].sc;
 	IOSurfaceRef s = present[i].s;
 	uint64_t t0ns = present[i].t0ns;
+	bool synced = gpu_done_upto(present[i].target);   // false: the watchdog's copy
 	uint64_t w = now_ns() - present[i].t0ns;
 	D->st_wait_ns += w; if (w > D->st_wait_max_ns) D->st_wait_max_ns = w;
 	memmove(&present[i], &present[i + 1], (D->npresent - i - 1) * sizeof(present[0]));
@@ -775,9 +793,9 @@ static void present_fire_locked(struct disp* D, size_t i) {   // gpu_lock held: 
 		double f = hz ? atof(hz) : 60;
 		vs_period_ns = f > 0 ? (uint64_t)(1e9 / f) : 1;
 	}
-	if (vs_period_ns <= 1) { dispatch_async(dump_q, ^{ dump(sc, s, t0ns); CFRelease(s); CFRelease(sc); }); return; }
+	if (vs_period_ns <= 1) { dispatch_async(dump_q, ^{ dump(sc, s, t0ns, synced); CFRelease(s); CFRelease(sc); }); return; }
 	if (D->vs_s) { CFRelease(D->vs_s); CFRelease(D->vs_sc); D->st_superseded++; }
-	D->vs_s = s; D->vs_sc = sc; D->vs_t0ns = t0ns;
+	D->vs_s = s; D->vs_sc = sc; D->vs_t0ns = t0ns; D->vs_synced = synced;
 	if (!D->vs_armed) {
 		D->vs_armed = true;
 		uint64_t now = now_ns(), next = D->vs_last_ns + vs_period_ns;
@@ -801,7 +819,7 @@ static void recopy_ready_locked(struct disp* D) {   // gpu_lock held
 	dispatch_async(dump_q, ^{
 		fprintf(stderr, "simfb: display %u: the GPU finished the present copied by the watchdog: copied again\n", D->id);
 		D->ring_pub_ns = 0;   // not held back (lazy_hold) as a frame changed too soon after the last
-		dump(r.sc, r.s, r.t0ns);
+		dump(r.sc, r.s, r.t0ns, true);   // its GPU work is done (recopy_ready_locked)
 		CFRelease(r.s); CFRelease(r.sc);
 	});
 }

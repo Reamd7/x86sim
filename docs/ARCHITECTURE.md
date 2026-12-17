@@ -364,7 +364,8 @@ publish wakes Linux readers through a futex on the ring's seq word (ring version
 `framecheck` (boot waits), `fbring` (the measuring tools in tests/ read frames through it).
 
 - **GPU completion**: with Metal, a present is copied once every command buffer committed before its
-  `SFBSwapchainSwapSubmit` has completed; a 1 s watchdog copies anyway.
+  `SFBSwapchainSwapSubmit` has completed; a 1 s watchdog copies anyway. Only the watchdog's copy takes
+  `IOSurfaceLock` (once the work is done the lock has nothing to wait for); a frame is copied in 4 slices at once.
 - **Backpressure**: a swap begins (`SFBSwapchainSwapBegin`) only once fewer than `SIMFB_MAX_INFLIGHT` (default 1, 2 on
   Dozen (WSL 2)) of the display's presents still wait for the GPU, cut at `SIMFB_BEGIN_WAIT_MS` (default 100; 0 in
   either turns it off), as on Apple's simulator, where the render server cannot start a frame before a swapchain surface

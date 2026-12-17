@@ -444,7 +444,8 @@ unimplemented.
   `-[MTLSimCommandBuffer commit]` in its own process (backboardd) to add a completed handler to every command
   buffer. A present copies the surface once every command buffer committed before its `SwapSubmit` has completed:
   the handler runs after mtlvk's `EV_CB_DONE`, and the surface's pages then hold the result. There is no fixed
-  delay. A newer present supersedes a waiting one, and a 1 s watchdog copies anyway if completions stop. When the
+  delay. That copy does not lock the surface (its lock would find no GPU work pending; the lock and unlock round trips
+  to iosurfaced took 1.45 of the copy's 3.0 ms on WSL 2); the watchdog's copy, made before the work is done, does. A newer present supersedes a waiting one, and a 1 s watchdog copies anyway if completions stop. When the
   GPU then finishes that present after all (a long first draw), simfb copies it again if no newer present came
   (GitHub #309): the watchdog's copy may hold the surface's old content, or its top rows (the GPU's copy back from
   VRAM overtakes the CPU's top-down copy), and a screen that stands still presents nothing that would replace it.
