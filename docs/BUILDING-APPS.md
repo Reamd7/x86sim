@@ -187,9 +187,9 @@ Notes per toolchain:
   the App Shortcuts string catalog (AppShortcuts.xcstrings: each translation of a phrase names `${applicationName}`
   and only AppEntity or AppEnum parameters; Xcode's errors and warnings) and the App Shortcuts training of every
   locale the app has (root.ssu.yaml, `<locale>.lproj/nlu.appintents`, Base and regional variants too) as Xcode
-  writes them: the localized phrases of aristidew1's Shortcuts corpus app train to archives byte for byte Xcode
-  27.3's (built at the same time: `SOURCE_DATE_EPOCH`). Apple's own outputs vary in order between runs (Swift hash order); ours are one of those orders. A catalog
-  with plural or device variations is checked by sweetpad's. Training needs Xcode's SiriSSUKitModel
+  writes them: an app's localized phrases train to archives byte for byte Xcode 27.3's (built at the same time:
+  `SOURCE_DATE_EPOCH`). Apple's own outputs vary in order between runs (Swift hash order); ours are one of those
+  orders. A catalog with plural or device variations is checked by sweetpad's. Training needs Xcode's SiriSSUKitModel
   resources: `x86sim dev setup sdk --xip` keeps them beside the SDK cache, `x86sim ctl xip siri-ssu Xcode.xip` adds
   them to an SDK made before (or `SSU_RESOURCES`). A project whose App Intents the processor refuses builds again
   without them (`LM_SKIP_METADATA_EXTRACTION=YES`).
