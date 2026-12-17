@@ -73,6 +73,9 @@ constexpr u64 kCacheHi = 0x300000000ull;
 // alone keeps every image chunk (tools/launcher x86sim-aot mirrors this value: core/src/key.rs).
 // Loading still checks what can be checked: the prelude size and handler layout, reloc kinds, the image UUID.
 // History (newest first):
+//   0x4d #676: PAuth as an arm64 process on Apple silicon (keys off: RETAA / BRAA / LDRAA translate as their plain
+//        forms, XPAC* strip to 47 bits, PACGA keyed); invalidating a range drops the cached blocks that run into it
+//        (x86sim/dynarmic#7)
 //   0x4c dynarmic merged upstream Darling's work: LSE atomics carry their location and may abort (the IR passes keep
 //        what is around them), FRINT32/64 translate instead of raising, PAuth modes (opt-in)
 //   0x4b #264: thunk number 0x80 is kept for a guest's own XNU syscall (svc #0x80): every later thunk's svc number,
@@ -118,7 +121,7 @@ constexpr u64 kCacheHi = 0x300000000ull;
 //   0x18 RSB on
 //   0x17 Swift scan steps found per runtime
 //   0x15 Speed 20: lock-free exclusive monitor
-constexpr u64 kCodegenVersion = 0x0000004cull;
+constexpr u64 kCodegenVersion = 0x0000004dull;
 // kCodegenVersion (bits 0-15), code-shaping env flags (16-18), placement table hash (32-63) xor the host CPU's
 // features (below). The load base is not part of it (relocations cover every base; a mapped image is keyed by its
 // layout instead, see LoadPersistentCache).

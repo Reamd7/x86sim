@@ -913,14 +913,8 @@ static void shim_mtlc_added(const struct mach_header* mh, intptr_t slide)
 	}
 	*hit = 0x52800024u;  // mov w4, #1
 	mprotect((void*) page, 4096, PROT_READ | PROT_EXEC);
-	// The runtime's code is translated ahead of time, and the translator finds an AOT block to drop only by its first
-	// instruction: invalidate from up to 4 KB before the patch, so the block holding it (it starts after the last
-	// branch before it) is dropped too, not only blocks that start at the patched instruction.
-	// (x86sim/dynarmic#7 makes the translator drop every block overlapping the range: then this goes back to 4 bytes)
-	size_t back = (size_t) ((uintptr_t) hit - (uintptr_t) text);
-	if (back > 4096)
-		back = 4096;
-	sys_icache_invalidate((char*) hit - back, back + 4);
+	// the translator drops every translated block that runs into these 4 bytes, ahead-of-time ones too (x86sim/dynarmic#7)
+	sys_icache_invalidate(hit, 4);
 	fprintf(stderr, "simshim: MTLCompiler allows colour attachment reads (framebuffer fetch)\n");
 }
 __attribute__((constructor)) static void shim_mtlc_setup(void)
