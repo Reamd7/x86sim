@@ -101,6 +101,7 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "strip@lines", places: &[Place::Shims("apple-tool-lines")], run: xb::helpers::strip_lines },
     Tool { name: "appintentsmetadataprocessor", places: &[Place::Shims("apple-tool-lines")], run: xb::helpers::metadata_main },
     Tool { name: "appintentsnltrainingprocessor", places: &[Place::Shims("apple-tool-lines")], run: xb::helpers::nltraining_main },
+    Tool { name: "appshortcutstringsprocessor", places: &[Place::Shims("apple-tool-lines")], run: xb::helpers::strings_main },
     // Swift Build's ASSETCATALOG_EXEC (swbuild-events sets it): asset symbols as Xcode writes them, the rest sweetpad's
     Tool { name: "actool", places: &[Place::Shims("apple-tool-lines")], run: super::actool::run },
     // embedAndSignAppleFrameworkForXcode of KMP's Xcode script phase (build/kmp.rs; run from Gradle)

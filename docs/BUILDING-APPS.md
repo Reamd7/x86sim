@@ -181,11 +181,15 @@ Notes per toolchain:
   A catalog with such an image and the program missing fails at once, naming the program and its package. Setup's
   check (hub: Setup → This computer) and `x86sim dev status` ("Asset catalog programs") list what is missing, and
   Setup's Install, or `x86sim aot setup install-missing`, installs it.
-- **App Intents** in Xcode projects: Swift Build runs x86Sim's `appintentsmetadataprocessor` and
-  `appintentsnltrainingprocessor` (core `dev/ship/appintents.rs`, the ones `x86sim dev ship` uses) in place of
-  sweetpad's: Metadata.appintents, ExtractedAppShortcutsMetadata.stringsdata and the App Shortcuts training of every
-  locale the app has (root.ssu.yaml, `<locale>.lproj/nlu.appintents`) as Xcode 27.2 writes them. Apple's own outputs
-  vary in order between runs (Swift hash order); ours are one of those orders. Training needs Xcode's SiriSSUKitModel
+- **App Intents** in Xcode projects: Swift Build runs x86Sim's `appintentsmetadataprocessor`,
+  `appshortcutstringsprocessor` and `appintentsnltrainingprocessor` (core `dev/ship/appintents.rs`, the ones `x86sim
+  dev ship` uses) in place of sweetpad's: Metadata.appintents, ExtractedAppShortcutsMetadata.stringsdata, the check of
+  the App Shortcuts string catalog (AppShortcuts.xcstrings: each translation of a phrase names `${applicationName}`
+  and only AppEntity or AppEnum parameters; Xcode's errors and warnings) and the App Shortcuts training of every
+  locale the app has (root.ssu.yaml, `<locale>.lproj/nlu.appintents`, Base and regional variants too) as Xcode
+  writes them: an app's localized phrases train to archives byte for byte Xcode 27.3's (built at the same time:
+  `SOURCE_DATE_EPOCH`). Apple's own outputs vary in order between runs (Swift hash order); ours are one of those
+  orders. A catalog with plural or device variations is checked by sweetpad's. Training needs Xcode's SiriSSUKitModel
   resources: `x86sim dev setup sdk --xip` keeps them beside the SDK cache, `x86sim ctl xip siri-ssu Xcode.xip` adds
   them to an SDK made before (or `SSU_RESOURCES`). A project whose App Intents the processor refuses builds again
   without them (`LM_SKIP_METADATA_EXTRACTION=YES`).
