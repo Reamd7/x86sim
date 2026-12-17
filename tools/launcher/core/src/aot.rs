@@ -1488,7 +1488,9 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, first: Option<Plan>, on
         let limit = slab - (FULL_LIVE_ROOM_MB << 20);
         if total > limit {
             let heat_of = |c: &PlanChunk| c.hot.iter().map(|h| h.1 as u64).sum::<u64>() as f64 / c.want.max(1) as f64;
-            let mut libs: Vec<usize> = (0..todo.len()).filter(|&i| todo[i].src.kind != Kind::App).collect();
+            // apps compete by heat too (an app no one ran has none, and goes first): when only libraries did, every app
+            // ever installed on any phone stayed and the system libraries went
+            let mut libs: Vec<usize> = (0..todo.len()).collect();
             libs.sort_by(|&a, &b| heat_of(todo[a]).total_cmp(&heat_of(todo[b])));
             let mut over = total - limit;
             let mut drop: HashSet<usize> = HashSet::new();
@@ -1502,7 +1504,7 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, first: Option<Plan>, on
             for &i in &drop {
                 man.chunks.insert(todo[i].src.name.clone(), ChunkRec::unbuilt(todo[i], "evicted"));
             }
-            eprintln!("x86sim-aot: full build wants {} MB, slab holds {} MB: left out {} coldest library chunks", total >> 20, limit >> 20, drop.len());
+            eprintln!("x86sim-aot: full build wants {} MB, slab holds {} MB: left out {} coldest chunks", total >> 20, limit >> 20, drop.len());
             todo = todo.into_iter().enumerate().filter(|(i, _)| !drop.contains(i)).map(|(_, c)| c).collect();
             prog.chunks_total = todo.len();
             write_json(&p.manifest(), &man)?;
@@ -1575,7 +1577,7 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, first: Option<Plan>, on
         };
         let mut need: Vec<&&PlanChunk> = todo.iter().filter(|c| !slots.contains_key(&c.src.name)).collect();
         need.sort_by_key(|c| std::cmp::Reverse(c.want));
-        // RAM 2 (JIT): a library chunk that finds no room evicts only chunks colder than itself (rank per slot byte);
+        // RAM 2 (JIT): a chunk that finds no room evicts only chunks colder than itself (rank per slot byte);
         // otherwise it stays out (lazy) until a full build. Before, any new chunk evicted the coldest, and each
         // feedback update traded more shared libraries for one program's: 420 chunks after the last full build, 66
         // a day of updates later (Foundation, libobjc, libdispatch out).
@@ -1589,27 +1591,29 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, first: Option<Plan>, on
                     occ.push((at, size, c.src.name.clone()));
                     break;
                 }
-                // evict the coldest library chunk that is not being built now
+                // evict the coldest chunk that is not being built now, if it is colder than this one. Apps follow the
+                // libraries' rule both ways: an app chunk used to evict any library, the hottest included, and was never
+                // evicted itself. A phone's iOS 27.2 image ended up 774 MB of apps (362 MB never run) and 60 MB of
+                // libraries, with UIKitCore, SwiftUI and Foundation out, so every process translated them live (Settings:
+                // 376K blocks, 2.7 s per cold launch; 2K, 0.1 s with them in). An app that finds no room runs live, as a
+                // library over budget does, until its runs make it hot.
                 let victim = occ
                     .iter()
                     .enumerate()
-                    .filter(|(_, o)| !todo_names.contains(o.2.as_str()) && live_names.get(o.2.as_str()).is_some_and(|c| c.src.kind != Kind::App))
+                    .filter(|(_, o)| !todo_names.contains(o.2.as_str()) && live_names.contains_key(o.2.as_str()))
                     .min_by(|a, b| heat(&a.1 .2, a.1 .1).total_cmp(&heat(&b.1 .2, b.1 .1)))
                     .map(|(i, _)| i);
-                let victim = victim.filter(|&i| c.src.kind == Kind::App || heat(&occ[i].2, occ[i].1) < mine);
+                let victim = victim.filter(|&i| heat(&occ[i].2, occ[i].1) < mine);
                 let Some(i) = victim else {
-                    if c.src.kind != Kind::App {
-                        lazy.push(c.src.name.clone());
-                        break;
-                    }
-                    bail!("the slab is full ({} MB used) and nothing is left to evict: run a full rebuild (x86sim aot build --full)", place_limit >> 20);
+                    lazy.push(c.src.name.clone());
+                    break;
                 };
                 let (_, _, n) = occ.remove(i);
                 evicted.push(n);
             }
         }
         if !lazy.is_empty() {
-            eprintln!("x86sim-aot: slab full, {} library chunks stay lazy (colder than every chunk in the image): {}", lazy.len(), lazy.iter().take(8).cloned().collect::<Vec<_>>().join(", "));
+            eprintln!("x86sim-aot: slab full, {} chunks stay lazy (colder than every chunk in the image): {}", lazy.len(), lazy.iter().take(8).cloned().collect::<Vec<_>>().join(", "));
             record_lazy(p, &mut man, &todo, &lazy)?;
             todo.retain(|c| !lazy.contains(&c.src.name));
             prog.chunks_total = todo.len();
