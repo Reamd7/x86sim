@@ -165,8 +165,8 @@ After `.gitmodules` changes in an existing checkout run `git submodule sync --re
 `make submodules` and CI fetch through `build/submodules.sh`, which leaves out the nested submodules no build step reads:
 darling's `src/external/dynarmic` (not built: `WITH_DYNARMIC`) and `xcbuild` (its `add_subdirectory` is commented out),
 the Swift overlays' sources (`swift-foundation`, `swift-cmark`, `swift-crypto`, `swift-log`, `swift-runtime-headers`,
-`OpenSwiftUI`, `OpenAttributeGraph`, `OpenCombine`, `OpenCoreGraphics`, `OpenObservation`, `OpenRenderBox`) and
-darling-swift's AssetKit vendor dir, darling-metal's `deps/indium` (Metal is off), darling-nghttp2's `third-party`
+`OpenSwiftUI`, `OpenAttributeGraph`, `OpenCombine`, `OpenCoreGraphics`, `OpenObservation`, `OpenRenderBox`,
+`swift-system`) and darling-swift's AssetKit vendor dir, `Quesa` (QuickDraw 3D, built only for `DARLING_PPC`), darling-metal's `deps/indium` (Metal is off), darling-nghttp2's `third-party`
 (only `lib/` is built), and dynarmic's `catch`, `biscuit`, `oaknut` and zydis's own `zycore` (tests off; x86-64 only).
 
 `build/darling-options.sh` gives Darling's CMake options (the Makefile and the release build use it). Nothing in
@@ -276,6 +276,42 @@ program), each compared with the previous pin (`de040ff8`). Points to know:
 - `SEMANTICS_VERSION` 2455 (above ours, 2447, and upstream's, 2454).
 - Upstream's coherent colour reads through `VK_EXT_shader_tile_image` need a feedback-loop device that reports
   coherent tile-image reads; neither the RTX 5090 nor RADV offers the extension.
+
+### Upstream sync 2026-12-17
+
+Every fork with an `x86sim` branch merged its upstream's default branch again: darling (1417 commits, darlinghq
+`fe4c0076e`) and its forks (xnu 174, darlingserver 111, libkqueue 19, iokitd 6, libplatform 11, libpthread 8, dyld 28,
+objc4 19, foundation 56, corefoundation 55, swift 217, libxpc 49, metal 34, cocotron 510), metal2vulkan (665, steelbrain
+`2868a1c5a`), and dynarmic took upstream Darling's work from its `darling` branch (darlinghq/dynarmic `c67ac6f4`).
+Every mirror branch is synced; darling-metal's, darling-swift's and darling-cocotron's were reset to upstream (they held
+only GitHub's "sync fork" merges). Checked by the full Darling build, an iPhone 17 Pro (iOS 27.2) booted to its home
+screen, Settings / Photos scrolled, the visionOS device to its home, and the arm64 zero-crash gate (all checks but
+General > About through `prefs:`, which Apple's CoreSimulatorBridge refuses with LaunchServices' error 115, and Google's
+results page). Points to know:
+- darlingserver: upstream's real work-interval object refused UIKit's frame-pacing interval (`CA_CLIENT` without
+  `UNRESTRICTED`: EPERM), so every app aborted on its first scroll ("Failed to create work interval"). Now as macOS 27
+  answers an unentitled process (checked on the Mac): `CA_CLIENT` needs no entitlement, every other type does, and a
+  valid auto-join / deferred-finish request is kept as flags (XNU without auto join). `thread_policy_set` records
+  `THREAD_TIME_CONSTRAINT_POLICY` as a real-time thread, as XNU lets only those join a COREAUDIO interval
+  (`os_workgroup_join` of an `AudioWorkIntervalCreate` workgroup).
+- xnu: ours kept for the workqueue / workloops, posix_spawn, csops, iopolicysys, getattrlist and fstatfs; upstream's
+  taken for `work_interval_ctl` (a darlingserver RPC now), OFD and timed fcntl locks, several `proc_pidinfo` flavours,
+  `kern.bootargs` and the simcompat stubs it now implements. darlingserver's RPCs keep their numbers (upstream's 22 new
+  ones after ours); our memory flag moved to `1 << 3`. libkqueue receives Mach messages into the caller's data area,
+  with our per-knote buffer (#375) where there is none.
+- darling: openpam stays at `ae37321` (upstream's pam_modules 217.100.6 doesn't build its `SharedMem.m`);
+  `libsystem_containermanager` (re-exported by libSystem now) has an ld64 `-dylib_file` entry and the SDK's link. New
+  upstream submodules swift-system and Quesa are not fetched (`build/submodules.sh`); unar is built (component
+  `system`). darling-iokitd: upstream's create selector (no surface made). darling-swift: upstream's async
+  `URLSession.data(for:)`, our `data(from:)` on it; a duplicate `URL(filePath:)` git had merged in was dropped.
+- dynarmic: LSE atomics carry their location (a compare-exchange callback without fastmem; libarm64jit's fastmem path
+  is unchanged), FRINT32/64, hint callbacks and PAuth (opt-in). libarm64jit's `kCodegenVersion` is 0x4c: every phone
+  translates its caches again once.
+- metal2vulkan: upstream took our dma-buf textures in place (`Backing::OverImport`), our target-over-buffer reads and
+  viewport depth range. Our local reads are gone: upstream's feedback loop needs `dynamicRenderingLocalRead` and orders
+  a pixel's own reads with a by-region barrier inside the rendering; our split of fetching list draws rides it. A
+  layered or multisampled pass's fetching draw through the loop is now unordered within the draw (METAL.md).
+  `SEMANTICS_VERSION` 2470. mtlvk's `fetch_form` follows the new capabilities.
 
 ### metal2vulkan fetch order 2026-12-14
 
