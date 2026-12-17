@@ -115,7 +115,7 @@ The `appinfo` to `darwinup` rows: checked against Xcode 27.2's `xcrun simctl` (i
 
 | `xcrun simctl` | x86Sim | Rating |
 |---|---|---|
-| `list` | `x86sim aot sim status`, `x86sim device list`, MCP `phones_list` / `sim_devices` | same |
+| `list` | `x86sim aot sim status`, `x86sim device list`, MCP `phones_list` / `sim_devices`; `xcrun simctl list [devices\|runtimes] [-j]` (x86Sim's `xcrun`) lists the devices with Apple's keys: UDID, state (Booted, Booting, Shutdown), `deviceTypeIdentifier`, `dataPath` (the device's `data/`) and `logPath`, and keeps a `device.plist` (Apple's keys, `lastUsedAt`) beside `data/` as CoreSimulator does in `Devices/<UDID>/` | same; not `dataPathSize` / `logPathSize`, and `list runtimes` has no `supportedDeviceTypes` |
 | `create` | `x86sim device create --model M [NAME]`, MCP `sim_add_device` | same |
 | `boot`, `shutdown` | `x86sim start\|stop\|restart NAME`, MCP `sim_start` / `sim_stop` / `sim_restart` | same (start returns at once: wait with `x86sim wait home`) |
 | `delete` | `x86sim device delete NAME [--stop]`, MCP `sim_delete`, the hub | same |
