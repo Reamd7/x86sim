@@ -25,7 +25,7 @@ xcrun -sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.0 -O
 # GitHub issue #264: a program's own XNU system calls (svc #0x80, x16 = number; Unity's indirect form)
 $SIM -O1 -o "$O/rawsvc.sim" "$S/rawsvc.c"
 # probes that had no line here (built by hand from their headers' commands)
-for t in threadstack deadname forkstress sigmaskprobe fcntlprobe setattrprobe gheapzero dualbind; do $SIM -O1 -o "$O/$t.sim" "$S/$t.c"; done
+for t in threadstack deadname forkstress sigmaskprobe fcntlprobe setattrprobe gheapzero dualbind kparity; do $SIM -O1 -o "$O/$t.sim" "$S/$t.c"; done
 # GitHub issue #231: a hooking library that rewrites every image's symbol pointers, with libsimshim inserted (the same
 # source builds for tvOS and watchOS: -sdk appletvsimulator / watchsimulator)
 $SIM -o "$O/shimrebind.sim" "$S/shimrebind.c"
