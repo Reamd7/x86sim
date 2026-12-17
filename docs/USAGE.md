@@ -497,9 +497,16 @@ x86Sim runs on Windows inside WSL 2, as on any other Linux. Two things differ:
 
 - **Open the hub in a Windows browser.** The hub is a web page: start its server with `x86sim serve --bg` and open
   `http://127.0.0.1:7380` in Windows (WSL 2 passes localhost through).
-- **Devices render on the CPU**, with the lavapipe that comes with x86Sim. The default GPU setting, `auto`, picks it
-  by itself. WSL 2's own Vulkan driver, Mesa's Dozen (on Windows' Direct3D 12), is below what x86Sim's GPU helper
-  needs; `x86sim gpu floor` lists what each Vulkan device lacks.
+- **The GPU needs x86Sim's build of Mesa's Dozen.** WSL 2's only GPU Vulkan driver is Dozen (Vulkan on Windows'
+  Direct3D 12). Distributions' Mesa leaves it out, and upstream Dozen lacks features x86Sim's GPU helper needs, so
+  out of the box devices render on the CPU with the lavapipe that comes with x86Sim (`auto` picks it by itself).
+  For the GPU, build the Vulkan driver from the `x86sim` branch of `x86sim/mesa` and export the variables the `mesa`
+  fork's notes in [REPOS.md](REPOS.md) show (`VK_ADD_DRIVER_FILES`, `dzn_enable_8bit_loads_stores=true`) before
+  starting the hub or a device; `auto` then picks Dozen. `x86sim gpu floor` lists what each Vulkan device lacks. On
+  an Intel Meteor Lake laptop (2026-12-16) Settings scrolled at about 24 frames a second on Dozen against 13 on the
+  CPU, and warm boots took 32 s against 40 s (the first boot on Dozen is slower, about 2 minutes).
+  `SIMFB_MAX_INFLIGHT=2 DARLING_RPC_SPIN=256` in the same environment raised the scroll to about 44 frames a second
+  ([METAL.md](METAL.md), backpressure).
 
 ## NixOS and containers
 
