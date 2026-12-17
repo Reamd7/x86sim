@@ -13,8 +13,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-/// The helper's key for a GPU choice: MTLVK_DEVICE_ID (the launcher's per-device GPU setting, BootSettings::gpu: auto,
-/// cpu, or a GPU's "<deviceUUID>,<vendor>:<device>"; linux/mtlvk/src/gpus.rs), else MTLVK_DEVICE=<n> (the n-th, in the
+/// The GPU a boot asks for: MTLVK_DEVICE_ID when given (environment, x86sim.env), else the phone's own setting
+/// (BootSettings::gpu, crate::gpu); none for auto, so MTLVK_DEVICE's index still applies
+pub fn device_id(given: &str, setting: &str) -> Option<String> {
+    Some(given).filter(|v| !v.is_empty()).or(Some(setting).filter(|v| !matches!(*v, "" | "auto"))).map(str::to_string)
+}
+
+/// The helper's key for a GPU choice: MTLVK_DEVICE_ID (`device_id`: auto, cpu, or a GPU's
+/// "<deviceUUID>,<vendor>:<device>"; linux/mtlvk/src/gpus.rs), else MTLVK_DEVICE=<n> (the n-th, in the
 /// Vulkan loader's order). auto: plain mtlvk.sock. A phone switched to another GPU never reuses (or stops) the helper
 /// other phones still render through on the old one; phones share a helper only when they want the same GPU.
 pub fn key(device_id: Option<&str>, device_index: Option<&str>) -> String {
@@ -233,6 +239,19 @@ mod tests {
         assert_eq!(key(Some("auto"), Some("x")), "");
         assert_eq!(key(Some("cpu"), None), "-cpu");
         assert_eq!(key(Some("AB12:CD34-ef,1002:15bf"), None), "-ab12-cd3");
+    }
+
+    /// Issue #668: a boot asks for the phone's own GPU setting; an explicit MTLVK_DEVICE_ID wins
+    #[test]
+    fn device_id_from_setting() {
+        use super::device_id;
+        let id = "AB12CD34-0000-0000-0000-000000000000,10de:2b85";
+        assert_eq!(device_id("", "cpu").as_deref(), Some("cpu"));
+        assert_eq!(device_id("", id).as_deref(), Some(id));
+        assert_eq!(device_id("", "auto"), None);
+        assert_eq!(device_id("", ""), None);
+        assert_eq!(device_id("auto", "cpu").as_deref(), Some("auto"));
+        assert_eq!(device_id(id, "cpu").as_deref(), Some(id));
     }
 
     /// Issue #307: the helper starts without the phone's variables (no phone's join takes it into its scope), in a

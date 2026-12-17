@@ -758,7 +758,7 @@ pub struct BootSettings {
     pub extra_env: String,
     /// share one mtlvk between phones when one is up (only phones that want the same GPU share one)
     pub share_mtlvk: bool,
-    /// the GPU it renders on (MTLVK_DEVICE_ID): auto | cpu | a GPU's "<deviceUUID>,<vendor>:<device>" (crate::gpu)
+    /// the GPU it renders on (the boot's default MTLVK_DEVICE_ID): auto | cpu | a GPU's "<deviceUUID>,<vendor>:<device>" (crate::gpu)
     pub gpu: String,
     /// the launcher's screen when drawn smaller than the phone: smooth (averaged) | sharp (every nth pixel) | full
     /// (the whole frame, scaled by the GPU). Applies at once, not at the next start.
@@ -1511,7 +1511,6 @@ fn start_one(inst: &Instance, others: &[Status], mtlvk_wait: Option<&Path>) -> R
         .env("A64_KEEP", "1")
         .env("X86SIM_METAL", &s.metal)
         .env("A64_JOBS", &s.jobs)
-        .env("MTLVK_DEVICE_ID", if s.gpu.is_empty() { "auto" } else { &s.gpu })
         .env("SECS", "20")
         .env("A64_DEVICE", &inst.dir)
         .env("A64_STATE", &inst.state_dir)

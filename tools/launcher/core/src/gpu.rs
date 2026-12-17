@@ -5,7 +5,8 @@
 //! "<deviceUUID>,<vendor>:<device>" (the UUID stays the same across reboots and driver updates; vendor:device takes
 //! over when it changed, e.g. a card moved to another slot). The loader's index is never stored: its order can change.
 //!
-//! The launcher passes the setting to the boot as MTLVK_DEVICE_ID; each choice gets its own mtlvk (its socket
+//! Every boot of the device reads it (boot::mtlvk::device_id; MTLVK_DEVICE_ID in the boot's environment or x86sim.env
+//! wins) and passes it to mtlvk as MTLVK_DEVICE_ID; each choice gets its own mtlvk (its socket
 //! `mtlvk<key>.sock` in the state dir's socket dir, crate::rundir::sockets), and mtlvk writes the device it chose
 //! beside its socket (`<socket minus .sock>.gpu`), which is how a start finds a helper on the same GPU to share and
 //! how a running phone's GPU is shown.
