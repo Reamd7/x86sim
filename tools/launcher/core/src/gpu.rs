@@ -155,6 +155,10 @@ impl HelperGpu {
     pub fn label(&self) -> String {
         label(&self.name, &self.kind)
     }
+    /// Mesa's Dozen (Vulkan on Direct3D 12: WSL 2's GPU driver; VK_DRIVER_ID_MESA_DOZEN's name)
+    pub fn dozen(&self) -> bool {
+        self.driver.starts_with("Dozen") || self.name.starts_with("Microsoft Direct3D12")
+    }
 }
 
 pub fn mtlvk_bin() -> PathBuf {

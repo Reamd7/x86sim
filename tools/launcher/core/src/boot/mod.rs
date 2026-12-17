@@ -225,6 +225,15 @@ impl Cfg {
         c
     }
 
+    /// Defaults that follow the GPU the phone renders on; a value the user set wins. Dozen (WSL 2): two presents in
+    /// flight, so backboardd encodes a frame while the last one is on the GPU (Settings' scroll ~33 -> ~43 fps back to back;
+    /// docs/METAL.md, backpressure). mksimdevice passes it on to the phone (sim.env).
+    fn gpu_defaults(&mut self, g: &crate::gpu::HelperGpu) {
+        if g.dozen() && !self.is_set("SIMFB_MAX_INFLIGHT") {
+            self.set("SIMFB_MAX_INFLIGHT", "2");
+        }
+    }
+
     fn pairs(&self) -> Vec<(String, String)> {
         self.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
     }
@@ -521,6 +530,9 @@ impl Boot {
         }
         crate::log::to_file("prefetch", &st.join("prefetch.log"), false);
         let mtlvk_bin = self.gpu_helper(&st, &prefix);
+        if let Some(g) = self.cfg.env.get("X86SIM_MTLVK_SOCKET").filter(|_| self.metal()).and_then(|s| crate::gpu::helper_of_socket(Path::new(s))) {
+            self.cfg.gpu_defaults(&g);
+        }
         if self.platform == "xros" && !self.metal() {
             return Err(fail(1, "x86sim boot: visionOS needs Metal (X86SIM_METAL=all and a working mtlvk); not booting without it"));
         }
@@ -1358,6 +1370,28 @@ fn root_links_cmd(view: &str, root: &str, host_home: Option<&Path>, prefix_in_vi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Dozen (WSL 2) gets SIMFB_MAX_INFLIGHT=2, other GPUs nothing (simfb's 1), and a value the user set stays
+    #[test]
+    fn gpu_defaults_dozen_inflight() {
+        let g = |driver: &str, name: &str| crate::gpu::HelperGpu { driver: driver.into(), name: name.into(), ..Default::default() };
+        let after = |user: Option<&str>, g: crate::gpu::HelperGpu| {
+            let mut c = Cfg { all: HashMap::new(), env: BTreeMap::new() };
+            if let Some(v) = user {
+                c.all.insert("SIMFB_MAX_INFLIGHT".into(), v.into());
+            }
+            c.gpu_defaults(&g);
+            (c.var("SIMFB_MAX_INFLIGHT"), c.env.get("SIMFB_MAX_INFLIGHT").cloned())
+        };
+        let two = || ("2".to_string(), Some("2".to_string()));
+        assert_eq!(after(None, g("Dozen Mesa 26.2.5", "Microsoft Direct3D12 (Intel(R) Arc(TM) Graphics)")), two());
+        assert_eq!(after(None, g("", "Microsoft Direct3D12 (Intel(R) Arc(TM) Graphics)")), two());
+        for (d, n) in [("NVIDIA 580.95", "NVIDIA GeForce RTX 5090"), ("radv Mesa 26.2.5", "AMD Radeon (RADV RAPHAEL_MENDOCINO)"), ("llvmpipe", "llvmpipe (LLVM 23.1.3, 256 bits)"), ("", "")] {
+            assert_eq!(after(None, g(d, n)), (String::new(), None), "{d}");
+        }
+        assert_eq!(after(Some("1"), g("Dozen", "Microsoft Direct3D12 (AMD Radeon RX 6750 XT)")), ("1".to_string(), None));
+        assert_eq!(after(Some("3"), g("NVIDIA", "NVIDIA GeForce RTX 5090")), ("3".to_string(), None));
+    }
 
     #[test]
     fn stop_selects_only_services_of_this_state_directory() {

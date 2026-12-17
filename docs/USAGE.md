@@ -505,8 +505,8 @@ x86Sim runs on Windows inside WSL 2, as on any other Linux. Two things differ:
   starting the hub or a device; `auto` then picks Dozen. `x86sim gpu floor` lists what each Vulkan device lacks. On
   an Intel Meteor Lake laptop (2026-12-16) Settings scrolled at about 24 frames a second on Dozen against 13 on the
   CPU, and warm boots took 32 s against 40 s (the first boot on Dozen is slower, about 2 minutes).
-  `SIMFB_MAX_INFLIGHT=2 DARLING_RPC_SPIN=256` in the same environment raised the scroll to about 44 frames a second
-  ([METAL.md](METAL.md), backpressure).
+  On Dozen two frames are in flight by default (`SIMFB_MAX_INFLIGHT=2`): about 43 frames a second against 33 with
+  one, measured back to back; set `SIMFB_MAX_INFLIGHT=1` for one ([METAL.md](METAL.md), backpressure).
 
 ## NixOS and containers
 
