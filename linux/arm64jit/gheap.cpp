@@ -52,6 +52,13 @@ uint8_t g_chunk_class[(kHi - kLo) / kChunk];  // 0: not a small chunk; else clas
 struct FreeBlock { FreeBlock *next; u64 magic; };
 // Freed small blocks carry a marker in their second word: a second free of the same block is reported (with the
 // guest backtrace) and ignored instead of corrupting the free lists.
+// The marker can also be data. The first 16 bytes of a free block (list link and marker) are readable guest memory,
+// and a guest that reads a block just freed (Apple's allocator leaves zeros there) can copy them into a live block:
+// a SwiftUI app on iOS 26.5, at every launch (ForEach over _VariadicView_Children: the 104-byte frame of the
+// subscript's read coroutine got the first 16 bytes of a Swift object deallocated just before). Freeing that live
+// block printed "gheap: double free" with a 128-frame backtrace and leaked it. A free block is zero after its header
+// (zero on free, Speed 13), so a block with the marker and anything else in its body is live and is freed as usual
+// (marked_free). The guest-code fast paths compare only the marker and leave a match to gh_free: they need no change.
 constexpr u64 kFreeMagic = 0x5f2c8e1d0a7b4f63ull;
 struct Global {
     std::mutex mu;
@@ -308,13 +315,22 @@ void *gh_calloc(size_t n, size_t s) {
     if (p && !g_zero && t <= kMaxSmall) memset(p, 0, t);
     return p;
 }
+// Whether the small block p (class c), whose second word is the free marker, is a free block: its body is zero
+// (zero on free). Without zero on free (X86SIM_A64_GHEAP_ZERO=0) there is no telling, and the marker decides.
+static bool marked_free(const void *p, int c) {
+    if (!g_zero) return true;
+    const u64 *w = (const u64 *)p;
+    for (uint32_t k = 2; k < g_class_size[c] / 8; k++)
+        if (w[k]) return false;
+    return true;
+}
 void gh_free(void *p) {
     if (!p) return;
     int c = class_of_ptr((u64)p);
     if (__builtin_expect(c >= 0, 1)) {
         Cache &tc = t_cache;
         auto *b = (FreeBlock *)p;
-        if (__builtin_expect(b->magic == kFreeMagic, 0)) {
+        if (__builtin_expect(b->magic == kFreeMagic, 0) && marked_free(p, c)) {
             static std::atomic<int> reported{0};
             if (reported++ < 20) {
                 logf("gheap: double free of %p (class size %u)", p, g_class_size[c]);
