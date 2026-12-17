@@ -1019,7 +1019,7 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     }
     // x86Sim fidelity: on Apple's Simulator an app on an iPhone sees the external (TVOut / CarPlay) display's
     // properties file under both names, <data>/Library/Application Support/Simulator/extended_display.plist (it need
-    // not exist): orchard's ProbeKit reads them in the reference run. Given for CarPlay-capable device types: every
+    // not exist; a probe app read them on Apple's iOS 26.5 Simulator). Given for CarPlay-capable device types: every
     // iPhone (and iPod touch) device type declares com.apple.carplay, and the runtime's profile.plist offers it.
     if platform == Platform::Ios && (dt.model.starts_with("iPhone") || dt.model.starts_with("iPod")) && runtime_feature(&runtime, "com.apple.carplay") {
         let p = format!("{home}/Library/Application Support/Simulator/extended_display.plist");
