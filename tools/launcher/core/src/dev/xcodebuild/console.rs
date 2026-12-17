@@ -88,6 +88,35 @@ fn read_json(p: Option<&Path>) -> Option<J> {
     serde_json::from_slice(&std::fs::read(p?).ok()?).ok()
 }
 
+/// The error of a build that sweetpad stopped before Swift Build ran any task (nothing to list under "The following
+/// build commands failed:"), which its build log does not hold. Package resolution reads as in Xcode 27.2: "xcodebuild:
+/// error: Could not resolve package dependencies:", each reason indented, exit 74, no build summary. Other errors are
+/// printed as xcodebuild errors before the summary (None: the caller prints it). None too when a task failed (its
+/// lines were shown)
+pub fn early_error(x: &Ctx) -> Option<i32> {
+    if !x.last.failed.is_empty() {
+        return None;
+    }
+    const PKG: &str = "error: couldn't resolve the package dependencies: ";
+    let d = &x.last_diags;
+    let _ = std::io::stdout().flush();
+    if let Some(i) = d.find(PKG) {
+        let reasons: Vec<String> = d[i + PKG.len()..]
+            .lines()
+            .take_while(|l| !l.starts_with("error: ") && !l.starts_with("warning: "))
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(|l| format!("  {l}"))
+            .collect();
+        eprintln!("xcodebuild: error: Could not resolve package dependencies:\n{}\n", reasons.join("\n"));
+        return Some(74);
+    }
+    for e in d.lines().filter_map(|l| l.strip_prefix("error: ")) {
+        eprintln!("xcodebuild: error: {e}");
+    }
+    None
+}
+
 /// A build's failure (Xcode 27.2, stderr): its verdict and "The following build commands failed:" (each failed step,
 /// the build itself, the count)
 pub fn chained_build_failed(x: &Ctx, build_log: Option<&Path>, verdict: &str, doing: &str) {
