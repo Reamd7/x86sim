@@ -13,7 +13,7 @@ fn pin() -> &'static pins::Pin {
     pins::get("swift_frontend")
 }
 
-/// The release x86Sim's frontend is built for (swift-6.4.3-RELEASE)
+/// The release x86Sim's frontend is built for (swift-6.4.4-RELEASE)
 fn pinned_release() -> String {
     format!("swift-{}-RELEASE", pin().version)
 }
@@ -23,7 +23,7 @@ pub fn view() -> PathBuf {
     dev_home().join("swift-frontend")
 }
 
-/// The release a swift-frontend --version names (swift-6.4.3-RELEASE)
+/// The release a swift-frontend --version names (swift-6.4.4-RELEASE)
 fn release_of(frontend: &Path) -> Option<String> {
     let o = Command::new(frontend).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).envs(super::env()).output().ok()?;
     let s = String::from_utf8_lossy(&o.stdout);
