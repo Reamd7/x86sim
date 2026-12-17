@@ -461,6 +461,10 @@ static const char *dyld_version() {  // first called from guest code: g_dyld_mh 
     }();
     return v.empty() ? nullptr : v.c_str();
 }
+// atlas.cpp: the compact image info ("atlas") macOS's dyld publishes for a simulator process
+void atlas_set_paths(const std::string &root, const std::string &cache);
+void atlas_publish(u64 *infos, uint32_t count, u64 dyld_mh, const std::string &dyld_path);
+bool atlas_wanted(u64 n, const u64 *paths);
 u64 a64_all_image_infos() {
     u64 *src = g_all_image_infos;
     memcpy(g_dbg_infos, src, sizeof g_dbg_infos);
@@ -483,6 +487,7 @@ u64 a64_all_image_infos() {
     if (!p[6]) p[6] = (u64)dyld_version();  // dyldVersion
     if (!p[24]) p[24] = (u64)"/usr/lib/dyld";  // dyldPath
     p[13] = (u64)p;  // dyldAllImageInfosAddress: else lldb "relocates" dyld by the difference
+    atlas_publish(p, k, g_dyld_mh, g_dyld_path);  // compact_dyld_image_info: the atlas (atlas.cpp)
     return (u64)p;
 }
 u64 a64_main_header() { return g_main_mh; }
@@ -513,6 +518,13 @@ void a64_image_list(std::vector<std::pair<u64, std::string>> &out) {
 // notifyMonitorOfImageListChanges(unloading, count, loadAddresses[], imagePaths[]): with a debugger attached, the
 // notifier (lldb's breakpoint) runs as dyld's notification(mode, count, dyld_image_info[]) would
 static void h_helper_image_list_changes(GuestThread &t, u32) {
+    // On a Mac dyld_sim's struct is the host dyld's, which writes the atlas into it at every change: here once
+    // Dyld.framework is loaded (it reads its own task's struct directly), the same atlas as task_info's copy
+    if (atlas_wanted((uint32_t)t.x(1), (const u64 *)t.x(3))) {
+        const u64 *p = (const u64 *)a64_all_image_infos();
+        g_all_image_infos[39] = p[39];  // compact_dyld_image_info_size, _addr
+        g_all_image_infos[38] = p[38];
+    }
     if (!g_dbg_on.load(std::memory_order_relaxed) || !g_dbg_notifier || !dbg_bp_active(g_dbg_notifier)) return;
     const u64 n = (uint32_t)t.x(1);
     const u64 *mh = (const u64 *)t.x(2), *paths = (const u64 *)t.x(3);
@@ -1952,6 +1964,7 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
     lzfse_prepare(cache);  // Speed 32: libcompression's LZFSE buffer decode entries (lzfse.cpp)
     ax_euid_prepare(cache, exe);  // libAccessibility & fileproviderd root check (handlers.cpp h_geteuid)
     jitcache_prepare(cache, exe);
+    atlas_set_paths(root, cache);
     read_const_mappings(cache);
     const bool on_disk_cache = load_cached_paths(cache, root);  // Perf 1: on-disk copies of cache images hidden from dyld_sim
     double t_stubs = ms_since(g_t0);

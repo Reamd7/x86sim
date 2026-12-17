@@ -91,6 +91,9 @@ Inside libarm64jit (`linux/arm64jit`):
   with their arguments and results (`X86SIM_A64_SYSCALL_LOG`, docs/DEBUGGING.md).
 - `objc.cpp`: an inline x86 `objc_msgSend` cache probe emitted when `_objc_msgSend` is translated.
 - `dyldsim.cpp`: native shortcuts applied to `dyld_sim` before it runs (`X86SIM_A64_DYLD_NATIVE=0` turns them off).
+- `atlas.cpp`: the compact image info ("atlas") a Mac's host dyld keeps for every process, written for
+  `task_info(TASK_DYLD_INFO)` and dyld_sim's own struct, so Dyld.framework and CoreSymbolication find the process's
+  images (`X86SIM_A64_ATLAS=0` publishes none; `X86SIM_A64_ATLAS_LOG=1` logs each one written).
 - `gdbstub.cpp`, `prof.cpp`: the GDB remote stub LLDB attaches to and the CPU sampler, both off until asked for
   ([DEBUGGING.md](DEBUGGING.md)).
 - `jitcache.cpp`: the persistent translation cache in `X86SIM_A64_JITCACHE_DIR` (default `$X86SIM_SCRATCH/jitcache`;
