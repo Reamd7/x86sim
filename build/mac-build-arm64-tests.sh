@@ -53,6 +53,8 @@ $SIM -Wall -o "$O/machlate.sim" "$S/machlate.c"
 $SIM -Wall -o "$O/sigctxgc.sim" "$S/sigctxgc.c"
 # hw.cpufrequency answers as on Apple's simulator: ENOENT in an arm64 process, and a length query does not crash
 $SIM -Wall -o "$O/cpufreqprobe.sim" "$S/cpufreqprobe.c"
+# proc_pidinfo's platform and UUID of an arm64 program: its own, not arm64host's (installs failed with platform 1)
+$SIM -Wall -o "$O/procident.sim" "$S/procident.c"
 xcrun -sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.0 -mcpu=apple-m1 -O1 -o "$O/fp16x.sim" "$S/fp16x.c"
 for k in sim mac; do
   if [ $k = sim ]; then sdk=iphonesimulator; tgt=arm64-apple-ios17.0-simulator; else sdk=macosx; tgt=arm64-apple-macos14.0; fi
