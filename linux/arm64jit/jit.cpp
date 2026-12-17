@@ -28,6 +28,7 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <sys/prctl.h>
+#include <sys/random.h>
 #include <asm/prctl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -972,6 +973,18 @@ GuestThread::GuestThread() {
         c.persist_svc_lo = kStubBase;
         c.persist_svc_hi = kStubBase + 3 * kStubSlot;
     }
+    // #676: pointer authentication as an arm64 (not arm64e) process has it on Apple silicon (tests/arm64/pauth.c on
+    // an M1): the IA/IB/DA/DB keys are off, so PAC*/AUT* leave the pointer unchanged and RETAA, BRAA, BLRAA, LDRAA act
+    // as their plain forms; XPAC* strip bits 47 and up (XPACD keeps the top byte: data addresses ignore it); PACGA
+    // is keyed: one random key per process (fork keeps it, as the kernel's), so its values differ from Apple's.
+    c.ptrauth_address_keys_disabled = true;
+    c.ptrauth_address_layout = Dynarmic::A64::PAuthAddressLayout{47, false, true};
+    static const std::array<u64, 2> pacga_key = [] {
+        std::array<u64, 2> k{};
+        if (getrandom(k.data(), sizeof k, 0) != (ssize_t)sizeof k) k = {(u64)getpid() * 0x9e3779b97f4a7c15ull, (u64)time(nullptr)};
+        return k;
+    }();
+    c.ptrauth_generic_key = pacga_key;
     native_objc_configure_jit(c);
     // Per-thread caches (X86SIM_A64_SHARED=0): a full cache is cleared, which also drops its block metadata (in
     // glibc malloc, ~3x the code). 16 MB bounds a thread at ~60 MB.
