@@ -10,7 +10,10 @@ There is no host: simfb reports the device's built-in display (its size and scal
 `SIMULATOR_MAINSCREEN_WIDTH` / `HEIGHT` / `SCALE`, which `mksimdevice` sets per model), hands CoreAnimation
 IOSurface-backed swapchain buffers and, on every present (`SFBSwapchainSwapSubmit`), copies the frame out once the GPU
 work for it has completed (with Metal, simfb waits for the MTLSimCommandBuffer completion; a 1 s watchdog copies
-anyway).
+anyway). Such a copy reads the surface without `IOSurfaceLock` / `IOSurfaceUnlock`: once the GPU work is done the lock's
+wait (iosurfaced's count, docs/METAL.md) has nothing to wait for, and the two round trips to iosurfaced were half of the
+copy's time on WSL 2. A watchdog copy still locks. A frame of 4 MB or more is copied into the ring in 4 slices at once,
+on the global queue's threads.
 
 - **Several screens.** A device whose capabilities (`$SIMULATOR_CAPABILITIES`) list two or more `integrated` displays
   (the iPhone Duo: the outer `LCD`, 1398x2034, and the inner `LCD-1`, 2007x2853) gets one SFB display per entry, each
