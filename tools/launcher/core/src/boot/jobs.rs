@@ -182,7 +182,9 @@ const MIN: &str = "com.apple.cfprefsd.xpc.daemon com.apple.cfprefsd.xpc.daemon.s
 // Without the job each call returned with nothing played: a push showed its banner in silence, AudioServicesPlaySystemSound
 // (1007)'s completion came back after ~15 ms, and `x86sim audio record` saw no stream. ~14 MB PSS once a sound has played.
 // watchOS and visionOS too (their runtimes have the same job): without it AudioServicesPlaySystemSound was silent there,
-// its completion coming at once (alarm.caf and the lock button reach simaudio's tap, 2026-12-15). Compressed sounds
+// its completion coming at once. With it, 1007, alarm.caf and lock.caf reach simaudio's tap (watchOS 27.2 and visionOS
+// 27.2, 2026-12-16); the watch's lock button locks in silence (not compared with Apple's simulator). ~14 MB PSS on the
+// watch, ~40 MB on Vision Pro once a sound has played. Compressed sounds
 // (IMA4, AAC) stay silent on every platform: CA_UISoundClient::DequeueOutput pulls them with
 // AudioConverterFillComplexBufferRealtimeSafe, which won't refill a codec ("AudioConverter realtime-safety violation:
 // calling an unsafe AudioCodec"); not compared with Apple's simulator yet.
