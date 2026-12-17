@@ -304,6 +304,10 @@ results page). Points to know:
   upstream submodules swift-system and Quesa are not fetched (`build/submodules.sh`); unar is built (component
   `system`). darling-iokitd: upstream's create selector (no surface made). darling-swift: upstream's async
   `URLSession.data(for:)`, our `data(from:)` on it; a duplicate `URL(filePath:)` git had merged in was dropped.
+- `proc_pidinfo`'s platform and UUID (`PROC_PIDPLATFORMINFO`, `PROC_PIDUNIQIDENTIFIERINFO`) come from darlingserver's
+  record now (upstream's). mldr filled that record with arm64host's identity (macOS) instead of the arm64 program's, so
+  containermanagerd named every new app's data container after its bundle id and installs failed with
+  `INVALID_CONTAINER_OBJECT` until darling#24 / darling-xnu#20. `tests/arm64/procident` checks it.
 - dynarmic: LSE atomics carry their location (a compare-exchange callback without fastmem; libarm64jit's fastmem path
   is unchanged), FRINT32/64, hint callbacks and PAuth (opt-in). libarm64jit's `kCodegenVersion` is 0x4c: every phone
   translates its caches again once.
