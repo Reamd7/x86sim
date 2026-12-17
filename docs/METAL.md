@@ -532,17 +532,18 @@ it since 2026-11-23 (`linux/mtlvk/Cargo.toml` takes the crate from `external/met
   Metal orders a fragment's read of a colour attachment (framebuffer fetch, `[[color(n)]]`) after every earlier
   fragment at its pixel, the earlier triangles of the same draw included (as Apple GPUs do in tile memory).
   metal2vulkan orders it after earlier draws on every device, and within a draw on these devices:
-  - local reads (`VK_KHR_dynamic_rendering_local_read`; run on an RTX 5090, a RADV iGPU and lavapipe, and listed by
-    ANV's profiles too): the read goes in place
-    through an input attachment, and a point, line or triangle list draw, direct or indexed, of at most 65,536
-    primitives is drawn one primitive at a time with a by-region barrier between them (the same on a device without
-    the attachment feedback loop, through render pass objects);
+  - the attachment feedback loop (it needs `VK_KHR_dynamic_rendering_local_read`; an RTX 5090 and a RADV iGPU): the
+    read goes in place, ordered after the pixel's earlier writes by a by-region barrier inside the rendering, and in a
+    pass of one layer and one sample a point, line or triangle list draw, direct or indexed, of at most 65,536
+    primitives is drawn one primitive at a time with that barrier between them (the same on a device without the
+    loop, through render pass objects' input attachments);
+  - rasterization-order attachment access (on a device without the loop): ordered by the hardware, drawn whole;
   - coherent tile-image reads (`VK_EXT_shader_tile_image`, none of the lab's devices): ordered by the hardware.
 
   What stays unordered within one draw (`Metrics::unordered_fetch_draws` counts it): strips, indirect draws,
   indirect command buffers, mesh and patch draws, a pipeline that reads `[[primitive_id]]` (or the draw's base
   vertex without indices, or its base instance with more than one instance), draws past 65,536 primitives, fetches of
-  colour 4 and up, and a multisampled pass on lavapipe (no local reads of multisampled attachments). Each split
+  colour 4 and up, and a layered or multisampled pass's draw through the feedback loop. Each split
   triangle costs about 0.75 µs of GPU time on an RTX 5090 and 4 µs on a Radeon iGPU (RADV): 3,600 overlapping
   triangles over 256x256 took 2.9 ms and 20 ms against 0.2 ms and 5.7 ms drawn whole. Rive's raster-ordering fills
   (Duolingo) are list draws of a few thousand triangles, so they are expected to draw as on Apple's GPUs (not yet run

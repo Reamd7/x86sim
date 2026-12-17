@@ -87,13 +87,12 @@ pub fn open_device() -> Result<(Device, gpus::Gpu), String> {
 /// How the runtime reads a fragment function's colour attachment on a device of capabilities `c`, the form its floor
 /// chose (metal2vulkan-runtime's README, Attachment reads), and whether it orders the fragments of one draw.
 fn fetch_form(c: &metal2vulkan_runtime::floor::Capabilities) -> &'static str {
-    match (c.tile_image_color_read, c.local_read, c.local_read_multisampled, c.feedback_loop) {
+    match (c.tile_image_color_read, c.feedback_loop, c.raster_order) {
         (true, ..) => "coherent tile images, ordered within a draw",
-        (_, true, true, _) => "local reads, in place; list draws drawn one primitive at a time, ordered",
-        (_, true, false, _) => {
-            "local reads, in place; list draws drawn one primitive at a time, ordered (multisampled passes: the feedback loop, unordered within a draw)"
+        (_, true, _) => {
+            "the feedback loop; list draws drawn one primitive at a time, ordered (layered and multisampled passes: unordered within a draw)"
         }
-        (_, _, _, true) => "the feedback loop, unordered within a draw",
+        (_, _, true) => "render pass objects, in place where the target allows, in rasterization order",
         _ => "render pass objects, in place where the target allows; list draws drawn one primitive at a time, ordered",
     }
 }
