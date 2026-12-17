@@ -5,6 +5,8 @@
 // child (it may fault).
 // Build: xcrun -sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.0 -Xclang -target-feature -Xclang +pauth \
 //          -mbranch-protection=standard -O1 pauth.c -o pauth.sim
+// pauth.mac: the same for macOS (xcrun -sdk macosx clang -arch arm64 -mmacosx-version-min=11.0 ...): an arm64
+// process on the same kernel as a simulator process, run on the Mac where simctl is not at hand
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
