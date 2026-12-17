@@ -295,6 +295,10 @@ fn main(argv: Vec<String>) -> Result<i32> {
                 if ok || x.a.quiet() {
                     out(if ok { "** BUILD SUCCEEDED **" } else { "** BUILD FAILED **" });
                 } else {
+                    // a build stopped before Swift Build ran a task (the package graph): xcodebuild's own error
+                    if let Some(rc) = console::early_error(&x) {
+                        return Ok(rc);
+                    }
                     // (Xcode 27.2, stderr: the verdict, each failed command, the build itself, the count)
                     console::chained_build_failed(&x, None, "BUILD", "");
                 }
