@@ -228,6 +228,10 @@ pub fn host_daemons(lower: &Path, prefix: &Path) -> Result<()> {
 ///   has a macOS stub there (its x86_64 binary stays): the runtime copy's entries it lacks are linked into a real
 ///   directory in the upper layer, which the overlay merges with Darling's. With the stub alone every app showing an
 ///   ASAuthorizationAppleIDButton aborted (assertion "page" in _DrawLogoPDFIntoContext).
+/// - CoreTypes.bundle's Resources (the ErrnoErrors tables): CFError's NSPOSIXErrorDomain provider takes strerror's
+///   localized text from them; with Darling's Info.plist-only bundle every POSIX error read "The operation couldn't be
+///   completed. (POSIX error 2 - No such file or directory)" where Apple's simulator says "The operation couldn't be
+///   completed. No such file or directory". Linked into the upper layer's bundle; Darling's Info.plist stays.
 /// - ARKitCore (no runtime has it: the host's macOS framework, Info.plist only): ARKit's errors take their descriptions
 ///   from it (the description is the key, e.g. "Adding an object failed."); with no such bundle visionOS
 ///   WorldTrackingProvider.addAnchor failed "com.apple.arkit error 200". A bundle with the host's identifier.
@@ -251,12 +255,7 @@ pub fn host_bundles(runtime: &Path, prefix: &Path, lower: &Path, root: &Path) ->
         }
     }
     link(dv(&sl("PrivateFrameworks/TextToSpeechMauiSupport.framework")), &prefix.join("System/Library/PrivateFrameworks/TextToSpeechMauiSupport.framework"));
-    // x86Sim fidelity: CFError's NSPOSIXErrorDomain provider takes the localized failure reason (strerror's text) from
-    // the ErrnoErrors table of <system Library>/CoreServices/CoreTypes.bundle, which in the simulator is the host's
-    // /System/Library (a Mac's CoreTypes.bundle has the table). Darling's bundle there is an Info.plist only, so every
-    // POSIX error read "The operation couldn't be completed. (POSIX error 2 - No such file or directory)" where Apple's
-    // simulator says "The operation couldn't be completed. No such file or directory". The runtime's Resources (the
-    // ErrnoErrors tables, nothing else) are linked into the upper layer's bundle; Darling's Info.plist stays.
+    // CoreTypes.bundle's ErrnoErrors tables (above)
     let ct = "CoreServices/CoreTypes.bundle/Contents";
     if sl(ct).join("Resources").is_dir() && !lower.join("System/Library").join(ct).join("Resources").exists() {
         let dst = prefix.join("System/Library").join(ct);
