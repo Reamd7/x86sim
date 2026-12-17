@@ -196,7 +196,8 @@ pub fn create(model: &str, os: Option<&str>, name: Option<&str>, log: &mut dyn s
         std::fs::write(dev.join(f), format!("{v}\n"))?;
     }
     let base = var.join("device-a64");
-    if rt == runtime_dir(&base) && base.join("data/var/db/lsd").is_dir() {
+    let from_base = rt == runtime_dir(&base) && base.join("data/var/db/lsd").is_dir();
+    if from_base {
         let ok = std::process::Command::new("cp").args(["-a", "--reflink=auto"]).arg(base.join("data")).arg(dev.join("data")).status()?.success();
         if !ok {
             bail!("copying {} failed", base.join("data").display());
@@ -216,7 +217,45 @@ pub fn create(model: &str, os: Option<&str>, name: Option<&str>, log: &mut dyn s
         .set("X86SIM_STATE", state)
         .set("X86SIM_JOBLOG", "1");
     crate::mksimdevice::make(&dev, &[], &env)?;
+    if !from_base {
+        seed_assets(&dev, &rt, log)?;
+    }
     Ok(dev)
+}
+
+/// A device's downloaded system assets: Siri's and Search's language models (iOS 27: ~870 MB that a new phone
+/// downloads in its first minutes, as a Mac's simulator device does)
+const ASSETS: &str = "data/private/var/MobileAsset";
+
+/// A new device's assets reflinked from a stopped device on the same runtime (the one with the most), so it does not
+/// download them again; mobileassetd fetches only what is missing. Better than Apple's (docs/PARITY.md).
+fn seed_assets(dev: &Path, rt: &str, log: &mut dyn std::io::Write) -> Result<()> {
+    let count = |d: &Path| -> usize {
+        let dirs = |p: &Path| std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+        dirs(&d.join(ASSETS).join("AssetsV2")).iter().map(|t| dirs(t).len()).sum()
+    };
+    let src = crate::sim::device_dirs(&repo_root().join("var"))
+        .filter(|d| crate::devlife::realpath(d) != crate::devlife::realpath(dev) && runtime_dir(d) == rt)
+        .filter(|d| !crate::devlife::running(d) && crate::devlife::data_procs(d) == 0)
+        .map(|d| (count(&d), d))
+        .filter(|(n, _)| *n > 0)
+        .max_by_key(|(n, _)| *n);
+    let Some((_, src)) = src else { return Ok(()) };
+    let dst = dev.join(ASSETS);
+    std::fs::create_dir_all(&dst)?;
+    let ok = std::process::Command::new("cp").args(["-a", "--reflink=auto"]).arg(src.join(ASSETS).join(".")).arg(&dst).status()?.success();
+    if !ok {
+        // a part copy could hold half an asset: the phone downloads them all instead
+        let _ = std::fs::remove_dir_all(&dst);
+        writeln!(log, "assets: copying {} failed; the phone downloads them", src.join(ASSETS).display())?;
+        return Ok(());
+    }
+    writeln!(log, "assets: from {}", src.display())?;
+    // the lockers (*_latest.locker) are absolute links into the source
+    if let Err(e) = crate::repath::repath(dev, &src, false, log) {
+        writeln!(log, "assets-repath: {e:#}")?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

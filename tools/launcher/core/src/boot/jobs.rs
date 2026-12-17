@@ -52,7 +52,8 @@ const MIN: &str = "com.apple.cfprefsd.xpc.daemon com.apple.cfprefsd.xpc.daemon.s
 // main thread at 100% forever: IMCore asks StatusKit per chat item, each sync XPC call failed its lookup, and asked again.
 // mobileassetd + assetsubscriptiond (Speed 26, on demand): Siri's UAF assets (Understanding, TTS, ASR: ~870 MB, as a Mac's
 // iOS 27 simulator device downloads them). Without them assistantd finds no asset set and Siri says "Data for using Siri
-// is downloading" forever; with them it downloads once into the device's data/private/var/MobileAsset.
+// is downloading" forever; with them it downloads once into the device's data/private/var/MobileAsset (device create
+// reflinks them from a stopped device on the same runtime: devices::seed_assets).
 // corespeechd, sirittsd, siriinferenced, siriknowledged, siriactionsd (Speed 26, on demand): Siri's speech capture,
 // speech synthesis, inference, knowledge and actions services, which a Mac's simulator has on demand. Without corespeechd
 // assistantd's recording failed at once ("Unable to prepareAudioProvider", kAFAssistantErrorDomain 221).

@@ -86,7 +86,7 @@ x86sim aot setup check                        # Setup's check: CPU, kernel, memo
 x86sim aot setup install-missing --dry-run    # the install of the host programs it misses (pkexec; without --dry-run: runs it)
 
 x86sim device models                          # the models a device can be
-x86sim device create --model "iPhone 17 Pro" work
+x86sim device create --model "iPhone 17 Pro" work   # Siri/Search assets reflinked from a stopped device on its runtime
 x86sim runtime list all                       # runtimes in Apple's catalogue
 x86sim runtime delete 24K150 --dry-run        # what deleting a version frees (--all: its caches too)
 x86sim device delete work --stop              # the device's folder, state, prefix and frame ring
