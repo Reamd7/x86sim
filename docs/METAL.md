@@ -451,12 +451,14 @@ unimplemented.
   backboardd's own commit until the completion reaches it, since backboardd answers a screenshot request
   (`CARenderServerRenderDisplay`, which XCUIScreen's screenshots and UIKit's snapshots use) without waiting for the
   GPU and the reader's lock could otherwise beat the commit to metalhostd.
-- **Backpressure.** `SFBSwapchainSwapBegin` waits until fewer than `SIMFB_MAX_INFLIGHT` (default 1) of the display's
-  presents still wait for the GPU, at most `SIMFB_BEGIN_WAIT_MS` (default 100; 0 in either turns it off). On Apple's
-  simulator the render server cannot start a frame before a swapchain surface is free; without the wait backboardd
-  encoded frames as fast as the CPU went, and on a slow GPU (an AMD iGPU drawing an iPad's 1640x2360 frames) the
-  queue grew to about 0.5 s of work, which was the lag. Measured there: submit-to-shown worst case 371-578 ms before,
-  27 ms after.
+- **Backpressure.** `SFBSwapchainSwapBegin` waits until fewer than `SIMFB_MAX_INFLIGHT` (default 1, 2 on Dozen (WSL 2))
+  of the display's presents still wait for the GPU, at most `SIMFB_BEGIN_WAIT_MS` (default 100; 0 in either turns it
+  off). On Apple's simulator the render server cannot start a frame before a swapchain surface is free; without the wait
+  backboardd encoded frames as fast as the CPU went, and on a slow GPU (an AMD iGPU drawing an iPad's 1640x2360 frames)
+  the queue grew to about 0.5 s of work, which was the lag. Measured there: submit-to-shown worst case 371-578 ms
+  before, 27 ms after. On Dozen the boot makes it 2 unless the user set it (`boot/mod.rs` `gpu_defaults`, passed on
+  through `sim.env`): backboardd encodes a frame while the last one is on the GPU, and Settings scrolled at about 37
+  frames a second against 24 with 1 (Intel Meteor Lake, WSL 2).
 - CA renders only damaged regions into each of the 3 swapchain buffers (per-buffer damage shapes at
   `SimDisplay+0x6490`). That only works because our textures alias the surfaces' pages: what the GPU wrote last time
   is still there.
