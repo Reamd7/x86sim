@@ -305,7 +305,7 @@ does. Setting one by hand breaks what sets it or does nothing useful. User setti
   `X86SIM_KMP_INIT`, `X86SIM_KMP_XCODE` (Gradle inside an Xcode build phase).
 - **Overrides for x86Sim's developers** (a rebuilt or moved piece): `X86SIM_IDEAGENT` (the ideagent binary `x86sim
   test` uses for the IDE session), `X86SIM_DARLING_ROOT` (the Darling tree a prefix is healed from, default
-  `darling-prefix/libexec/darling`), `X86SIM_SDKS` (the SDK dir `build/linux-swiftc.sh` and `host/simswt/build.sh`
+  `$X86SIM_PREFIX/libexec/darling`), `X86SIM_SDKS` (the SDK dir `build/linux-swiftc.sh` and `host/simswt/build.sh`
   use), `X86SIM_WEB_TOOLS` (`build/web.sh`'s pinned Tailwind, default `~/.cache/x86sim/web-tools`).
 - **Tests, harnesses and fixtures**: `X86SIM_BIN` (the x86sim the repo's tests run), `MTLVK_BIN`
   (`tests/metal/run-probe-a64.sh`'s own), `X86SIM_LIMITS_DIR`, `X86SIM_LIMITS_PROC`, `X86SIM_LIMITS_SCAN`,
