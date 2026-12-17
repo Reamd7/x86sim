@@ -8,6 +8,21 @@ fn debug(cfg: &str) -> bool {
     cfg.to_lowercase().starts_with("debug")
 }
 
+/// The `-swift-version` value for a `SWIFT_VERSION` build setting. swiftc takes 4, 4.2, 5 and 6; Xcode passes 4.2 as
+/// it is (UIKit's renamed constants and Swift 4.2 APIs are absent in Swift 4 mode). Unset or unknown: 5.
+fn swift_version_flag(ver: &str) -> &'static str {
+    let v = ver.trim();
+    if v == "4.2" || v.starts_with("4.2.") {
+        return "4.2";
+    }
+    match v.split('.').next() {
+        Some("4") => "4",
+        Some("5") => "5",
+        Some("6") => "6",
+        _ => "5",
+    }
+}
+
 impl Build {
     /// A search path setting as FLAG PATH pairs (relative to SRCROOT; DIR/** adds every directory below DIR, not
     /// hidden ones, asset catalogs or .lproj)
@@ -201,9 +216,7 @@ impl Build {
         add(&["-target", &self.triple(s), "-sdk", &self.sdkroot, "-resource-dir", &rd, "-module-name", &s.get("SWIFT_MODULE_NAME")]);
         add(&["-module-cache-path", &s.get("MODULE_CACHE_DIR"), "-Xfrontend", "-enable-cross-import-overlays", "-Xfrontend", "-disable-autolink-framework", "-Xfrontend", "XCTest"]);
         let ver = s.get("SWIFT_VERSION");
-        // Swift's language modes: 4, 4.2 (UIKit's renamed constants), 5, 6
-        let mode = if ver.starts_with("4.2") { "4.2" } else { ver.split('.').next().filter(|m| matches!(*m, "4" | "5" | "6")).unwrap_or("5") };
-        add(&["-swift-version", mode]);
+        add(&["-swift-version", swift_version_flag(&ver)]);
         let opt = Some(s.get("SWIFT_OPTIMIZATION_LEVEL")).filter(|o| !o.is_empty()).unwrap_or_else(|| if debug(&self.cfg) { "-Onone" } else { "-O" }.into());
         add(&[&opt]);
         if opt == "-Onone" && s.yes("GCC_GENERATE_DEBUGGING_SYMBOLS", true) {
@@ -367,5 +380,27 @@ mod tests {
         assert_eq!(s.get("STRIP_FLAG"), "YES");
         // no default level at all (flags.rs's own default)
         assert!(strips(&Settings::new(vec![project(&[])])));
+    }
+
+    #[test]
+    fn swift_version_modes() {
+        for (ver, want) in [
+            ("4.2", "4.2"),
+            ("4.2.1", "4.2"),
+            (" 4.2 ", "4.2"),
+            ("4", "4"),
+            ("4.0", "4"),
+            ("4.1", "4"),
+            ("4.20", "4"),
+            ("5", "5"),
+            ("5.0", "5"),
+            ("6", "6"),
+            ("6.0", "6"),
+            ("", "5"),
+            ("3.0", "5"),
+            ("garbage", "5"),
+        ] {
+            assert_eq!(super::swift_version_flag(ver), want, "SWIFT_VERSION={ver:?}");
+        }
     }
 }
