@@ -457,8 +457,8 @@ unimplemented.
   backboardd encoded frames as fast as the CPU went, and on a slow GPU (an AMD iGPU drawing an iPad's 1640x2360 frames)
   the queue grew to about 0.5 s of work, which was the lag. Measured there: submit-to-shown worst case 371-578 ms
   before, 27 ms after. On Dozen the boot makes it 2 unless the user set it (`boot/mod.rs` `gpu_defaults`, passed on
-  through `sim.env`): backboardd encodes a frame while the last one is on the GPU, and Settings scrolled at about 37
-  frames a second against 24 with 1 (Intel Meteor Lake, WSL 2).
+  through `sim.env`): backboardd encodes a frame while the last one is on the GPU, and Settings scrolled at about 43
+  frames a second against 33 with 1, measured back to back (Intel Meteor Lake, WSL 2, 2026-12-17).
 - CA renders only damaged regions into each of the 3 swapchain buffers (per-buffer damage shapes at
   `SimDisplay+0x6490`). That only works because our textures alias the surfaces' pages: what the GPU wrote last time
   is still there.

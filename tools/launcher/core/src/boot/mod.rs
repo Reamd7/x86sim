@@ -226,7 +226,7 @@ impl Cfg {
     }
 
     /// Defaults that follow the GPU the phone renders on; a value the user set wins. Dozen (WSL 2): two presents in
-    /// flight, so backboardd encodes a frame while the last one is on the GPU (Settings' scroll ~24 -> ~37 fps;
+    /// flight, so backboardd encodes a frame while the last one is on the GPU (Settings' scroll ~33 -> ~43 fps back to back;
     /// docs/METAL.md, backpressure). mksimdevice passes it on to the phone (sim.env).
     fn gpu_defaults(&mut self, g: &crate::gpu::HelperGpu) {
         if g.dozen() && !self.is_set("SIMFB_MAX_INFLIGHT") {
