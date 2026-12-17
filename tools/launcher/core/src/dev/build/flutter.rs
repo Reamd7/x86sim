@@ -392,15 +392,10 @@ fn build_for(dir: &Path, defines: &[String], sim: bool, install: bool, say: Say)
         simulator: sim,
     };
     settings::info_plist(&ios, &ios.join("Runner/Info.plist"), &stage.join("icon.plist"), &bundle.join("Info.plist"), &keys)?;
-    // the rest of the Copy Bundle Resources phase, at its project path (an X.lproj kept): storyboards are compiled
-    // above, asset catalogs by actool
-    for rel in resources.iter().filter(|r| !r.ends_with(".storyboard") && !r.ends_with(".xcassets")) {
-        let src = ios.join(rel);
-        if src.is_file() {
-            std::fs::create_dir_all(bundle.join(rel).parent().unwrap())?;
-            std::fs::copy(&src, bundle.join(rel))?;
-        }
-    }
+    // the rest of the Copy Bundle Resources phase, at the bundle root (keeping only an X.lproj directory, as Xcode
+    // puts them: Runner/GoogleService-Info.plist -> Runner.app/GoogleService-Info.plist, not a Runner/ directory
+    // where the Runner executable goes); storyboards are compiled above, asset catalogs by actool
+    copy_bundle_resources(&ios, &bundle, &resources)?;
     // the launch screen Info.plist names must be one of them, or the app launches to a black screen
     let info = crate::dev::ship::dict(&bundle.join("Info.plist"))?;
     let mut launch: Vec<&str> = info.iter().filter(|(k, _)| k.split('~').next() == Some("UILaunchStoryboardName")).filter_map(|(_, v)| v.as_string()).filter(|v| !v.is_empty()).collect();
@@ -629,8 +624,72 @@ fn build_for(dir: &Path, defines: &[String], sim: bool, install: bool, say: Say)
     Ok(bundle)
 }
 
+/// Copies the Runner target's non-storyboard, non-xcassets Copy Bundle Resources to the bundle root, keeping only an
+/// immediate `*.lproj` parent directory (as Xcode does). Keeping project paths like `Runner/GoogleService-Info.plist`
+/// would create a `Runner/` directory inside `Runner.app` and block copying the `Runner` executable.
+fn copy_bundle_resources(ios: &Path, bundle: &Path, resources: &[String]) -> Result<()> {
+    for rel in resources.iter().filter(|r| {
+        let low = r.to_ascii_lowercase();
+        !low.ends_with(".storyboard") && !low.ends_with(".xcassets")
+    }) {
+        let src = ios.join(rel);
+        if !src.is_file() {
+            continue;
+        }
+        let rel_path = Path::new(rel);
+        let Some(file_name) = rel_path.file_name() else { continue };
+        let parent_lproj = rel_path.parent().and_then(Path::file_name).filter(|n| n.to_string_lossy().ends_with(".lproj"));
+        let dst = match parent_lproj {
+            Some(lproj) => bundle.join(lproj).join(file_name),
+            None => bundle.join(file_name),
+        };
+        if let Some(p) = dst.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        std::fs::copy(&src, &dst)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn copy_bundle_resources_to_root_and_lproj() {
+        let t = crate::dev::tempdir(&std::env::temp_dir(), "x86sim-flutter-res").unwrap();
+        let ios = t.0.join("ios");
+        let bundle = t.0.join("Payload/Runner.app");
+        std::fs::create_dir_all(ios.join("Runner/ru.lproj")).unwrap();
+        std::fs::create_dir_all(ios.join("Runner/Base.lproj")).unwrap();
+        std::fs::create_dir_all(ios.join("Flutter")).unwrap();
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::write(ios.join("Runner/GoogleService-Info.plist"), "plist").unwrap();
+        std::fs::write(ios.join("Flutter/AppFrameworkInfo.plist"), "info").unwrap();
+        std::fs::write(ios.join("Runner/ru.lproj/InfoPlist.strings"), "strings").unwrap();
+        std::fs::write(ios.join("Runner/Base.lproj/Main.storyboard"), "board").unwrap();
+        let res: Vec<String> = [
+            "Runner/Base.lproj/Main.storyboard",
+            "Flutter/AppFrameworkInfo.plist",
+            "Runner/Assets.xcassets",
+            "Runner/GoogleService-Info.plist",
+            "Runner/ru.lproj/InfoPlist.strings",
+            "Runner/Missing.json",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        super::copy_bundle_resources(&ios, &bundle, &res).unwrap();
+        assert_eq!(std::fs::read_to_string(bundle.join("GoogleService-Info.plist")).unwrap(), "plist");
+        assert!(!bundle.join("Runner").exists());
+        assert_eq!(std::fs::read_to_string(bundle.join("AppFrameworkInfo.plist")).unwrap(), "info");
+        assert!(!bundle.join("Flutter").exists());
+        assert_eq!(std::fs::read_to_string(bundle.join("ru.lproj/InfoPlist.strings")).unwrap(), "strings");
+        assert!(!bundle.join("Base.lproj").exists());
+        assert!(!bundle.join("Missing.json").exists());
+        // step 4 can place the Runner executable at Runner.app/Runner
+        std::fs::write(bundle.join("Runner"), "exe").unwrap();
+        assert!(bundle.join("Runner").is_file());
+    }
+
     #[test]
     fn fvm_pins() {
         let t = std::env::temp_dir().join(format!("x86sim-fvm-{}", std::process::id()));

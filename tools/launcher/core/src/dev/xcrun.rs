@@ -516,6 +516,15 @@ fn runtime_id(os: &str, ver: &str) -> String {
     format!("com.apple.CoreSimulator.SimRuntime.{os}-{}", ver.replace('.', "-"))
 }
 
+fn simctl_rows(devices: Vec<[String; 6]>) -> Vec<[String; 5]> {
+    // (name, folder, model, os, version): every `x86sim device list` row with a known runtime and screen
+    devices
+        .into_iter()
+        .filter(|[_, _, screen, _, ver, name]| !name.trim().is_empty() && ver != "?" && screen.split_once('x').is_some_and(|(w, h)| !w.is_empty() && !h.is_empty()))
+        .map(|[d, model, _, plat, ver, name]| [name, d, model, plat, ver])
+        .collect()
+}
+
 /// `xcrun simctl list [devices|runtimes] [-j]`: x86Sim's devices as simulators (all "Booted": xcodebuild test boots
 /// what it needs), each named as the device; boot / shutdown / bootstatus answer done
 fn simctl(args: &[String]) -> Result<i32> {
@@ -529,12 +538,7 @@ fn simctl(args: &[String]) -> Result<i32> {
         return Ok(1);
     }
     let what = args.get(1).copied().unwrap_or("");
-    // (name, folder, model, os, version): `x86sim device list`'s rows with a one-word name
-    let ps: Vec<[String; 5]> = crate::devices::list()
-        .into_iter()
-        .filter(|[_, _, screen, _, ver, name]| !name.is_empty() && !name.contains(char::is_whitespace) && ver != "?" && screen.split_once('x').is_some_and(|(w, h)| !w.is_empty() && !h.is_empty()))
-        .map(|[d, model, _, plat, ver, name]| [name, d, model, plat, ver])
-        .collect();
+    let ps = simctl_rows(crate::devices::list());
     let mut runtimes: Vec<(String, String)> = ps.iter().map(|p| (p[3].clone(), p[4].clone())).collect();
     runtimes.sort();
     runtimes.dedup();
@@ -715,5 +719,21 @@ mod tests {
         assert_eq!(d("mdimport a"), Do::Status(0));
         assert!(matches!(d("simctl list runtimes -j"), Do::Out(j, 0) if j.contains(r#""identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-2","version":"27.2""#)));
         assert!(matches!(d("swift --version"), Do::Err(_, 72)));
+    }
+
+    #[test]
+    fn simctl_lists_multi_word_names() {
+        let rows = simctl_rows(vec![
+            ["device-a64-ph1", "iPhone 17", "1179x2556", "iOS", "27.2", "phone1"].map(String::from),
+            ["device-a64-ph2", "iPhone 17 Pro", "1179x2556", "iOS", "27.2", "iPhone 17 Pro"].map(String::from),
+            ["device-a64-bad", "iPhone 17", "1179x2556", "iOS", "?", "no runtime"].map(String::from),
+        ]);
+        assert_eq!(
+            rows,
+            vec![
+                ["phone1", "device-a64-ph1", "iPhone 17", "iOS", "27.2"].map(String::from),
+                ["iPhone 17 Pro", "device-a64-ph2", "iPhone 17 Pro", "iOS", "27.2"].map(String::from),
+            ]
+        );
     }
 }
