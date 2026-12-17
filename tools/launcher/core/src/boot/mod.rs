@@ -194,6 +194,11 @@ impl Cfg {
         Some(self.var(k)).filter(|v| !v.is_empty()).unwrap_or_else(|| default.into())
     }
 
+    /// The Darling prefix: X86SIM_PREFIX, else the checkout's darling-prefix
+    fn prefix(&self) -> PathBuf {
+        PathBuf::from(self.or("X86SIM_PREFIX", &crate::aot::repo_root().join("darling-prefix").to_string_lossy()))
+    }
+
     /// Exports `k` to every program the boot starts from here on
     fn set(&mut self, k: &str, v: impl Into<String>) {
         let v = v.into();
@@ -348,9 +353,8 @@ fn stop_services(st: &Path) {
 /// stop read the last boot's home screen from it before the new ring had a frame, and `wait home` passed during the
 /// boot logo), and a long-path simhid socket's target.
 pub fn stop(dev: &Path, st: &Path, prefix: &Path, keep_mtlvk: bool) -> Result<()> {
-    let root = crate::aot::repo_root();
     let cfg = Cfg::load(&[])?;
-    let darling = PathBuf::from(cfg.or("X86SIM_PREFIX", &root.join("darling-prefix").to_string_lossy())).join("bin/darling");
+    let darling = cfg.prefix().join("bin/darling");
     let (dev, st) = (proc::realpath(dev), proc::realpath(st));
     crate::oom::stopped(&st);
     container::stop(&darling, &dev, &st, prefix);
@@ -615,7 +619,7 @@ impl Boot {
             watches.push(t);
         }
         if prefetch {
-            watches.push(self.prefetch_record(&root, &st, &dev, &jc));
+            watches.push(self.prefetch_record(&st, &dev, &jc));
         }
         // a boot that stalls before home (no frame in 3 min with no new process for 1 min, or no CPU for 30 s): diagnostics + one restart
         if let Some(why) = crate::bootwatch::last_restart(&dev).filter(|(t, _)| crate::services::now() - t < 120.0).map(|(_, w)| w) {
@@ -920,7 +924,8 @@ impl Boot {
             let _ = std::fs::rename(&tl, &prev);
             let _ = std::fs::create_dir_all(&tl);
         }
-        let lower = PathBuf::from(self.cfg.or("X86SIM_DARLING_ROOT", &root.join("darling-prefix/libexec/darling").to_string_lossy()));
+        // the prefix's own Darling tree: a copy of the prefix (X86SIM_PREFIX, DEVELOPMENT.md) is healed and booted from itself
+        let lower = PathBuf::from(self.cfg.or("X86SIM_DARLING_ROOT", &self.cfg.prefix().join("libexec/darling").to_string_lossy()));
         let heal = self.cfg.var("A64_PREFIX_HEAL");
         if heal != "0" {
             prep::heal(Path::new(&self.cfg.or("X86SIM_DARLING_BUILD", &root.join("external/darling/build").to_string_lossy())), &lower, prefix, heal == "force");
@@ -1169,7 +1174,7 @@ impl Boot {
     /// up to A64_PREFETCH_EARLY_SECS (default 24, ~home), snapshotted every 3 s and saved by first-touch time (also every
     /// other mapped file of the runtime, the jitcache dir and the darling prefix: what the boot otherwise faults in at
     /// the scope's 40 MB/s); prefetch.hot = everything mapped 60 s in (read after, capped)
-    fn prefetch_record(&self, root: &Path, st: &Path, dev: &Path, jc: &Path) -> std::thread::JoinHandle<()> {
+    fn prefetch_record(&self, st: &Path, dev: &Path, jc: &Path) -> std::thread::JoinHandle<()> {
         let cache = self.runtime.join("System/Library/Caches/com.apple.dyld");
         let mut files: Vec<String> = std::fs::read_dir(&cache)
             .into_iter()
@@ -1189,7 +1194,7 @@ impl Boot {
         );
         files.sort();
         let mut early = files.clone();
-        early.extend([format!("{}/", self.runtime.display()), format!("{}/", jc.display()), format!("{}/", self.cfg.or("X86SIM_PREFIX", &root.join("darling-prefix").to_string_lossy()))]);
+        early.extend([format!("{}/", self.runtime.display()), format!("{}/", jc.display()), format!("{}/", self.cfg.prefix().display())]);
         let secs: f64 = self.cfg.or("A64_PREFETCH_EARLY_SECS", "24").parse().unwrap_or(24.0);
         let st = st.to_path_buf();
         let mut inst = crate::instance::load(dev);
