@@ -1,6 +1,6 @@
 // fp16conv_test: the integer half conversions of fp16.cpp against clang's _Float16 casts (libgcc soft-fp), bit for bit.
 // Build and run (same compiler as libarm64jit, about 20 s on 20 threads):
-//   clang++ -O2 -std=c++17 -pthread linux/arm64jit/fp16conv_test.cpp -o /tmp/fp16conv_test && /tmp/fp16conv_test
+//   clang++ -O2 -std=c++17 -pthread linux/arm64jit/fp16conv_test.cpp -o "$X86SIM_SCRATCH/fp16conv_test" && "$X86SIM_SCRATCH/fp16conv_test"
 #include <atomic>
 #include <cmath>
 #include <cstdint>
