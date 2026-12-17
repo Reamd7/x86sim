@@ -336,8 +336,9 @@ fn install(bytes: &[u8], when: Option<std::time::SystemTime>, mode: Option<std::
 /// checkout with an older Darling build put the old pieces back (the long AF_UNIX path fix: XCTest lost its IDE
 /// session). libsystem_kernel and darlingserver share one RPC call table, so darlingserver follows libsystem_kernel's
 /// choice (installed without it, every container's darlingserver aborted in its first calls, 2026-11-27).
-/// libkqueue_sim is retagged for the simulator first. A64_PREFIX_HEAL=force: install the build even when older.
-pub fn heal(root: &Path, lower: &Path, prefix: &Path, force: bool) {
+/// libkqueue_sim is retagged for the simulator first. A64_PREFIX_HEAL=force: install the build even when older. `b`:
+/// the Darling build (X86SIM_DARLING_BUILD).
+pub fn heal(b: &Path, lower: &Path, prefix: &Path, force: bool) {
     const PIECES: [(&str, &str); 5] = [
         ("src/external/xnu/darling/src/libsystem_kernel/libsystem_kernel.dylib", "usr/lib/system/libsystem_kernel.dylib"),
         ("src/external/libc/libsystem_c.dylib", "usr/lib/system/libsystem_c.dylib"),
@@ -345,8 +346,10 @@ pub fn heal(root: &Path, lower: &Path, prefix: &Path, force: bool) {
         ("src/external/libkqueue/libkqueue_sim.dylib", "usr/lib/darling/libkqueue_sim.dylib"),
         ("src/external/darlingserver/darlingserver", "../../bin/darlingserver"),
     ];
-    let b = root.join("external/darling/build");
-    let (rpc, ds) = (root.join("external/darling/src/external/darlingserver/scripts/generate-rpc-wrappers.py"), b.join(PIECES[4].0));
+    if let Some(w) = crate::setup::darling_behind() {
+        warn!("prefix heal: {w}");
+    }
+    let (rpc, ds) = (b.join("../src/external/darlingserver/scripts/generate-rpc-wrappers.py"), b.join(PIECES[4].0));
     if mtime(&rpc).zip(mtime(&ds)).is_some_and(|(r, d)| r > d) {
         warn!("prefix heal: {} is older than its RPC table: rebuild it (ninja -C {} darlingserver)", ds.display(), b.display());
     }
