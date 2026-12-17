@@ -1,7 +1,7 @@
 //! The programs around the stand-in that others run by name or path: sweetpad's swbuild wrapper (swbuild-events) and
 //! provisioning adjuster (xcode-provisioning), the ld Swift Build's clang finds on PATH, Apple's tools first on Swift
-//! Build's PATH (codesign's lines around sweetpad's; x86Sim's own App Intents processors, appintentsmetadataprocessor
-//! and appintentsnltrainingprocessor, in place of sweetpad's; actool through ASSETCATALOG_EXEC), xcode-select and fastlane. Their wrappers are `x86sim tool` files in shim dirs ([`crate::dev::tools`]); the stand-in writes the ones
+//! Build's PATH (codesign's lines around sweetpad's; x86Sim's own App Intents processors, appintentsmetadataprocessor,
+//! appintentsnltrainingprocessor and appshortcutstringsprocessor, in place of sweetpad's; actool through ASSETCATALOG_EXEC), xcode-select and fastlane. Their wrappers are `x86sim tool` files in shim dirs ([`crate::dev::tools`]); the stand-in writes the ones
 //! it hands to sweetpad itself, so a build works right after an update.
 //!
 //! The environment between the stand-in and these children is their private protocol:
@@ -41,7 +41,7 @@ pub fn cocoapods_shims() -> Result<PathBuf> {
 
 /// the Apple tools' dir (codesign, strip, the App Intents processors, intentbuilderc, actool)
 fn tool_lines_dir() -> Result<PathBuf> {
-    for n in ["codesign@lines", "strip@lines", "appintentsmetadataprocessor", "appintentsnltrainingprocessor", "intentbuilderc", "actool"] {
+    for n in ["codesign@lines", "strip@lines", "appintentsmetadataprocessor", "appintentsnltrainingprocessor", "appshortcutstringsprocessor", "intentbuilderc", "actool"] {
         shim("apple-tool-lines", n)?;
     }
     Ok(tools::dirs(Place::Shims("apple-tool-lines"))[0].clone())
@@ -1093,6 +1093,34 @@ pub fn nltraining_main(argv: Vec<OsString>) -> Result<i32> {
     }
     std::io::stdout().write_all(out.as_bytes())?;
     Ok(0)
+}
+
+/// `x86sim tool appshortcutstringsprocessor`: Apple's check of the App Shortcuts string catalog as Swift Build runs it,
+/// on x86Sim's own ([`crate::dev::ship::appintents::check_shortcut_strings`]) against the metadata x86Sim extracted
+/// (sweetpad's check refuses Xcode's metadata of a phrase that names an AppEnum parameter); sweetpad's for what x86Sim's
+/// does not reproduce
+pub fn strings_main(argv: Vec<OsString>) -> Result<i32> {
+    const TOOL: &str = "appshortcutstringsprocessor";
+    let x = XcodeOpts(strings(argv));
+    let check = || -> Result<(bool, Vec<u8>)> {
+        let src = match x.all("--source-file").as_slice() {
+            [s] if s.file_name().is_some_and(|n| n == "AppShortcuts.xcstrings") => s.clone(),
+            _ => anyhow::bail!("only one AppShortcuts.xcstrings is checked here"),
+        };
+        let meta = x.one("--input-data-path").unwrap_or_default().join("extract.actionsdata");
+        let data = serde_json::from_slice(&std::fs::read(&meta).with_context(|| meta.display().to_string())?)?;
+        crate::dev::ship::appintents::check_shortcut_strings(&data, &src)
+    };
+    match check() {
+        Ok((ok, out)) => {
+            std::io::stdout().write_all(&out)?;
+            Ok(if ok { 0 } else { 255 })
+        }
+        Err(e) => Ok(tools::sweetpad(TOOL, &x.0, &format!("warning: {TOOL}: {e:#}; checked by sweetpad's instead")).unwrap_or_else(|| {
+            eprintln!("error: {TOOL}: {e:#}");
+            1
+        })),
+    }
 }
 
 // ------------------------------------------------------------------------------------------------ xcode-select

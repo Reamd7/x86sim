@@ -1,7 +1,8 @@
 //! Xcode's App Intents build steps, on Linux: what appintentsmetadataprocessor (Metadata.appintents/
 //! extract.actionsdata, version.json) and appintentsnltrainingprocessor (root.ssu.yaml, nlu/<md5>.version,
-//! nlu/nlu.lzfse) write, from the same inputs: the .swiftconstvalues swiftc writes (-emit-const-values
-//! -const-gather-protocols-list), the module name, bundle id, Info.plist, and Xcode's SiriSSUKitModel resources.
+//! nlu/nlu.lzfse) write and what appshortcutstringsprocessor reports of an AppShortcuts.xcstrings, from the same
+//! inputs: the .swiftconstvalues swiftc writes (-emit-const-values -const-gather-protocols-list), the module name,
+//! bundle id, Info.plist, and Xcode's SiriSSUKitModel resources.
 //! Byte for byte Xcode 27's output; a construct not reproduced exactly is an error naming it, never guessed metadata.
 //! Platform-neutral (ship-mac uses it; App Shortcuts are trained for iOS only, as Xcode does).
 use crate::macho::{be32, be64, le32, Fat, LoadCommands, MH_MAGIC, MH_MAGIC_64};
@@ -971,6 +972,8 @@ fn ssu_model(data: &Value, bundle_id: &str, locales: &[Locale]) -> Result<Option
         }
         intents.push(ymap(vec![("metadata", ymap(vec![("name", ys(format!("{aid}_{i}"))), ("title", ys(st(&data["actions"][aid]["title"], "key")))])), ("corpuses", ymap(vec![("training", Y::List(corpus))]))]));
     }
+    // (the app's own negative phrases: the metadata has none)
+    log.extend(locales.iter().map(|l| format!("Training Negative Phrases '' for {}", l.name)));
     let negative = |l: &Locale| match (&l.negatives, &l.prefix) {
         (None, _) => vec![],
         (Some(_), Some(_)) => vec![ys("{${+prefix} }${+standardAppShortcutNegatives}")],
@@ -999,6 +1002,17 @@ fn ssu_model(data: &Value, bundle_id: &str, locales: &[Locale]) -> Result<Option
         model.push(("variables", Y::List(vars)));
     }
     Ok(Some((ymap(model), log)))
+}
+
+/// One locale's model, as Xcode makes it from the bundle's: the corpuses and definitions of the other locales left out.
+/// A variable only other locales define stays, without definitions (Base's model in a bundle with en and fr names
+/// +prefix): Xcode 27.3's archive names for Base and en-GB
+fn locale_model(y: &Y, locale: &str) -> Y {
+    match y {
+        Y::Map(m) => Y::Map(m.iter().map(|(k, v)| (k.clone(), locale_model(v, locale))).collect()),
+        Y::List(l) => Y::List(l.iter().filter(|x| !matches!(get(x, "locale"), Some(Y::Str(s)) if s != locale)).map(|x| locale_model(x, locale)).collect()),
+        s => s.clone(),
+    }
 }
 
 /// 'path.to.key=value' lines; the MD5 of them, newline-joined, names the NLU archive
@@ -1303,7 +1317,11 @@ fn nlu_archive(model: &Y, res: &Path, timestamp: i64, hash: &str) -> Result<Vec<
     if let Some(Y::List(vs)) = get(model, "variables") {
         for v in vs {
             let def = match get(v, "definitions") {
-                Some(Y::List(d)) => d.first().context("a variable without definitions")?,
+                Some(Y::List(d)) => match d.first() {
+                    Some(d) => d,
+                    // (defined for other locales only)
+                    None => continue,
+                },
                 _ => bail!("a variable without definitions"),
             };
             if let Some(Y::Str(l)) = get(def, "locale") {
@@ -1559,6 +1577,59 @@ pub fn stringsdata(data: Option<&Value>, at: Option<&(String, i64)>) -> Result<V
     Ok(out.into_bytes())
 }
 
+/// appshortcutstringsprocessor: an App Shortcuts string catalog (AppShortcuts.xcstrings) checked against the module's
+/// metadata, as Xcode 27.3's tool reports it: each translation of a phrase (the source language's is the phrase itself,
+/// not checked) names ${applicationName} and, besides it, only AppEntity or AppEnum parameters of the shortcut's
+/// intent; a key no App Shortcut uses is a warning. One entry per line of the catalog that names the key, `success`
+/// last when nothing is an error. Whether it passed, and the tool's output. An error for what it does not reproduce
+/// (variations, substitutions)
+pub fn check_shortcut_strings(data: &Value, catalog: &Path) -> Result<(bool, Vec<u8>)> {
+    let text = std::fs::read_to_string(catalog).with_context(|| catalog.display().to_string())?;
+    let cat: Value = serde_json::from_str(&text).with_context(|| catalog.display().to_string())?;
+    let source = st(&cat, "sourceLanguage");
+    // each phrase key and its intent
+    let phrases: Vec<(&str, &str)> = data["autoShortcuts"].as_array().into_iter().flatten().flat_map(|sc| phrase_keys(sc).into_iter().map(|k| (k, st(sc, "actionIdentifier")))).collect();
+    let slot = regex_lite::Regex::new(r"\$\{([^}]*)\}").unwrap();
+    let (mut out, mut ok) = (vec![], true);
+    for (key, entry) in cat["strings"].as_object().into_iter().flatten() {
+        let quoted = serde_json::to_string(key)?;
+        let lines: Vec<usize> = text.lines().enumerate().filter(|(_, l)| l.contains(&quoted)).map(|(i, _)| i + 1).collect();
+        ensure!(!lines.is_empty(), "{}: {key:?} is not written as Xcode writes it", catalog.display());
+        let phrase = phrases.iter().find(|p| p.0 == key);
+        for (lang, l) in entry["localizations"].as_object().into_iter().flatten().filter(|(lang, _)| *lang != source) {
+            ensure!(l.get("variations").is_none() && l.get("substitutions").is_none(), "{}: {key:?} in {lang}: variations are not reproduced", catalog.display());
+            let mut problems = vec![];
+            match phrase {
+                None => problems.push(("warning", "This phrase is not used in any App Shortcut or as a Negative Phrase".to_string())),
+                Some((_, aid)) => {
+                    let typed = shortcut_parameters(data, aid)?;
+                    let value = st(&l["stringUnit"], "value");
+                    if !value.contains("${applicationName}") {
+                        problems.push(("error", "Every App Shortcut utterance should contain '${applicationName}'".into()));
+                    }
+                    for c in slot.captures_iter(value).filter(|c| &c[1] != "applicationName") {
+                        if !data["actions"][aid]["parameters"].as_array().into_iter().flatten().any(|p| st(p, "name") == &c[1]) {
+                            problems.push(("error", format!("Parameter named {} not found in {aid}", &c[1])));
+                        } else if !typed.iter().any(|p| p.0 == c[1]) {
+                            problems.push(("error", format!("'AppEntity' and 'AppEnum' are the only allowed types for '{}'", &c[1])));
+                        }
+                    }
+                }
+            }
+            for (status, message) in problems {
+                ok &= status != "error";
+                out.extend(lines.iter().map(|line| json!({"key": key, "languageCode": lang, "line": line, "message": message, "path": catalog, "status": status})));
+            }
+        }
+    }
+    if ok {
+        out.push(json!({"message": "", "path": catalog, "status": "success"}));
+    }
+    let mut s = String::new();
+    apple_pretty(&Value::Array(out), 0, &mut s);
+    Ok((ok, (s + "\n").into_bytes()))
+}
+
 /// Writes OUTPUT/Metadata.appintents for the module and trains its App Shortcuts (nothing when the binary does not
 /// load AppIntents or the module declares nothing App Intents reads); the lines to print
 pub fn run(o: &Opts) -> Result<Vec<String>> {
@@ -1642,9 +1713,11 @@ pub fn train(t: &Training, data: &Value) -> Result<Option<Trained>> {
     };
     let mut archives = vec![];
     for l in &locales {
-        let (one, _) = ssu_model(data, t.bundle_id, std::slice::from_ref(l))?.context("no model")?;
+        let one = locale_model(&model, &l.name);
         let hash = model_hash(&one);
         let dir = lproj(&l.name).map(|d| d.join("nlu.appintents")).unwrap_or_else(|| t.metadata.join("nlu"));
+        // written anew: an earlier training's <md5>.version would stay beside this one
+        let _ = std::fs::remove_dir_all(&dir);
         let version = dir.join(format!("{hash}.version"));
         write_file(&version, b"\0")?;
         write_file(&dir.join("nlu.lzfse"), &lzfse_compress(&nlu_archive(&one, res, ts, &hash)?)?)?;
@@ -1768,6 +1841,141 @@ mod tests {
         assert!(yaml.contains("      corpuses:\n        training: []\n"), "{yaml}");
         assert!(!yaml.contains("locale:"), "{yaml}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The Shortcuts corpus app of aristidew1's orchard (bench/corpus/Shortcuts): its App Shortcuts' metadata, and each
+    /// phrase in en and fr
+    fn shortcuts_lab() -> (Value, Vec<(&'static str, &'static str)>) {
+        let phrases = [
+            ("StartFocusIntent", "Start Focus", ["Start a focus session in ${applicationName}", "Focus with ${applicationName}"], ["Démarrer une session de concentration dans ${applicationName}", "Me concentrer avec ${applicationName}"]),
+            ("AddNoteIntent", "Add Note", ["Add a note in ${applicationName}", "New note in ${applicationName}"], ["Ajouter une note dans ${applicationName}", "Nouvelle note dans ${applicationName}"]),
+            ("OpenSectionIntent", "Open Section", ["Open ${section} in ${applicationName}", "Show ${section} in ${applicationName}"], ["Ouvrir ${section} dans ${applicationName}", "Afficher ${section} dans ${applicationName}"]),
+        ];
+        let mut actions = Map::new();
+        for (id, title, _, _) in &phrases {
+            let params = match *id {
+                "OpenSectionIntent" => json!([{"name": "section", "valueType": {"linkEnumeration": {"wrapper": {"identifier": "LabSection"}}}}]),
+                "AddNoteIntent" => json!([{"name": "text", "valueType": {"primitive": {"wrapper": {"typeIdentifier": 0}}}}]),
+                _ => json!([]),
+            };
+            actions.insert(id.to_string(), json!({"title": {"alternatives": [], "key": title}, "parameters": params}));
+        }
+        let cases: Vec<Value> = ["Inbox", "Today", "Archive"].iter().map(|t| json!({"displayRepresentation": {"title": {"alternatives": [], "key": t}}, "identifier": t.to_lowercase()})).collect();
+        let data = json!({
+            "actions": actions, "enums": [{"identifier": "LabSection", "cases": cases}], "entities": {},
+            "autoShortcuts": phrases.iter().map(|(id, _, en, _)| json!({"actionIdentifier": id, "phraseTemplates": en.iter().map(|p| localized(p.to_string())).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+        });
+        (data, phrases.iter().flat_map(|(_, _, en, fr)| en.iter().copied().zip(fr.iter().copied())).collect())
+    }
+
+    /// App Shortcuts in a bundle with localizations, as Xcode trains them: every language of the bundle (Base too),
+    /// phrases from its AppShortcuts.strings (only the ones it translates) or else as written, its app name and enum
+    /// case titles localized; a language without SiriSSUKitModel resources (Base, en-GB) has no prefix and no negatives.
+    /// The MD5s are Xcode's (each language's nlu.appintents/<md5>.version, root.ssu.yaml in one of its locale orders):
+    /// Xcode 26.6 for the corpus app as built (orchard's reference runs 47726625742 and 47728102508), Xcode 27.3 for
+    /// it and its variants (its appintentsnltrainingprocessor run on the built app, 2026-12-17). Stand-in phrase
+    /// resources: the model names them, the archive's contents are not compared here
+    #[test]
+    fn localized_training_as_xcode() {
+        let d = std::env::temp_dir().join(format!("x86sim-ai-l10n-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (app, res) = (d.join("Shortcuts.app"), d.join("ssu"));
+        for (kind, l) in [("prefix", "en"), ("prefix", "fr"), ("standardAppShortcutNegatives", "en"), ("standardAppShortcutNegatives", "fr")] {
+            write_file(&res.join(kind).join(format!("{l}.yaml")), b"- word\n").unwrap();
+        }
+        let strings = |p: &str, kv: &[(&str, &str)]| {
+            let d: plist::Dictionary = kv.iter().map(|(k, v)| (k.to_string(), plist::Value::from(*v))).collect();
+            std::fs::create_dir_all(app.join(p).parent().unwrap()).unwrap();
+            plist::to_file_binary(app.join(p), &d).unwrap();
+        };
+        strings("Info.plist", &[("CFBundleDisplayName", "Shortcuts Lab"), ("CFBundleDevelopmentRegion", "en")]);
+        strings("en.lproj/InfoPlist.strings", &[("CFBundleDisplayName", "Shortcuts Lab")]);
+        strings("fr.lproj/InfoPlist.strings", &[("CFBundleDisplayName", "Labo Raccourcis")]);
+        strings("en.lproj/Localizable.strings", &[("Inbox", "Inbox"), ("Today", "Today"), ("Archive", "Archive")]);
+        strings("fr.lproj/Localizable.strings", &[("Inbox", "Boîte de réception"), ("Today", "Aujourd’hui"), ("Archive", "Archives"), ("Start Focus", "Démarrer la concentration")]);
+        let (data, fr) = shortcuts_lab();
+        let (meta, temp) = (app.join("Metadata.appintents"), d.join("temp"));
+        let t = Training { product: &app, metadata: &meta, temp_dir: Some(&temp), bundle_id: "dev.orchard.bench.Shortcuts", info_plist: &app.join("Info.plist"), ssu_resources: Some(&res), timestamp: Some(1796605757) };
+        let md5 = |p: &Path| format!("{:x}", <md5::Md5 as md5::Digest>::digest(std::fs::read(p).unwrap()));
+        let version = |l: &str| super::super::files(&app.join(format!("{l}.lproj/nlu.appintents"))).iter().filter_map(|p| p.file_name()?.to_str()?.strip_suffix(".version").map(String::from)).collect::<Vec<_>>();
+        // the phrases as written (no AppShortcuts.strings): both languages still trained
+        let out = train(&t, &data).unwrap().unwrap();
+        assert_eq!(version("en"), ["e45803aaef931ea4e52eb466f77c929c"]);
+        assert_eq!(version("fr"), ["fd3a755397784a5db3150d210afda48c"]);
+        assert_eq!(md5(&meta.join("root.ssu.yaml")), "194caaea17d18bf4523bf099b59d91a9");
+        assert_eq!(out.log[1], "Training 'Start a focus session in ${+applicationName}|Focus with ${+applicationName}' for fr");
+        // localized phrases (a training again: the earlier archives replaced)
+        strings("en.lproj/AppShortcuts.strings", &fr.iter().map(|(en, _)| (*en, *en)).collect::<Vec<_>>());
+        strings("fr.lproj/AppShortcuts.strings", &fr);
+        let out = train(&t, &data).unwrap().unwrap();
+        assert_eq!(version("en"), ["e45803aaef931ea4e52eb466f77c929c"]);
+        assert_eq!(version("fr"), ["d1fbeaa91e521a182a31019d81172405"]);
+        assert_eq!(md5(&meta.join("root.ssu.yaml")), "451a44d16154a9d35c62d0ce9d3983d0");
+        assert_eq!(md5(&temp.join("root.ssu.yaml")), "451a44d16154a9d35c62d0ce9d3983d0");
+        assert_eq!(out.log[5], "Training 'Ouvrir ${LabSection} dans ${+applicationName}|Afficher ${LabSection} dans ${+applicationName}' for fr");
+        assert_eq!(out.log[6..10], ["Training Negative Phrases '' for en", "Training Negative Phrases '' for fr", "Application name 'Shortcuts Lab' for en", "Application name 'Labo Raccourcis' for fr"]);
+        // Xcode 27.3's variants: a Base localization (trained, phrases as written)
+        std::fs::create_dir_all(app.join("Base.lproj")).unwrap();
+        train(&t, &data).unwrap().unwrap();
+        assert_eq!(version("Base"), ["b48090d604c73012821813e779d8c623"]);
+        std::fs::remove_dir_all(app.join("Base.lproj")).unwrap();
+        // a regional variant with no resources of its own
+        strings("en-GB.lproj/InfoPlist.strings", &[("CFBundleDisplayName", "Shortcuts Lab")]);
+        train(&t, &data).unwrap().unwrap();
+        assert_eq!(version("en-GB"), ["cb2275d5b7884d883b8ce8b5c38b3b1f"]);
+        std::fs::remove_dir_all(app.join("en-GB.lproj")).unwrap();
+        // fr translating one phrase of a shortcut less: that shortcut trains the other one only
+        strings("fr.lproj/AppShortcuts.strings", &fr.iter().filter(|p| p.0 != "Focus with ${applicationName}").copied().collect::<Vec<_>>());
+        let out = train(&t, &data).unwrap().unwrap();
+        assert_eq!(version("fr"), ["af99c34156941d7b92040e160760b54a"]);
+        assert_eq!(out.log[1], "Training 'Démarrer une session de concentration dans ${+applicationName}' for fr");
+        // the development region without its .lproj: trained into Metadata.appintents/nlu
+        std::fs::remove_dir_all(app.join("en.lproj")).unwrap();
+        let out = train(&t, &data).unwrap().unwrap();
+        assert!(meta.join("nlu/e45803aaef931ea4e52eb466f77c929c.version").is_file());
+        assert_eq!(out.archives.len(), 2);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The App Shortcuts string catalog check, as Xcode 27.3's appshortcutstringsprocessor reports it for the corpus
+    /// app's AppShortcuts.xcstrings and its variants (2026-12-17; the catalogs written as here, so the lines are its)
+    #[test]
+    fn shortcut_strings_as_xcode() {
+        let (data, phrases) = shortcuts_lab();
+        let d = std::env::temp_dir().join(format!("x86sim-ai-strings-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let unit = |v: &str| json!({"stringUnit": {"state": "translated", "value": v}});
+        let check = |edit: &dyn Fn(&mut Value)| {
+            let mut strings = Map::new();
+            for (en, fr) in &phrases {
+                strings.insert(en.to_string(), json!({"extractionState": "manual", "localizations": {"en": unit(en), "fr": unit(fr)}}));
+            }
+            let mut cat = json!({"sourceLanguage": "en", "strings": strings, "version": "1.0"});
+            edit(&mut cat);
+            let p = d.join("AppShortcuts.xcstrings");
+            std::fs::write(&p, serde_json::to_string_pretty(&cat).unwrap()).unwrap();
+            let (ok, out) = check_shortcut_strings(&data, &p).unwrap();
+            let v: Vec<Value> = serde_json::from_slice(&out).unwrap();
+            (ok, v.iter().map(|e| format!("{} {} {} {}: {}", st(e, "status"), st(e, "languageCode"), e["line"], st(e, "key"), st(e, "message"))).collect::<Vec<_>>())
+        };
+        let set = |key: &'static str, lang: &'static str, v: &'static str| move |c: &mut Value| c["strings"][key]["localizations"][lang] = unit(v);
+        assert_eq!(check(&|_| {}), (true, vec!["success  null : ".to_string()]));
+        let app_name = "Every App Shortcut utterance should contain '${applicationName}'";
+        assert_eq!(check(&set("Focus with ${applicationName}", "fr", "Me concentrer")), (false, [21, 27].map(|l| format!("error fr {l} Focus with ${{applicationName}}: {app_name}")).to_vec()));
+        let typed = "'AppEntity' and 'AppEnum' are the only allowed types for 'text'";
+        assert_eq!(check(&set("Add a note in ${applicationName}", "fr", "Ajouter ${text} dans ${applicationName}")), (false, [4, 10].map(|l| format!("error fr {l} Add a note in ${{applicationName}}: {typed}")).to_vec()));
+        let missing = "Parameter named foo not found in OpenSectionIntent";
+        assert_eq!(check(&set("Open ${section} in ${applicationName}", "fr", "Ouvrir ${foo} dans ${applicationName}")), (false, [55, 61].map(|l| format!("error fr {l} Open ${{section}} in ${{applicationName}}: {missing}")).to_vec()));
+        // the source language is not checked
+        assert!(check(&set("Open ${section} in ${applicationName}", "en", "Open ${section} now")).0);
+        let unused = |c: &mut Value| c["strings"]["Unused phrase"] = json!({"localizations": {"fr": unit("Rien")}});
+        assert_eq!(check(&unused), (true, vec!["warning fr 106 Unused phrase: This phrase is not used in any App Shortcut or as a Negative Phrase".to_string(), "success  null : ".into()]));
+        // Xcode's form: Foundation's pretty JSON, sorted keys, escaped slashes
+        check(&|_| {});
+        let p = d.join("AppShortcuts.xcstrings");
+        let (_, out) = check_shortcut_strings(&data, &p).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), format!("[\n  {{\n    \"message\" : \"\",\n    \"path\" : \"{}\",\n    \"status\" : \"success\"\n  }}\n]\n", p.display().to_string().replace('/', "\\/")));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// The fork's tests/appintentsmeta goldens: Xcode 27.0's Metadata.appintents, byte for byte (SSU_RESOURCES:
