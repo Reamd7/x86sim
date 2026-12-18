@@ -499,6 +499,14 @@ or the button beside a device's screen) makes links, turns tunnels on and off an
 Apple Account and installing Darling work only in this machine's own browser, whatever token a request carries. Tailscale must be logged in, with Serve (and Funnel) enabled for the tailnet; `x86sim serve` shows
 the admin link when they are not.
 
+**Viewers made for serve-sim.** [serve-sim](https://github.com/EvanBacon/serve-sim) streams Apple's Simulator from a
+Mac, and some tools are built on its routes (T3 Code's Device panel, through agent-device's device hub). `x86sim serve`
+answers the same routes for each device, so such a viewer can show and drive an x86Sim phone:
+`/vendor/serve-sim/helper/<device>/stream.avcc` (H.264 in serve-sim's framing), `…/stream.mjpeg`, `…/config`,
+`…/health` and the input socket `/vendor/serve-sim/helper/ws?device=<device>` (touches, Home, Lock, the App Switcher,
+keys, orientation). `<device>` is the device's folder (`device-a64-…`); the token rules are the hub's (a view link
+watches only). Not served: serve-sim's Duo controls, `ax`, `foreground` and WebRTC.
+
 **Signing in without a token.** On your own tailnet (`--tailscale`, not Funnel) you are the owner by your Tailscale
 login: no token. Behind a named cloudflared tunnel you can put [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/)
 (Google, GitHub, one-time PIN ...) and tell the server who you are: `x86sim serve --cloudflared --cf-tunnel NAME

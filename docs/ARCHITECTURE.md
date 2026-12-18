@@ -564,7 +564,8 @@ each device's frame ring as H.264 (or JPEG) and its audio from simaudio's tap, t
 device page's panels, `devicehub.rs` Expo's device hub's routes for the phones (tools made for Apple's simulators,
 such as T3 Code's Device panel: [protocols/DEVICE-HUB.md](protocols/DEVICE-HUB.md)), `hub/` what the page manages on the machine (devices, versions, pre-translation with its
 automatic runs, settings and self-update, setup, the toolchain, pools, the Apple Account sign-in), `app.rs` the app
-window (`x86sim open`). The page is `tools/launcher/web`: Rust (Dioxus 0.7) compiled to WebAssembly, with the API's
+window (`x86sim open`). `servesim.rs` answers serve-sim's helper routes (stream, input) from the same streams
+and input, for viewers built on serve-sim (T3 Code's Device panel). The page is `tools/launcher/web`: Rust (Dioxus 0.7) compiled to WebAssembly, with the API's
 types shared with the server through `tools/launcher/web/hubapi`, DioxusLabs' headless components where the CSP allows
 them, and Tailwind's standalone binary for the CSS (Tailwind's default palette and sizes, no theme of our own).
 `build/web.sh` (cargo, wasm-bindgen, Tailwind; both tools
