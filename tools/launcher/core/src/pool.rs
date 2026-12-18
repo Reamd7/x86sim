@@ -6,7 +6,9 @@
 //!   phone of the pool's model booted once to its home screen and stopped (so a clone never pays the first boot's
 //!   LaunchServices / data migration work). A clone is `cp -a --reflink=auto` of the template (on btrfs / XFS a
 //!   reflink: a 3.6 GB phone in well under a second and no extra disk until it diverges), then crate::repath (the
-//!   data's absolute paths) and crate::mksimdevice (its own UDID, jobs and sim.env), as device create does.
+//!   data's absolute paths) and crate::mksimdevice (its own UDID, jobs and sim.env), as device create does. Without
+//!   reflinks (ext4) a member's re-clone makes its own folder the template again in place, writing only what differs
+//!   (`resync`, crate::mirror), rather than copying the whole template.
 //! - State: var/pool/<P>.json, read and written under flock(var/pool/<P>.lock): a take is atomic across processes
 //!   (two agents never get one phone), and the lock is held only for the read-modify-write, never across a boot.
 //! - Leases: holder (text), holder pid + its start time (a reused pid is not the holder), expiry. Any pool command
@@ -729,32 +731,27 @@ fn quiesce(dir: &Path) -> Result<()> {
 /// a copy that fails or is cut short, or one racing anything still writing the folder, is never a half-made device
 /// with the template's name and no model (#293: such a folder was handed out by pool take). `replace`: the folder
 /// exists (an erase, or a clean reset, of a member): its phone must be gone first (quiesce); the two are swapped at
-/// once (RENAME_EXCHANGE) and the old one removed. Either way the phone's Darling prefix is set up anew at its next
+/// once (RENAME_EXCHANGE) and the old one removed; where the file system has no reflinks the member is made the
+/// template again in place instead (`resync`). Either way the phone's Darling prefix is set up anew at its next
 /// boot (a re-cloned member kept the old phone's prefix, broken by an earlier cut-short setup: every boot then
 /// waited for a shellspawn that never came).
 pub fn clone_into(tpl: &Instance, name: &str, replace: bool) -> Result<PathBuf> {
     anyhow::ensure!(!name.is_empty() && !name.contains('/') && !name.contains(".."), "bad device name {name:?}");
     let dst = member_dir(name);
-    let id = format!("device-a64-{name}");
     anyhow::ensure!(replace || dst.symlink_metadata().is_err(), "{} exists", dst.display());
     sweep_side(name);
+    if replace && dst.join("runtime").is_file() && !reflink_supported() {
+        resync(tpl, name, &dst)?;
+        return Ok(dst);
+    }
     let stage = side_dir(name, "clone");
     let made = (|| -> Result<()> {
         let out = Command::new("cp").args(["-a", "--reflink=auto"]).arg(&tpl.dir).arg(&stage).output()?;
         anyhow::ensure!(out.status.success(), "copying {}: {}", tpl.dir.display(), String::from_utf8_lossy(&out.stderr).trim());
-        crate::devlife::clean_copy(&stage).map_err(|(d, e)| anyhow::anyhow!("{}: {e}", d.display()))?;
-        let _ = std::fs::remove_file(stage.join(".stall-restart"));
-        std::fs::write(stage.join("name"), format!("{name}\n"))?;
-        if std::fs::read_to_string(stage.join("model")).map_or(true, |m| m.trim().is_empty()) {
-            std::fs::write(stage.join("model"), format!("{}\n", tpl.model))?;
-        }
-        anyhow::ensure!(stage.join("runtime").is_file() && stage.join("sim.env").is_file(), "the copy of {} has no runtime or sim.env", tpl.dir.display());
-        // without it the clone's apps would run in the template's containers: a failure is fatal
-        // --force: the copy has never booted, and the script's own "booted" check also matches any shell whose command
-        // line mentions the dir
-        let still = crate::repath::repath_as(&stage, &dst, &tpl.dir, true, &mut std::io::sink()).with_context(|| format!("repath {name}"))?;
-        anyhow::ensure!(still.is_empty(), "repath {name}: {} file(s) still have the template's paths: {}", still.len(), still.join(", "));
-        Ok(())
+        anyhow::ensure!(stage.join("sim.env").is_file(), "the copy of {} has no sim.env", tpl.dir.display());
+        // the template's lock file came with the copy (this copy's own is taken below)
+        let _ = std::fs::remove_file(stage.join(".lifecycle.lock"));
+        make_own(&stage, &dst, tpl, name)
     })();
     if let Err(e) = made {
         let _ = std::fs::remove_dir_all(&stage);
@@ -796,27 +793,90 @@ pub fn clone_into(tpl: &Instance, name: &str, replace: bool) -> Result<PathBuf> 
         let _ = std::fs::remove_dir_all(&stage);
         return Err(e.context(format!("putting the new {name} in place")));
     }
-    match instance::reset_prefix(&id) {
+    if let Err(e) = identity(tpl, name, &dst) {
+        // not left as a device with the template's identity
+        let aside = side_dir(name, "old");
+        if std::fs::rename(&dst, &aside).is_ok() {
+            let _ = std::fs::remove_dir_all(&aside);
+        }
+        return Err(e);
+    }
+    drop(lock);
+    Ok(dst)
+}
+
+/// What a member's folder keeps through `resync`, paths below it: the lifecycle lock its caller holds, its sim.env
+/// (gone while it is re-made, written last by its identity) and run state, which `make_own` empties
+const RESYNC_KEEP: [&str; 8] = [".lifecycle.lock", "sim.env", "data/var/log", "data/var/run", "data/tmp", "data/simhid.sock", "data/framebuffer.bgra", "launcher.json.lock"];
+
+/// `clone_into` of a member whose folder is there, on a file system with no reflinks (ext4: GitHub's runners' /mnt,
+/// WSL's disk), where a copy is a full copy of the template's gigabytes while the member differs from it in what its
+/// lease changed. Its folder is made the template again in place (crate::mirror: only what differs is written, what
+/// the lease added goes), then the member's as a copy is (`make_own`, `identity`); no second copy of the member is
+/// made, beside it or kept. Under the folder's lifecycle lock (a boot of it refuses), with no sim.env meanwhile: one
+/// cut short is no device (settle_reset marks the member broken, `pool up` makes it again), never the template's
+/// identity under the member's name.
+fn resync(tpl: &Instance, name: &str, dst: &Path) -> Result<()> {
+    quiesce(dst)?;
+    let _lock = crate::devlife::Lifecycle::take(dst, "re-clone")?;
+    let t0 = Instant::now();
+    match std::fs::remove_file(dst.join("sim.env")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(anyhow::Error::from(e).context(format!("{}: sim.env", dst.display()))),
+        _ => {}
+    }
+    let keep: Vec<&Path> = RESYNC_KEEP.iter().map(Path::new).collect();
+    let s = crate::mirror::mirror(&tpl.dir, dst, &keep).with_context(|| format!("making {name} {} again", tpl.name))?;
+    make_own(dst, dst, tpl, name).with_context(|| format!("making {name} {} again", tpl.name))?;
+    identity(tpl, name, dst)?;
+    tracing::info!(
+        component = "pool",
+        device = %name,
+        "made {} again in place in {:.1} s (no reflinks here): {} file(s) written ({:.0} MB), {} removed, {} other change(s), {} entries compared",
+        tpl.name,
+        t0.elapsed().as_secs_f64(),
+        s.files,
+        s.bytes as f64 / 1048576.0,
+        s.removed,
+        s.other,
+        s.seen
+    );
+    Ok(())
+}
+
+/// A copy of the template `tpl` in `dir` made member `name`'s, whose folder it is or becomes (`dst`): its run state
+/// emptied (crate::devlife::clean_run_state), its name and model, its data's paths (crate::repath). Its identity is
+/// next (`identity`).
+fn make_own(dir: &Path, dst: &Path, tpl: &Instance, name: &str) -> Result<()> {
+    crate::devlife::clean_run_state(dir).map_err(|(d, e)| anyhow::anyhow!("{}: {e}", d.display()))?;
+    let _ = std::fs::remove_file(dir.join(".stall-restart"));
+    std::fs::write(dir.join("name"), format!("{name}\n"))?;
+    if std::fs::read_to_string(dir.join("model")).map_or(true, |m| m.trim().is_empty()) {
+        std::fs::write(dir.join("model"), format!("{}\n", tpl.model))?;
+    }
+    anyhow::ensure!(dir.join("runtime").is_file(), "the copy of {} has no runtime", tpl.dir.display());
+    // without it the clone's apps would run in the template's containers: a failure is fatal
+    // --force: the copy has never booted, and the script's own "booted" check also matches any shell whose command
+    // line mentions the dir
+    let still = crate::repath::repath_as(dir, dst, &tpl.dir, true, &mut std::io::sink()).with_context(|| format!("repath {name}"))?;
+    anyhow::ensure!(still.is_empty(), "repath {name}: {} file(s) still have the template's paths: {}", still.len(), still.join(", "));
+    Ok(())
+}
+
+/// Member `name`'s own identity in its folder `dst` (crate::mksimdevice: UDID, jobs, sim.env, as device create
+/// writes them), with its Darling prefix set up anew at its next boot
+fn identity(tpl: &Instance, name: &str, dst: &Path) -> Result<()> {
+    match instance::reset_prefix(&format!("device-a64-{name}")) {
         Ok(Some(left)) => tracing::warn!(component = "pool", device = %name, "its old Darling prefix could not all be removed: {}", left.display()),
         Ok(None) => {}
         Err(e) => tracing::warn!(component = "pool", device = %name, "its Darling prefix is kept: {e:#}"),
     }
     let env = crate::mksimdevice::Env::process()
         .set("X86SIM_ARCH", "arm64")
-        .set("X86SIM_DEVICE", &dst)
+        .set("X86SIM_DEVICE", dst)
         .set("X86SIM_RUNTIME", &tpl.runtime_root)
         .set("X86SIM_STATE", repo_root().join("var/run-a64"))
         .set("X86SIM_JOBLOG", "1");
-    if let Err(e) = crate::mksimdevice::make(&dst, &[], &env) {
-        // not left as a device with the template's identity
-        let aside = side_dir(name, "old");
-        if std::fs::rename(&dst, &aside).is_ok() {
-            let _ = std::fs::remove_dir_all(&aside);
-        }
-        return Err(e.context(format!("giving {name} its own identity")));
-    }
-    drop(lock);
-    Ok(dst)
+    crate::mksimdevice::make(dst, &[], &env).map(drop).with_context(|| format!("giving {name} its own identity"))
 }
 
 /// Removes what is left of a member folder that is no device (`instance::orphan`: a copy cut short before clone_into
@@ -1691,7 +1751,10 @@ fn reset_member(pool: &str, id: &str, mode: &str, apps_at_take: &[String], watch
     // Made beside it and swapped in once the old phone is all gone (clone_into)
     let reclone = |d: &Instance, tpl: &str| -> Result<()> {
         let t = instance::find(&format!("device-a64-{tpl}")).with_context(|| format!("the pool's {tpl} is gone"))?;
-        clone_into(&t, d.id.strip_prefix("device-a64-").context("not a pool device folder")?, true).map(|_| ())
+        let t0 = Instant::now();
+        clone_into(&t, d.id.strip_prefix("device-a64-").context("not a pool device folder")?, true)?;
+        say(&format!("{}: a fresh copy of {tpl} in {:.1} s ({})", d.name, t0.elapsed().as_secs_f64(), if reflink_supported() { "reflink" } else { "only what differs written" }));
+        Ok(())
     };
     let template = instance::find(&format!("device-a64-{}", template_name(pool)));
     // Use the template's apps (#595), falling back to the lease only when the template is gone.
@@ -2319,6 +2382,15 @@ mod tests {
         assert!(!ready(None));
         // frozen while free: not probed (instance::summaries), still one to hand out (a take thaws it)
         assert!(ready(Some(&instance::Summary { paused: true, ..s(None, None) })));
+    }
+
+    /// a re-sync in place leaves the lock its caller holds and what make_own empties (run state) to them, and writes
+    /// sim.env last (identity)
+    #[test]
+    fn a_resync_keeps_the_lock_and_run_state_to_its_steps() {
+        for k in crate::devlife::RUN_DIRS.iter().chain(&[".lifecycle.lock", "sim.env"]) {
+            assert!(RESYNC_KEEP.contains(k), "{k}");
+        }
     }
 
     /// a pool saved before freezing existed freezes its free members; one turned off stays off

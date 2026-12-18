@@ -147,15 +147,26 @@ pub fn slug_full(name: &str) -> String {
     s.trim_matches('-').to_string()
 }
 
+/// A device's folders of run state: logs, run files and tmp (emptied in a copy, `clean_copy`)
+pub const RUN_DIRS: [&str; 3] = ["data/var/log", "data/var/run", "data/tmp"];
+
 /// What must not travel with a copy of a device (clone, saved): logs, run state and tmp emptied; sockets, the frame
 /// buffer and locks removed. Err: the folder that could not be made again.
 pub fn clean_copy(d: &Path) -> Result<(), (PathBuf, std::io::Error)> {
-    for x in ["data/var/log", "data/var/run", "data/tmp"] {
+    clean_run_state(d)?;
+    let _ = std::fs::remove_file(d.join(".lifecycle.lock"));
+    Ok(())
+}
+
+/// [`clean_copy`] but the lifecycle lock, which stays: a device folder made a copy again in place by the holder of
+/// its lock (the pool's re-sync from its template)
+pub fn clean_run_state(d: &Path) -> Result<(), (PathBuf, std::io::Error)> {
+    for x in RUN_DIRS {
         let p = d.join(x);
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).map_err(|e| (p, e))?;
     }
-    for x in ["data/simhid.sock", "data/framebuffer.bgra", "launcher.json.lock", ".lifecycle.lock"] {
+    for x in ["data/simhid.sock", "data/framebuffer.bgra", "launcher.json.lock"] {
         let _ = std::fs::remove_file(d.join(x));
     }
     Ok(())
@@ -303,6 +314,11 @@ mod tests {
         assert!(d.join("data/var/log").is_dir() && !d.join("data/var/log/a.log").exists());
         assert!(d.join("data/var/run").is_dir() && d.join("data/tmp").is_dir());
         assert!(!d.join(".lifecycle.lock").exists() && d.join("name").exists());
+        // in place, under the folder's lock: the lock stays
+        std::fs::write(d.join(".lifecycle.lock"), "").unwrap();
+        std::fs::write(d.join("data/var/log/b.log"), "x").unwrap();
+        clean_run_state(&d).unwrap();
+        assert!(d.join(".lifecycle.lock").exists() && !d.join("data/var/log/b.log").exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

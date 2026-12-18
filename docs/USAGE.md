@@ -373,7 +373,12 @@ does the same).
   copied with `cp --reflink=auto` (instant and sharing disk on btrfs / XFS) and given their own paths and UDID. A
   copy is made beside the device folders (`var/.device-a64-<member>.clone-*`) and moved into place whole, so one cut
   short never leaves a half-made device; a re-clone (erase, a clean reset) waits for the old phone to be all gone,
-  swaps the new folder in, and has the member's Darling prefix set up anew at its next boot.
+  swaps the new folder in, and has the member's Darling prefix set up anew at its next boot. On a file system without
+  reflinks (ext4, as on GitHub's runners' `/mnt` and WSL's disk) a copy is a full copy, so a re-clone instead makes
+  the member's own folder the template again in place: only the files that differ from the template (by size and
+  time, as rsync checks) are written, with their attributes, what the lease added is removed, and the member then
+  gets its paths and identity (UDID, `sim.env`) again; no second copy is made. While that runs the member has no
+  `sim.env`: one cut short is `broken` and `pool up` makes it again.
 - **Growing and repairing**: `pool up N` makes the members that are missing (a half-made folder too: what still runs
   of it is stopped first) and boots those that are off; one whose boot fails is left off with why in its note, the
   next one is booted, and `pool up` exits 1 at the end. `--no-boot` creates missing members without starting them.
