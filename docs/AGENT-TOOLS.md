@@ -42,7 +42,8 @@ status bar: 2:23 AM | Cellular: No signal | 100% battery power: Not charging
     counts too.
   - The wait ends 250 ms after the last movement, or 800 ms after the action if nothing moved (600 ms if no frame came
     at all). It is capped at 3 s (5 s after `open_url` and `app_launch`). An app that reports a one-shot animation
-    still running (a push, a sheet) is waited for too, up to the same cap.
+    still running (a push, a sheet), or whose main thread answers busy, is asked again, up to the same cap; an app
+    still busy then is named in the answer's first line.
   - **Still moving at the cap** (a video, a game, an endless animation): the answer says "The screen was still
     changing after N s" above the screen as it was then. The JSON (`--json`) has `settle`: `moved`, `still`, `ms`.
   - **Nothing changed**: when the screen after an action has the same `rev` as the last screen this MCP session

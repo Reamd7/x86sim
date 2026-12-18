@@ -224,6 +224,10 @@ pub struct Snapshot {
     /// processes on screen that did not answer in time (busy main thread)
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub busy: Vec<String>,
+    /// the apps among them that answered "busy" (their main thread is at work; not SpringBoard or a wallpaper):
+    /// an action's answer asks again while there are any (outcome)
+    #[serde(skip)]
+    pub busy_apps: Vec<String>,
     /// the front app's interface orientation as a turn of the panel (0 portrait, 90, 180, 270): `screen` and points
     /// given to tap / swipe are in it
     #[serde(skip_serializing_if = "is_zero", default)]
@@ -975,6 +979,14 @@ fn s(v: &Value) -> Option<String> {
     v.as_str().filter(|s| !s.is_empty()).map(String::from)
 }
 
+/// The app an answer says is busy: simax's "busy: the main thread did not answer in time" from an app's process (its
+/// listener runs, its main thread is still at work). SpringBoard and wallpapers are not the app an action waits for;
+/// a process that gave no answer at all may be suspended, and has its own rule (RefState::stuck)
+fn busy_app(v: &Value) -> Option<String> {
+    let bundle = v["bundle"].as_str().filter(|b| !b.is_empty())?;
+    (v["error"].as_str()?.starts_with("busy") && !is_shell(bundle)).then(|| bundle.to_string())
+}
+
 pub fn snapshot(inst: &Instance, opt: SnapOpts) -> Result<Snapshot> {
     let mut s = snapshot_once(inst, opt)?;
     if s.ax_fresh {
@@ -1040,6 +1052,7 @@ fn snapshot_once(inst: &Instance, opt: SnapOpts) -> Result<Snapshot> {
         let bundle = v["bundle"].as_str().unwrap_or("").to_string();
         if let Some(e) = v["error"].as_str() {
             snap.busy.push(format!("{bundle} (pid {}: {e})", v["pid"].as_u64().unwrap_or(0)));
+            snap.busy_apps.extend(busy_app(&v));
             continue;
         }
         if let Some(n) = v["web_pending"].as_u64() {
@@ -1870,12 +1883,15 @@ pub fn outcome_within(inst: &Instance, did: String, before: Option<Snapshot>, af
     let mut st = still(inst, false, IDLE, Duration::from_millis(800), Duration::from_millis(250), cap);
     let mut snap = snapshot(inst, SnapOpts::default());
     // an app in the middle of a one-shot animation (simax: a push, a sheet; a transition can pause drawing for longer
-    // than the quiet window): again, until the cap
-    while matches!(&snap, Ok(s) if s.animating) && t0.elapsed() < cap {
+    // than the quiet window), or an app that answered busy (its main thread still at work on what the action started,
+    // drawing nothing meanwhile): again, until the cap; after a busy answer the ask waits at most what is left
+    while matches!(&snap, Ok(s) if s.animating || !s.busy_apps.is_empty()) && t0.elapsed() < cap {
+        let busy = matches!(&snap, Ok(s) if !s.busy_apps.is_empty());
         let s2 = settle(inst, Duration::from_millis(200), cap.saturating_sub(t0.elapsed()).min(Duration::from_millis(1500)));
         st.moved |= s2.moved;
         st.still = s2.still;
-        snap = snapshot(inst, SnapOpts::default());
+        let left = cap.saturating_sub(t0.elapsed()).max(Duration::from_secs(1));
+        snap = snapshot(inst, SnapOpts { timeout_ms: if busy { left.as_millis() as u64 } else { 0 }, ..Default::default() });
     }
     st.still &= !matches!(&snap, Ok(s) if s.animating);
     st.ms = t0.elapsed().as_millis() as u64;
@@ -1903,6 +1919,10 @@ pub fn wait_still(inst: &Instance, max: Duration, after: After) -> Outcome {
 fn screen_after(did: String, before: Option<Snapshot>, after: After, snap: Result<Snapshot>, st: Settled) -> Outcome {
     match snap {
         Ok(s) => {
+            let mut did = did;
+            if !s.busy_apps.is_empty() {
+                did += &format!("; {} still busy after {:.1} s: this screen may not show the result yet (snapshot again)", s.busy_apps.join(", "), st.ms as f64 / 1000.0);
+            }
             let diff = (after == After::Diff).then(|| before.map(|b| s.diff(&b)).unwrap_or_else(|| s.text()));
             Outcome { did, screen: Some(s), diff, settle: Some(st), ..Default::default() }
         }
@@ -3399,6 +3419,22 @@ mod tests {
         let mut cur3 = vec![keyed("", "w#dom:b.1", "link", "More", "dom:b.1", 690.0, true)];
         assign_refs(&mut cur3, &prev, &mut next);
         assert_eq!(cur3[0].r, "e9");
+    }
+
+    #[test]
+    fn an_app_that_answers_busy_is_asked_again() {
+        let busy = |bundle: &str| json!({"error": "busy: the main thread did not answer in time", "pid": 7, "bundle": bundle});
+        assert_eq!(busy_app(&busy("com.apple.Preferences")), Some("com.apple.Preferences".into()));
+        // SpringBoard and a wallpaper are not the app an action waits for
+        assert_eq!(busy_app(&busy("com.apple.springboard")), None);
+        assert_eq!(busy_app(&busy("com.apple.EmojiPoster.EmojiPosterExtension")), None);
+        // another error, an answer without a bundle, a normal answer: not busy
+        assert_eq!(busy_app(&json!({"error": "unknown op", "bundle": "com.x"})), None);
+        assert_eq!(busy_app(&json!({"error": "busy: the main thread did not answer in time"})), None);
+        assert_eq!(busy_app(&json!({"bundle": "com.x", "state": "active", "elements": []})), None);
+        // the snapshot's JSON is unchanged: busy_apps is the host's own
+        let s = Snapshot { busy_apps: vec!["com.x".into()], ..Default::default() };
+        assert!(serde_json::to_value(&s).unwrap().get("busy_apps").is_none());
     }
 
     #[test]
