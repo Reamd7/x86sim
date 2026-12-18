@@ -13,7 +13,7 @@ pub struct Piece {
     /// xcodegen, tuist, lldb, xcresulttool
     pub id: &'static str,
     pub title: &'static str,
-    /// ok, missing, stale (installed, but not the pinned version), warn (optional / partly there)
+    /// ok, missing, stale (installed, but not the pinned version, or it no longer runs), warn (optional / partly there)
     pub state: &'static str,
     pub detail: String,
     /// what to do (empty when nothing); `x86sim dev setup <piece>` when x86Sim can do it
