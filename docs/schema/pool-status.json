@@ -209,6 +209,10 @@
             "null"
           ]
         },
+        "frozen": {
+          "description": "free and frozen until a take (the pool's freeze_idle): no CPU, its memory kept, thawed at once when taken",
+          "type": "boolean"
+        },
         "holder": {
           "type": [
             "string",
@@ -280,6 +284,7 @@
         "state",
         "ready",
         "hung",
+        "frozen",
         "phase",
         "memory_mb",
         "holder",
@@ -575,6 +580,10 @@
       "minimum": 0,
       "type": "integer"
     },
+    "freeze_idle": {
+      "description": "free members are frozen until taken (`pool up --freeze on|off`)",
+      "type": "boolean"
+    },
     "ksm": {
       "$ref": "#/$defs/Ksm"
     },
@@ -636,6 +645,7 @@
     "model",
     "template",
     "watch_model",
+    "freeze_idle",
     "members",
     "free_pairs",
     "free",

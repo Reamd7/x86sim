@@ -382,6 +382,14 @@ does the same).
   no device any more, with what is left of them.
 - **Memory**: `pool up` boots a device only while available memory stays above a reserve (3 GB, `--reserve-mb`)
   after the measured cost of one device; it stops short rather than risk the out-of-memory killer (`--force`).
+- **Frozen while free**: a free member at its home screen is frozen (as `x86sim pause`: its scope's cgroup freezer)
+  once `pool up` booted it or its reset is done, and its paired watch with it: it uses no CPU (an idle phone at its
+  home screen otherwise uses about a tenth of a core) and keeps its memory. A take thaws it before handing it out
+  (about 0.1 s), as does anything the pool does to it; a stop (`pool down`, a boot that needs its room) thaws it
+  first. `pool status` shows it `frozen`. While frozen its clock goes on: on thaw, timers that came due fire at once
+  and apps see the time jump, as after `x86sim pause` ([LIMITS.md](LIMITS.md#many-devices-on-one-host)). A command
+  aimed at a frozen member without a take answers that it is paused. `pool up --freeze off` keeps a pool's free
+  members running (`--freeze on` again; kept for the pool, on for a new one).
 - **KSM**: pool devices opt in to kernel same-page merging (`PR_SET_MEMORY_MERGE`, no root). KSM itself is off
   until root turns it on: `x86sim pool ksm` shows the two commands, `x86sim pool ksm on` runs them with sudo on a
   terminal, in the open. Once the devices are up, `x86sim pool ksm idle` slows ksmd's scan (100 pages instead of

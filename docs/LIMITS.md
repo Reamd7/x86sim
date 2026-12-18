@@ -98,6 +98,14 @@ scan keeps merging going for about a tenth of ksmd's CPU (not measured on x86Sim
 when it may write the setting, and otherwise says to run `x86sim pool ksm idle` (sudo); `pool ksm boot` sets 1000 again.
 `X86SIM_KSM_IDLE_SCAN` changes the idle rate.
 
+**Idle pool members.** A device at its home screen that nobody uses still takes about a tenth of a core (0.11 measured
+on an iPhone 17 Pro, iOS 27.2, 2026-12-17): its timers and its services' polls. A pool freezes its free members (the
+scope's cgroup freezer, as `x86sim pause`; no root): 0.000 cores while frozen, the memory kept, thawed by a take in
+about 0.1 s ([USAGE.md](USAGE.md#device-pool), `pool up --freeze off` to keep them running). Time goes on while a
+device is frozen: at the thaw its clock reads the real time, so timers that came due meanwhile fire at once and an
+app sees the jump, as after a Mac's sleep. A frozen member still counts as running for the device limit and its memory;
+a boot that waits for room may still have it stopped (it is thawed first).
+
 ## At a limit
 
 | Entry point | At a limit |
