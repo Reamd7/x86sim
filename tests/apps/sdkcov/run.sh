@@ -68,6 +68,11 @@ case $plat in ios|tvos|xros) sqlite3 "$X86SIM_DEVICE/data/Library/TCC/TCC.db" "i
 for svc in AddressBook Calendar Reminders Microphone MediaLibrary; do sqlite3 "$X86SIM_DEVICE/data/Library/TCC/TCC.db" "insert or replace into access
 	(service, client, client_type, auth_value, auth_reason, auth_version, flags) values
 	('kTCCService$svc', '$BID', 0, 2, 4, 1, 0)" 2>/dev/null || echo "  note: $svc not pre-granted (no TCC.db yet?)"; done
+# (P30) SDKCOV_CONTACTS_AUTH=3 (inputs.sh climited): Contacts access limited instead of full (auth_value 3, the row the
+# limited-access prompt and simctl privacy grant contacts-limited write), before the launch: iOS ends a running app whose
+# access is reduced (Apple's simulator too): func:Contacts.input-limited-access
+[ "${SDKCOV_CONTACTS_AUTH:-2}" = 2 ] || sqlite3 "$X86SIM_DEVICE/data/Library/TCC/TCC.db" "update access set auth_value = $SDKCOV_CONTACTS_AUTH
+	where service = 'kTCCServiceAddressBook' and client = '$BID'" || echo "  note: Contacts access not set to $SDKCOV_CONTACTS_AUTH"
 # Location when in use + a simulated location (Apple Park) for P5_Location.swift's CoreLocation checks (no prompt): as
 # ref-mac.sh does with simctl privacy / simctl location
 xs privacy grant location "$BID" >/dev/null 2>&1 || echo "  note: location not pre-granted (x86sim privacy)"

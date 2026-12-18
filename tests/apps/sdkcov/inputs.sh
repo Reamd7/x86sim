@@ -3,7 +3,7 @@
 # --only) with SDKCOV_INPUT_WAIT set, while this script sends its input every few seconds through the x86sim CLI
 # (host/indigohid), as Apple's simulator would (DeviceHub's Shake / Rotate / Face ID menus, a game controller).
 # Usage: tests/apps/sdkcov/inputs.sh <device> [--no-build] [shake|orientation|biometric|bioitem|gamepad|memwarn|push|pointer|keyboard|
-# drag tracking clip ctxmenu swipe sdrag ncontent widget gckey gcmouse lifecycle ...]   (default: all the device's platform has; pointer / keyboard / drag: iPad, checks/More_iPadOS.swift)
+# drag tracking clip ctxmenu swipe sdrag ncontent widget gckey gcmouse lifecycle climited sphotopick wcontrol ...]   (default: all the device's platform has; pointer / keyboard / drag: iPad, checks/More_iPadOS.swift)
 # On Apple's simulator the same inputs are: notifyutil -p com.apple.UIKit.SimulatorShake (simctl spawn), devicectl
 # device orientation set, notifyutil -s com.apple.BiometricKit.enrollmentChanged 1 + notifyutil -p
 # com.apple.BiometricKit_Sim.pearl.match (ref-mac.sh BIOMETRIC=1), an Indigo game controller message (SimulatorKit IndigoHIDMessageForGameControllerEvent) and
@@ -22,9 +22,9 @@ build=; want=
 for a in "$@"; do case $a in --no-build) build=--no-build ;; *) want="$want $a" ;; esac; done
 rt=$(cat "$X86SIM_DEVICE/runtime" 2>/dev/null); plat=${rt%%-*}
 case $plat in
-	ios) all="shake orientation biometric bioitem gamepad memwarn push tracking clip ctxmenu swipe sdrag ncontent cvmenu pencil locbutton fpauth widget gckey health photopick control routepick"
+	ios) all="shake orientation biometric bioitem gamepad memwarn push tracking clip ctxmenu swipe sdrag ncontent cvmenu pencil locbutton fpauth widget gckey health photopick control routepick climited sphotopick"
 		case $(cat "$X86SIM_DEVICE/model" 2>/dev/null) in iPad*) all="$all pointer keyboard drag gcmouse" ;; esac ;; xros) all="shake biometric bioitem gamepad memwarn tracking push gckey" ;; tvos) all="gamepad memwarn tracking gckey" ;;
-	watchos) all="lifecycle locbutton swipe push wtoolbar whealth wphotopick" ;;
+	watchos) all="lifecycle locbutton swipe push wtoolbar whealth wphotopick wcontrol" ;;
 	*) echo "inputs: no input checks for $plat" >&2; exit 0 ;;
 esac
 xs() { "$X86SIM_ROOT/cli/x86sim" "$@"; }
@@ -153,6 +153,25 @@ for k in ${want:-$all}; do
 			stroke 0.5 0.85 0.5 0.25 0; nap 1.5; stroke 0.5 0.85 0.5 0.25 0; nap 1.5; press 0.5 0.74 0.08; } ; undo() { :; } ;;
 		# (P25, watchOS) a tap where the picker's first photo would be (it shows "Unable to Load Photos in Simulator")
 		wphotopick) id=func:_PhotosUI_SwiftUI.input-watch-picker-transferable; send() { press 0.25 0.4 0.08; } ; undo() { :; } ;;
+		# (P30) Contacts' limited access: run.sh writes the app's kTCCServiceAddressBook row limited (auth_value 3, as the
+		# limited-access prompt does; SDKCOV_CONTACTS_AUTH) before the launch (iOS ends an app whose access is reduced while
+		# it runs; ref-mac.sh CLIMITED=1), full again afterwards
+		climited) id=func:Contacts.input-limited-access; pre() { export SDKCOV_CONTACTS_AUTH=3; } ; send() { :; }
+			undo() { unset SDKCOV_CONTACTS_AUTH; sqlite3 "$X86SIM_DEVICE/data/Library/TCC/TCC.db" "update access set auth_value = 2 where service = 'kTCCServiceAddressBook' and client = 'com.x86sim.test.sdkcov'"; } ;;
+		# (P30) the SwiftUI photosPicker sheet's first grid cell (one item: picked at once; Apple: ref-mac.sh INPUT='tap 0.17 0.22')
+		sphotopick) id=func:_PhotosUI_SwiftUI.input-photos-picker-transferable; send() { press 0.17 0.22 0.08; } ; undo() { :; } ;;
+		# (P30, watchOS 46 mm) the sdkcov toggle placed in Control Center before the app starts (pre: the side button, the
+		# Digital Crown to the end, Edit, +, the gallery scrolled to "All Controls", sdkcov, its control, Done), then, while
+		# the check waits, Control Center opened, scrolled to the end and the control (after Accessibility) tapped
+		wcontrol) id=func:WidgetKit.input-watch-placed-toggle
+			ccend() { xs button side; nap 4; for i in 1 2 3 4; do xs crown 200; nap 1; done; nap 2; }
+			pre() { xs home; nap 2; ccend; press 0.5 0.875 0.08; nap 4; press 0.155 0.145 0.08; nap 8
+				for i in 1 2 3 4 5 6 7 8; do xs crown 300; nap 2; done; press 0.5 0.505 0.08; nap 20; press 0.28 0.37 0.08; nap 6
+				press 0.5 0.875 0.08; nap 3; xs home; nap 2; }
+			send() { [ -e "$OUT/wcontrol-sent" ] && return
+				f=$(find "$X86SIM_DEVICE"/data/tmp -name 'sdkcov-*.err' -newer "$OUT/run.log" 2>/dev/null | head -1)
+				grep -qs "X86TEST sdkcov only " "$f" || return; nap 20; touch "$OUT/wcontrol-sent"
+				ccend; press 0.72 0.63 0.08; nap 3; xs home; } ; undo() { :; } ;;
 		*) echo "inputs: unknown check $k" >&2; exit 2 ;;
 	esac
 	# per device: two devices of one platform don't share (and delete) each other's OUT
