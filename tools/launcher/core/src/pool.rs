@@ -388,12 +388,14 @@ fn ready(s: Option<&instance::Summary>) -> bool {
     s.is_some_and(|s| s.state == "running" && s.home && !s.hung && s.responsive != Some(false) && s.input.as_deref().is_none_or(|i| i == "ready" || i.starts_with("none:")))
 }
 
-/// Free members whose SpringBoard stopped answering (instance::Summary::hung) are restarted. Under the lock.
+/// Free members whose SpringBoard stopped answering, or whose backboardd is stuck (instance::Summary::hung), are reset:
+/// the stuck service restarted through the phone's launchd (crate::recover), the phone itself when that fails
+/// (reset_member). Under the lock.
 fn recycle_hung(st: &mut State, lv: &BTreeMap<String, instance::Summary>) {
     let hung: Vec<String> = st.members.values().filter(|m| m.state == "free" && lv.get(&m.id).is_some_and(|s| s.hung)).map(|m| m.id.clone()).collect();
     for id in hung {
         let why = format!("SpringBoard does not answer ({})", lv[&id].hung_reason);
-        if let Err(e) = spawn_reset(st, &id, "restart", &why) {
+        if let Err(e) = spawn_reset(st, &id, "apps", &why) {
             st.members.get_mut(&id).unwrap().note = format!("{why}; restart failed to start: {e:#}");
         }
     }
@@ -1602,6 +1604,19 @@ pub fn renew(pool: &str, phone: &str, ttl_s: u64) -> Result<u64> {
 /// `pool prune` / `pool up` deal with it.
 pub fn reset_worker(pool: &str, id: &str, mode: &str, apps_at_take: &[String], watch_apps_at_take: &[String]) -> Result<()> {
     let r = reset_member(pool, id, mode, apps_at_take, watch_apps_at_take);
+    // a phone just back from a restarted service (or Home pressed) may take a moment to answer: frozen only once it
+    // is ready (freeze_idle), so it is given that moment here, outside the lock
+    if r.is_ok() {
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_secs(30) {
+            let s = instance::by_id(id).and_then(|i| instance::readiness(vec![i], true).pop());
+            // (one a clean reset left off has nothing to wait for)
+            if s.as_ref().is_none_or(|s| s.state == "off") || ready(s.as_ref()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
     // settled here, under the lock a take waits on (reap does it for a worker that was killed)
     with_state(pool, |st| {
         if let Some(m) = st.members.get_mut(id) {
@@ -1735,11 +1750,26 @@ fn reset_member(pool: &str, id: &str, mode: &str, apps_at_take: &[String], watch
     // probe: restart and erase already replace the boot, clean waits for off.
     let phone = if mode == "clean" { None } else { instance::readiness(vec![inst.clone()], mode == "apps").pop() };
     let mut up = phone.as_ref().is_some_and(|s| s.state != "off");
-    let hung = phone.is_some_and(|s| s.hung);
-    if hung {
-        say("SpringBoard does not answer: restarting");
-    }
-    let mode = if hung && mode == "apps" { "restart" } else { mode };
+    // a stuck backboardd or SpringBoard is restarted through the phone's launchd first (crate::recover: seconds, the
+    // phone stays booted); the phone is restarted only when that does not bring it back
+    let stuck = phone.filter(|s| s.hung).map(|s| s.hung_reason);
+    let recovered = match &stuck {
+        Some(why) if mode == "apps" => {
+            say(&format!("stuck ({why}): restarting the service through its launchd"));
+            match crate::recover::recover(&inst, None, Duration::from_secs(120)) {
+                Ok(r) => {
+                    say(&format!("{} restarted: back in {:.1} s", r.restarted.as_deref().unwrap_or("nothing"), r.back_in_ms as f64 / 1000.0));
+                    true
+                }
+                Err(e) => {
+                    say(&format!("{e:#}: restarting the phone"));
+                    false
+                }
+            }
+        }
+        _ => false,
+    };
+    let mode = if stuck.is_some() && !recovered && mode == "apps" { "restart" } else { mode };
     // a reset of a running phone keeps its device slot while it is off (erase); one that is off already (its room went
     // to a waiter) has none and waits for one as any boot does
     if up {

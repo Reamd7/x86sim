@@ -141,6 +141,13 @@ pub fn has_backboardd(procs: &[Proc]) -> bool {
     procs.iter().any(|p| p.comm == "backboardd")
 }
 
+/// Of a running phone's processes: is its backboardd stopped (SIGSTOP: state T)? It is alive, so launchd_sim starts
+/// no other, its SpringBoard answers and indigohid still says the input is up, while the screen and every touch are dead
+/// (crate::recover restarts it). A debugger's stop (state t) is someone's on purpose: not counted.
+pub fn backboardd_stopped(procs: &[Proc]) -> bool {
+    procs.iter().filter(|p| p.comm == "backboardd").any(|p| crate::boot::proc::Proc(p.pid).status("State").is_some_and(|s| s.starts_with('T')))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

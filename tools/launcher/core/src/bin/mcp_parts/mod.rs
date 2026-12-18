@@ -132,6 +132,8 @@ fn tools() -> Value {
         {"name": "sim_resume", "description": "Resume a device paused by sim_pause.", "inputSchema": {"type": "object", "properties": {"phone": phone}}},
         {"name": "sim_restart", "description": "Restart a device (stop, then start with its current features and the pre-translated code). Returns at once; poll phones_list.",
          "inputSchema": {"type": "object", "properties": {"phone": phone}}},
+        {"name": "sim_recover", "description": "Bring back a booted device whose backboardd or SpringBoard is stuck (phones_list: hung, unresponsive, backboardd stopped or gone, input not registered) without a reboot: the stuck service is restarted through the device's own launchd (launchctl kickstart -k, as on a Mac; backboardd's restart restarts SpringBoard too, and open apps close). Returns once SpringBoard answers and the input is up (up to wait_s, default 120); other tools on the device wait for it meanwhile. A device that answers is left alone unless service is given. Fails when the device's launchd does not answer: then sim_restart.",
+         "inputSchema": {"type": "object", "properties": {"phone": phone, "service": {"type": "string", "enum": ["auto", "backboardd", "springboard"], "description": "what to restart (default auto: what the checks find stuck)"}, "wait_s": {"type": "integer"}}}},
         {"name": "app_install", "description": "Install an iOS Simulator app (.app bundle built for arm64 iphonesimulator) on a running device, as simctl install: installd installs it and the home screen shows its icon. Returns the bundle id.",
          "inputSchema": {"type": "object", "properties": {"phone": phone, "path": {"type": "string", "description": "the .app directory on this machine"}}, "required": ["path"]}},
         {"name": "app_uninstall", "description": "Uninstall an app from a running device (simctl uninstall).",
@@ -371,8 +373,12 @@ fn call(name: &str, a: &Value) -> anyhow::Result<Answer> {
     // 2 min, app_list and app_state 70 s each) before failing; say it is off at once instead
     if NEEDS_RUNNING.contains(&name) {
         let cfg = aot::Paths::new(&aot::Paths::default_jc()).load_config();
-        if let Some(off) = phone_of(a, &cfg).ok().and_then(|i| ax::device_off(&i)) {
-            anyhow::bail!("{name}: {off}");
+        if let Ok(i) = phone_of(a, &cfg) {
+            if let Some(off) = ax::device_off(&i) {
+                anyhow::bail!("{name}: {off}");
+            }
+            // its backboardd or SpringBoard being restarted (sim_recover, the pool): acted on once they are back
+            x86sim_core::recover::wait_done(&i);
         }
     }
     let r = call_json(name, a);
@@ -722,6 +728,13 @@ fn call_json(name: &str, a: &Value) -> anyhow::Result<Answer> {
             json!({"phone": inst.name, "memory_warning": true})
         }
         "sim_pause" => json!({"phone": inst.name, "paused": true, "changed": x86sim_core::pause::pause(&inst)?}),
+        "sim_recover" => {
+            let want = match a["service"].as_str().unwrap_or("auto") {
+                "auto" | "" => None,
+                s => Some(x86sim_core::recover::Service::parse(s).ok_or_else(|| anyhow::anyhow!("service: auto, backboardd or springboard, not {s:?}"))?),
+            };
+            serde_json::to_value(x86sim_core::recover::recover(&inst, want, std::time::Duration::from_secs(a["wait_s"].as_u64().unwrap_or(120).clamp(10, 900)))?)?
+        }
         "sim_resume" => json!({"phone": inst.name, "paused": false, "changed": x86sim_core::pause::resume(&inst)?}),
         "sim_stop" => {
             sim::stop(&device)?;
@@ -909,7 +922,7 @@ const READ_ONLY: &[&str] = &[
 
 fn annotate(tools: &mut Value) {
     const DESTRUCTIVE: &[&str] = &[
-        "sim_delete", "sim_erase", "runtime_delete", "app_uninstall", "sim_keychain_reset", "sim_stop", "sim_restart", "app_terminate", "sim_unpair",
+        "sim_delete", "sim_erase", "runtime_delete", "app_uninstall", "sim_keychain_reset", "sim_stop", "sim_restart", "sim_recover", "app_terminate", "sim_unpair",
         "share_stop", "phone_release", "sim_upgrade", "net_mock", "debug_stop", "dev_setup_cancel", "sim_saved",
     ];
     const IDEMPOTENT: &[&str] = &[

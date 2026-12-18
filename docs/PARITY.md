@@ -171,6 +171,7 @@ benchmarks. Full table, diagnosis and perf ratios: [tests/web/webcov/COVERAGE.md
 | An app's network traffic | `x86sim net`, MCP `net_capture` / `net_log` / `net_request` / `net_mock`: URLSession requests with headers, bodies and timings, mock answers and failures, no proxy ([protocols/NET.md](protocols/NET.md)) | better: simctl has none (Instruments' network template not compared) |
 | MCP server | `x86sim mcp`, over 120 tools | unverified against what Xcode 27 ships for agents |
 | Device pool with leases | `x86sim pool`, MCP `phone_take` / `phone_release` | better |
+| A stuck backboardd or SpringBoard | detected (`hung`: SpringBoard silent, backboardd gone or stopped, input lost) and brought back without a reboot: `x86sim recover`, MCP `sim_recover`, and the pool for its hung members restart the service through the device's launchd (`launchctl kickstart -k`); a crashed one launchd_sim restarts by itself, as on a Mac | better: on a Mac a stuck (not crashed) one stays stuck until `simctl spawn booted launchctl kickstart -k ...` by hand or a reboot |
 | Build-install-launch in one call | `x86sim dev run`, MCP `dev_run` | close to `xcodebuild` + `simctl` |
 | Watch or drive a device from a browser, share it | `x86sim serve`, MCP `share_*`, Tailscale / cloudflared | better: Apple has no browser streaming |
 

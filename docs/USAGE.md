@@ -363,8 +363,10 @@ does the same).
   background, one image per batch of installs ([ARCHITECTURE.md](ARCHITECTURE.md#pre-translation-toolslauncher-x86sim-aot),
   `X86SIM_APP_AOT`).
 - **Hung devices**: a device whose SpringBoard stops answering (its simax reader, asked on SpringBoard's main
-  thread, silent for 3 checks in a row over 10 s or more) shows `hung` in `pool status` and `"hung": true` in MCP
-  `phones_list`; it is not handed out, and a free one is restarted (an `apps` reset of a hung device restarts it).
+  thread, silent for 3 checks in a row over 10 s or more), or whose backboardd is gone or stopped, shows `hung` in
+  `pool status` and `"hung": true` in MCP `phones_list`; it is not handed out. A free one, and one an `apps` reset
+  finds hung, is recovered as `x86sim recover` does (the stuck service restarted through the device's launchd, about
+  20 s); only when that fails is the device restarted.
 - **Input**: a device counts as booted only once its input answers too (host/indigohid's socket with backboardd's
   SimulatorHID registered, Apple's or x86Sim's own; `x86sim wait home` waits for it as well) and its app list
   (host/openurl's listapps) answers once: `x86sim wait home|app` and the pool's waits return only then. The boot

@@ -142,8 +142,12 @@ formats and what capture changes for an app: [protocols/NET.md](protocols/NET.md
 
 `phones_list` lists every device with its state, whether it reached the home screen, whether it hangs, and the GPU
 it renders on (`gpu_name`). At the home screen it also gives `input` ("ready", or why touches can't arrive) and
-`backboardd` (running or not); a device whose input socket is down or whose backboardd is gone is `unresponsive`,
-with the reason in `hung_reason`. A device the kernel's OOM killer hit has `oom`: off, "lost at <time>: the host ran
+`backboardd` (running or not); a device whose input socket is down or whose backboardd is gone or stopped is
+`unresponsive`, with the reason in `hung_reason`. `sim_recover` brings such a device (or one whose SpringBoard hangs)
+back without a reboot: the stuck backboardd or SpringBoard is restarted through the device's own launchd (`launchctl
+kickstart -k`, as `xcrun simctl spawn booted launchctl kickstart -k user/foreground/com.apple.backboardd` on a Mac;
+open apps close), and it returns once SpringBoard answers and touches arrive, about 20 s. Other tools on that device
+wait for it meanwhile instead of failing. When it fails, `sim_restart`. A device the kernel's OOM killer hit has `oom`: off, "lost at <time>: the host ran
 out of memory: the kernel's OOM killer killed its darlingserver ..." (also the error of every tool that finds it off);
 running, what was killed (an app's `app_state` last exit says so when it was that app). `sim_add_device` / `sim_delete` create and delete devices, `sim_gpu` lists the host's
 GPUs and sets a device's, `sim_translator` a device's translator settings (per program; [DEBUGGING.md](DEBUGGING.md#translator-settings-per-device)). `app_state` says what an app is doing (running, pid, foreground / background / suspended / not responding,
@@ -274,7 +278,7 @@ their recent calls.
 
 | Group | Tools |
 |---|---|
-| Devices | `phones_list` (`sim_status` is the same), `sim_devices`, `sim_add_device`, `sim_delete`, `sim_start`, `sim_stop`, `sim_restart`, `sim_pause` / `sim_resume` (freeze a running device: no CPU, its memory kept; resumes at once), `sim_limits` (host limits and a device's caps, docs/LIMITS.md), `sim_processes` (a device's processes, as `x86sim ps`), `host_check` (can devices run on this computer, as `x86sim check`), `runtime_delete`, `aot_status` |
+| Devices | `phones_list` (`sim_status` is the same), `sim_devices`, `sim_add_device`, `sim_delete`, `sim_start`, `sim_stop`, `sim_restart`, `sim_recover` (a stuck backboardd or SpringBoard restarted through the device's launchd, no reboot), `sim_pause` / `sim_resume` (freeze a running device: no CPU, its memory kept; resumes at once), `sim_limits` (host limits and a device's caps, docs/LIMITS.md), `sim_processes` (a device's processes, as `x86sim ps`), `host_check` (can devices run on this computer, as `x86sim check`), `runtime_delete`, `aot_status` |
 | Feature sets | `features_list`, `feature_get`, `feature_set`, `features_preset` |
 | Apps | `app_install` (simulator or device builds), `app_uninstall`, `app_launch` (with `args` and `env`), `app_terminate`, `app_list`, `app_state`, `app_logs` (crash report, abort reason, the translator log's tail of the newest run with `translator` lines and a `filter`, os_log) |
 | Tests | `xctest_run` (XCTest / XCUITest: an `.xctestrun` or bundles; per-test results, see [Tests](TESTING.md#tests-xctest-xcuitest)) |

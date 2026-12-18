@@ -125,6 +125,8 @@ pub mod ring;
 /// Web Inspector: Safari and WKWebView pages over webinspectord (RWI)
 pub mod rwi;
 pub mod repath;
+/// A booted phone's stuck backboardd or SpringBoard restarted through its own launchd (x86sim recover, sim_recover)
+pub mod recover;
 pub mod rtdelete;
 pub mod runtimefetch;
 pub mod rundir;

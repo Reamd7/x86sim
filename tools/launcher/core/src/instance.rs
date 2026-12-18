@@ -689,6 +689,8 @@ fn summaries_for(insts: Vec<Instance>, sample_ms: u64, probe: bool, poll: Poll<'
                 None
             } else if bbd == Some(false) {
                 Some("backboardd is not running (the screen and input are dead)".to_string())
+            } else if bbd == Some(true) && crate::health::backboardd_stopped(&s.procs) {
+                Some("backboardd is stopped (SIGSTOP): the screen and input are dead".to_string())
             } else {
                 input
                     .as_ref()
