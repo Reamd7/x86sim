@@ -799,13 +799,14 @@ fn discard(id: &str, log: &mut dyn FnMut(&str)) -> Result<()> {
 
 // ---- boot helpers ----
 
-/// At its home screen, it answers: its input is up (or it has none by design), its SpringBoard is not silent and its
-/// app list answers within `max` (#443)
+/// At its home screen, it answers: its input is up (or it has none by design), its SpringBoard is not silent, its
+/// app list answers within `max` (#443) and SpringBoard's accessibility names its icons (a tap on one by name works)
 fn answers(inst: &Instance, s: &instance::Status, max: Duration) -> bool {
     let input = crate::health::input(inst);
     (input.ready() || matches!(input, crate::health::InputState::None(_)))
         && s.boot_time.is_none_or(|b| crate::liveness::check(inst, b).responsive != Some(false))
         && crate::health::apps_answer(inst, max)
+        && crate::health::icons_answer(inst, max)
 }
 
 /// Waits until the phone is running, at its home screen and answering (restarting a stalled first boot once). A boot

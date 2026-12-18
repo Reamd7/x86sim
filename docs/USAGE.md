@@ -367,7 +367,9 @@ does the same).
   `phones_list`; it is not handed out, and a free one is restarted (an `apps` reset of a hung device restarts it).
 - **Input**: a device counts as booted only once its input answers too (host/indigohid's socket with backboardd's
   SimulatorHID registered, Apple's or x86Sim's own; `x86sim wait home` waits for it as well) and its app list
-  (host/openurl's listapps) answers once: `x86sim wait home|app` and the pool's waits return only then. The boot
+  (host/openurl's listapps) answers once: `x86sim wait home|app` and the pool's waits return only then. At the home
+  screen they also wait until SpringBoard's accessibility names its icons (its first request turns accessibility on,
+  as a first `snapshot` does), so a `tap` on an icon by name works at once. The boot
   watch restarts a device whose input has not come up 60 s after its home screen (`A64_INPUT_WAIT`), once per 10 minutes.
 - **Fast creation**: members are clones of `<pool>-template`, a device of the pool's model booted once and stopped,
   copied with `cp --reflink=auto` (instant and sharing disk on btrfs / XFS) and given their own paths and UDID. A

@@ -5,8 +5,8 @@ Devices
                        can a phone run on this machine, what is missing: processor, kernel, memory, disk, Vulkan and
                        the GPU a phone gets, Darling (no-root mode or setuid), systemd user manager, runtimes and their
                        pre-translated image, each device (booted, SpringBoard answering); exit 1 when something fails
-  wait [home|app] [s]  wait for the home screen (or an app page) on the framebuffer, then for its input (home) and
-                       one answer of its app list
+  wait [home|app] [s]  wait for the home screen (or an app page) on the framebuffer, then for its input (home),
+                       one answer of its app list and SpringBoard's accessibility naming its icons (home)
   device models|list   arm64 device models (iPhone, iPad, Apple TV, Apple Watch) / devices (var/device-a64*)
   device create --model "iPhone 17 Pro" [name]
                        new arm64 device of that model (var/device-a64-<name>); boot it with A64_DEVICE=<dir>. An Apple TV

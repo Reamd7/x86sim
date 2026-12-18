@@ -136,6 +136,49 @@ pub fn apps_answer(inst: &Instance, max: Duration) -> bool {
         || crate::simctl::request(&crate::simctl::Dev::new(&inst.dir), "listapps", serde_json::json!({}), max.as_secs().max(1)).is_ok_and(|r| r["ok"] == true)
 }
 
+/// Whether SpringBoard's accessibility names the home screen's icons within `max`: what a tap on an icon by name right
+/// after the home screen needs. The first request turns accessibility on in SpringBoard, as a phone's first snapshot
+/// does, and its icons have labels once its accessibility bundles are in: about 1 s on an idle phone, several while a
+/// fresh boot settles (a tap right after `wait home` found no icon "Safari" in 5 of 6 boots). Asked again every half
+/// second until then. An iPhone or iPad only (an Apple TV's or a watch's home screen is another process); a phone whose
+/// SpringBoard has no reader (host/simax not loaded) has nothing to wait for.
+pub fn icons_answer(inst: &Instance, max: Duration) -> bool {
+    if inst.platform != "ios" {
+        return true;
+    }
+    let end = Instant::now() + max;
+    loop {
+        let eps = crate::ax::endpoints(inst);
+        if eps.is_empty() {
+            return true;
+        }
+        // its reader's .fg marker names it while it is on screen
+        if let Some(sb) = eps.into_iter().find(|e| e.fg && crate::ax::fg_bundle(&e.sock) == "com.apple.springboard") {
+            let left = end.saturating_duration_since(Instant::now());
+            let req = serde_json::json!({"op": "tree", "fg": true});
+            if let Ok(Some(v)) = crate::ax::ask(&sb.sock, &req, left.clamp(Duration::from_secs(1), Duration::from_secs(5))) {
+                if labelled_icons(&v) > 0 {
+                    return true;
+                }
+            }
+        }
+        if Instant::now() + Duration::from_millis(500) >= end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// SpringBoard's home screen icons that have a name in a simax `tree` answer
+fn labelled_icons(v: &serde_json::Value) -> usize {
+    v["elements"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| e["class"].as_str().is_some_and(|c| c.ends_with("IconView")) && e["label"].as_str().is_some_and(|l| !l.is_empty()))
+        .count()
+}
+
 /// Of a running phone's processes: is backboardd there?
 pub fn has_backboardd(procs: &[Proc]) -> bool {
     procs.iter().any(|p| p.comm == "backboardd")
@@ -189,6 +232,17 @@ mod tests {
         std::fs::write(&log, "1 indigohid: iPhone (iOS)\n2 SimulatorHID registered (port 0xc03)\n3 send to SimulatorHID: 0x10000003\n4 no SimulatorHID registered: message dropped\n").unwrap();
         assert!(!log_says_registered(&log));
         std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn icons_with_names() {
+        // SpringBoard before its accessibility bundles: icons without labels are not in the answer at all (simax
+        // leaves out elements with nothing to say), the page dots are
+        let before = serde_json::json!({"elements": [{"role": "adjustable", "class": "SBIconListPageControl", "value": "page 1 of 2"}]});
+        assert_eq!(labelled_icons(&before), 0);
+        let after = serde_json::json!({"elements": [{"role": "icon", "class": "SBIconView", "label": "Safari"}, {"role": "icon", "class": "SBFolderIconView", "label": ""}]});
+        assert_eq!(labelled_icons(&after), 1);
+        assert_eq!(labelled_icons(&serde_json::json!({"error": "busy"})), 0);
     }
 
     #[test]

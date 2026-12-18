@@ -106,7 +106,10 @@ Settings, about 15 ms on the home screen, and 25-35 ms for a long web page (abou
 **First snapshot.** A phone's first snapshot turns accessibility on, and SpringBoard then loads about 140
 accessibility bundles before its icons have labels. That snapshot waits for them and comes complete in about
 0.7-1.0 s on an iPhone 17 Pro. Later ones are warm, also after the phone has idled for minutes, and so is the first
-snapshot of an app launched afterwards (about 0.1 s: it loads the bundles at launch). In Apple's simulator, turning
+snapshot of an app launched afterwards (about 0.1 s: it loads the bundles at launch). `x86sim wait home` and the
+pool's waits (`phone_take`, `pool up`) return only once SpringBoard names its icons, so on a phone they call ready the
+first `tap "Safari"` finds its icon at once (right after the home screen it did not in 5 of 6 boots: a fresh
+boot's SpringBoard took longer than the first snapshot waits for its bundles). In Apple's simulator, turning
 accessibility on in a fresh Settings takes about 0.4 s natively before its labels are there. `tests/ax/axfirst_e2e.py`
 measures all of this on a phone of your own.
 
