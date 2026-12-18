@@ -91,7 +91,7 @@ app in front (UIKit, SwiftUI), web content (DOM), SpringBoard alerts, the home s
 
 ```sh
 x86sim --phone qa tap @e17                    # by ref
-x86sim --phone qa tap "General"               # by label: exact, then prefix, then substring; alerts win
+x86sim --phone qa tap "General"               # by label or identifier exactly, then prefix, then substring; alerts win
 x86sim --phone qa tap id:com.apple.settings.general
 x86sim --phone qa find "Wi"                   # what a target would match, best first (no action)
 x86sim --phone qa type "me@example.com" --submit      # into the focused field; --clear empties it first

@@ -47,9 +47,11 @@ status bar: 2:23 AM | Cellular: No signal | 100% battery power: Not charging
   - **Nothing changed**: when the screen after an action has the same `rev` as the last screen this MCP session
     answered with on that phone (from `snapshot`, an action, `wait_for`, `wait` or `screenshot marks`), the answer is
     the action's line and "The screen did not change." instead of the same snapshot again.
-- **Targets**: a ref (`@e3`), an accessibility identifier (`id:com.apple.settings.general`), label text (exact,
-  then prefix, then substring, with an alert over the app before the app beneath it), or `x`/`y` in points. An
-  element the app has loaded but scrolled out of view is scrolled into view before it is tapped.
+- **Targets**: a ref (`@e3`), an accessibility identifier (`id:com.apple.settings.general`), label text (a label or
+  identifier exactly, as XCUITest's queries match, then a label's prefix, then a part of it; an alert over the app
+  before the app beneath it, the status bar last), or `x`/`y` in points. An element with no label is named only by its
+  identifier, never by its value (the status bar's Wi-Fi icon, value "3 of 3 Wi-Fi bars", is not `Wi-Fi`). An element
+  the app has loaded but scrolled out of view is scrolled into view before it is tapped.
 - **Typing** inserts text into the focused field as the software keyboard does, so any characters work (`clear`
   empties the field first, `submit` presses return). `keys=true` presses hardware keys instead.
 - **Holding a key**: `key` presses a hardware key; `hold_ms` holds it that long, `action=down` holds it until

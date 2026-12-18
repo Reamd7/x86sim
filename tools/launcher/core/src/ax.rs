@@ -1256,7 +1256,8 @@ pub fn last(inst: &Instance) -> Option<Snapshot> {
 // Finding elements
 
 /// What an agent names: `@e3` / `e3` (a ref), `id:xyz` (an accessibility identifier), `x,y` / `x y` (a point), or
-/// text (a label: exact, then prefix, then substring, case-insensitive; also matches values and identifiers), or
+/// text (a label or an identifier exactly, then a label's prefix, then substring, case-insensitive; a labelled
+/// element's value too; an element with no label only by its identifier: find_all_q), or
 /// `<role>:text` (`icon:Siri`, `button:"Save"`, `control:Siri`): text matched only by elements of that role
 pub enum Target {
     Ref(String),
@@ -1370,7 +1371,12 @@ pub fn find_all<'a>(snap: &'a Snapshot, target: &Target) -> Vec<&'a El> {
     find_all_q(snap, target, u8::MAX)
 }
 
-/// find_all, text matches no worse than `worst` (0 exact label, 1 exact id / value, 2 label prefix, 3 substring)
+/// find_all, text matches no worse than `worst` (0 exact label, 1 exact id / value, 2 label prefix, 3 substring).
+///
+/// Text names an element by its label or its identifier, exactly first, as XCUITest's queries do. An element with no
+/// label is named only by its identifier, exactly: its value is a state, not a name (the status bar's Wi-Fi icon says
+/// "SSID, 3 of 3 Wi-Fi bars" and has no label: `Wi-Fi` is not it). The status bar and SpringBoard's window chrome come
+/// after everything else on screen.
 pub fn find_all_q<'a>(snap: &'a Snapshot, target: &Target, worst: u8) -> Vec<&'a El> {
     let mut v: Vec<(u8, bool, &El)> = Vec::new();
     // the label exactly as written, case and all: "Sign Up" is the button scrolled out of view, not the title "Sign
@@ -1390,11 +1396,15 @@ pub fn find_all_q<'a>(snap: &'a Snapshot, target: &Target, worst: u8) -> Vec<&'a
                 let l = fold(e.label.as_deref().unwrap_or(""));
                 let val = fold(e.value.as_deref().unwrap_or(""));
                 let id = fold(e.id.as_deref().unwrap_or(""));
-                if l == t {
+                if !l.is_empty() && l == t {
                     Some(0)
-                } else if id == t || val == t {
+                } else if !id.is_empty() && id == t {
                     Some(1)
-                } else if !l.is_empty() && holds_at(&l, t, true) {
+                } else if l.is_empty() {
+                    None
+                } else if val == t {
+                    Some(1)
+                } else if holds_at(&l, t, true) {
                     Some(2)
                 } else if holds_at(&l, t, false) {
                     Some(3)
@@ -1415,9 +1425,11 @@ pub fn find_all_q<'a>(snap: &'a Snapshot, target: &Target, worst: u8) -> Vec<&'a
     }
     // the front-most app's element wins a tie (iPadOS: two windows with a Back button each)
     let front_rank = |app: &str| snap.front.iter().position(|f| f == app).unwrap_or(usize::MAX);
+    // chrome last: the status bar and the windows' controls are not what an app's word names
+    let chrome = |e: &El| matches!(e.layer.as_str(), "status" | "window");
     // among the good matches (the label, an id or value), controls before plain text: a stray "Siri" text is not the
     // Siri icon
-    v.sort_by_key(|(q, exact_case, e)| (!*exact_case, e.offscreen || e.covered, *q >= 2, !actionable(&e.role), layer_rank(&e.layer), *q, front_rank(&e.app), e.role == "webview"));
+    v.sort_by_key(|(q, exact_case, e)| (chrome(e), !*exact_case, e.offscreen || e.covered, *q >= 2, !actionable(&e.role), layer_rank(&e.layer), *q, front_rank(&e.app), e.role == "webview"));
     v.into_iter().map(|x| x.2).collect()
 }
 
@@ -1925,8 +1937,10 @@ pub fn tap(inst: &Instance, target: &str, hold_ms: u64, after: After) -> Result<
     if inst.platform == "xros" {
         return xr_activate(inst, target, hold_ms, after);
     }
-    let (x, y, what, before, sp) = match parse_target(target) {
-        Target::Point(x, y) => (x, y, format!("({x:.0},{y:.0})"), last(inst), front_space(inst)),
+    // an app's icon on the home screen or in the dock (not an icon in an app, nor the status bar's): it opens an app
+    let app_icon = |e: &El| e.role == "icon" && e.layer == "home";
+    let (x, y, what, before, sp, opens_app) = match parse_target(target) {
+        Target::Point(x, y) => (x, y, format!("({x:.0},{y:.0})"), last(inst), front_space(inst), false),
         _ => {
             let (mut e, mut snap) = resolve_soon(inst, target)?;
             if !e.offscreen && in_the_edge(&e, &snap) {
@@ -1948,14 +1962,14 @@ pub fn tap(inst: &Instance, target: &str, hold_ms: u64, after: After) -> Result<
             }
             let sp = snap.space_of(&e);
             let (x, y) = e.tap_point(sp.size);
-            (x, y, e.brief(), Some(snap), sp)
+            (x, y, e.brief(), Some(snap), sp, app_icon(&e))
         }
     };
     anyhow::ensure!(simhid_up(inst), "{}: its touch input (simhid.sock) does not answer (is the device still starting?)", inst.name);
     touch_at(inst, sp, x, y, hold_ms);
     let verb = if hold_ms >= 500 { "long-pressed" } else { "tapped" };
     let mut did = format!("{verb} {what} at ({x:.0},{y:.0})");
-    if hold_ms < 500 && what.contains(" icon ") && after != After::None {
+    if hold_ms < 500 && opens_app && after != After::None {
         // an app icon: the answer is the app, once it is in front (its first frames can take seconds to come). On a
         // phone just booted the home screen can still be settling (icons flying in, a page laid out again) and the
         // touch lands between icons: when nothing opened, the icon is looked up again and tapped once more.
@@ -1969,7 +1983,7 @@ pub fn tap(inst: &Instance, target: &str, hold_ms: u64, after: After) -> Result<
                     v
                 };
                 let same = before.as_ref().is_some_and(|b| items(b) == items(&snap));
-                if e.role == "icon" && snap.front == front0 && same {
+                if app_icon(&e) && snap.front == front0 && same {
                     let sp = snap.space_of(&e);
                     let (x2, y2) = e.center(sp.size);
                     touch_at(inst, sp, x2, y2, hold_ms);
@@ -3303,6 +3317,45 @@ mod tests {
         let nb = Snapshot { elements: vec![El { layer: "app".into(), ..el("e5", 1, "5", "button", "Apple\u{a0}TV Languages", 10.0) }], ..Default::default() };
         assert_eq!(find(&nb, "apple tv languages").unwrap().r, "e5");
         assert!(find(&snap, "nothing").is_err());
+    }
+
+    #[test]
+    fn text_names_labels_and_identifiers_not_chrome() {
+        // the status bar's Wi-Fi icon as SpringBoard gives it: no label, its state as value and identifier
+        let wifi_icon = El {
+            label: None,
+            value: Some("SSID, 3 of 3 Wi-Fi bars".into()),
+            id: Some("3 of 3 Wi-Fi bars".into()),
+            layer: "status".into(),
+            app: "com.apple.springboard".into(),
+            ..el("e20", 2, "20", "icon", "", 32.0)
+        };
+        let row = |r: &str, label: &str| El { app: "com.apple.Preferences".into(), ..el(r, 1, r, "button", label, 300.0) };
+        let snap = |els: Vec<El>| Snapshot { front: vec!["com.apple.Preferences".into()], elements: els, ..Default::default() };
+        // Settings without a Wi-Fi row: nothing is "Wi-Fi" (the icon's value only mentions it)
+        let s = snap(vec![row("e1", "General"), wifi_icon.clone()]);
+        assert!(find(&s, "Wi-Fi").is_err());
+        assert!(find(&s, "icon:Wi-Fi").is_err());
+        assert!(find_all(&s, &parse_target("bars")).is_empty());
+        // its identifier, exactly, still names it (as an XCUITest query does)
+        assert_eq!(find(&s, "3 of 3 Wi-Fi bars").unwrap().r, "e20");
+        assert_eq!(find(&s, "id:3 of 3 Wi-Fi bars").unwrap().r, "e20");
+        // with the row: the app's row
+        let s = snap(vec![wifi_icon.clone(), row("e2", "Wi-Fi")]);
+        assert_eq!(find(&s, "Wi-Fi").unwrap().r, "e2");
+        // a labelled status bar item that says the word exactly comes after the app's element that starts with it
+        let st = El { label: Some("Wi-Fi".into()), ..wifi_icon.clone() };
+        let s = snap(vec![st, row("e3", "Wi-Fi Calling")]);
+        assert_eq!(find(&s, "Wi-Fi").unwrap().r, "e3");
+        assert_eq!(find_all(&s, &parse_target("Wi-Fi")).len(), 2, "the status bar's is still a match, the last one");
+        // an element with no label: its identifier exactly, never its value
+        let unlabelled = |id: Option<&str>, value: Option<&str>| El { label: None, id: id.map(Into::into), value: value.map(Into::into), ..row("e4", "") };
+        assert_eq!(find(&snap(vec![unlabelled(Some("save"), None)]), "Save").unwrap().r, "e4");
+        assert!(find(&snap(vec![unlabelled(Some("saveButton"), None)]), "save").is_err());
+        assert!(find(&snap(vec![unlabelled(None, Some("Save"))]), "Save").is_err());
+        // a labelled element's value still counts: a slider by its reading
+        let slider = El { value: Some("50%".into()), ..row("e5", "Volume") };
+        assert_eq!(find(&snap(vec![slider]), "50%").unwrap().r, "e5");
     }
 
     fn keyed(r: &str, oid: &str, role: &str, label: &str, key: &str, y: f64, web: bool) -> El {
