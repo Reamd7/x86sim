@@ -59,7 +59,19 @@ W=$(mktemp -d /tmp/sdkcov-ref.XXXXXX); cd "$W"; tar xf - -C "$W"
 exec 3>&1 1>&2
 [ -n "$rt" ] || rt=$(xcrun simctl list runtimes -j | python3 -c "import json,sys; r=[x for x in json.load(sys.stdin)['runtimes'] if x['platform'] in '$rtname'.split(',') and x['isAvailable']]; print(sorted(r, key=lambda x: [int(p) for p in x['version'].split('.')])[-1]['identifier'])")
 dev=$(xcrun simctl create "sdkcov-ref-$name" "$dtype" "$rt") || exit 1
-cleanup() { xcrun simctl shutdown "$dev" >/dev/null 2>&1; xcrun simctl delete "$dev" >/dev/null 2>&1; rm -rf "$W"; }
+# simctl delete can fail (NSCocoaErrorDomain 513: macOS's System Policy denies CoreSimulatorService moving the device's
+# data folder into $TMPDIR/Deleting-<uuid>, which it leaves empty). Then this device's own folder (a UDID, named
+# sdkcov-ref-*, nothing else) is removed as the user, simctl delete run again, and the empty Deleting-* folders it made removed
+gone() { ! xcrun simctl list devices | grep -q "($dev)"; }
+cleanup() { local d=$HOME/Library/Developer/CoreSimulator/Devices/$dev
+	xcrun simctl shutdown "$dev" >/dev/null 2>&1; touch "$W/.del"
+	xcrun simctl delete "$dev" >/dev/null 2>&1 && gone || {
+		[[ $dev =~ ^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$ ]] && xcrun simctl list devices | grep -q "sdkcov-ref-[^ ]* ($dev)" &&
+			rm -rf "$d/data" "$d"
+		xcrun simctl delete "$dev" >/dev/null 2>&1
+		find "${TMPDIR:-/tmp}" -maxdepth 1 -type d -name 'Deleting-*' -empty -newer "$W/.del" -exec rmdir {} + 2>/dev/null
+		gone || echo "ref-mac: simulator $dev (sdkcov-ref-$name) NOT deleted: remove it by hand" >&2; }
+	rm -rf "$W"; }
 trap cleanup EXIT
 echo "ref-mac: $rt on $dev"
 tb=$(date +%s); xcrun simctl boot "$dev" && xcrun simctl bootstatus "$dev" -b >/dev/null
