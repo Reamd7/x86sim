@@ -20,6 +20,8 @@
 # Env PRE='CMD[;CMD...]' (with --only): Indigo commands (as INPUT) sent once after the install, before the app starts,
 #   with SDKCOV_INPUT_WAIT=$WAIT in its launch environment (inputs.sh's pre: e.g. the widget placed on the home screen)
 # Env CLIP=1 (with --only func:AppClip.input-clip-launch): the App Clip launched 10 s in with _XCAppClipURL, as inputs.sh clip
+# Env CLIMITED=1 (with --only func:Contacts.input-limited-access): the app's Contacts access limited before it starts (its
+#   kTCCServiceAddressBook row auth_value 3; reduced while it runs, iOS ends it), with SDKCOV_INPUT_WAIT=$WAIT, as inputs.sh climited
 #   --only   one launch running just the checks whose id contains one of these (as run.sh --only); their results
 #            are printed (the app's stderr is OUT/sdkcov-1.err), no report
 # Env: RUNTIME (simctl runtime id, default the Mac's newest of the platform), DEVTYPE (simctl device type id, default
@@ -51,13 +53,25 @@ APP=${SDKCOV_APPS:-$X86SIM_SCRATCH/apps}/sdkcov-$plat.app
 # the whole run happens on the Mac in one ssh session: the app goes over as a tar on stdin, the results come back
 # (the remote script is an argument: stdin carries the app)
 read -r -d '' REMOTE <<'MAC'
-plat=$1 rtname=$2 dtype=$3 rt=$4 secs=$5 only=$6 name=$7 tracking=${8:-} clip=${9:-} input=${10:-} shots=${11:-} iwait=${12:-40} logpred=${13:-} bio=${14:-} pre=${15:-} PRESHOTS=${16:-}
+plat=$1 rtname=$2 dtype=$3 rt=$4 secs=$5 only=$6 name=$7 tracking=${8:-} clip=${9:-} input=${10:-} shots=${11:-} iwait=${12:-40} logpred=${13:-} bio=${14:-} pre=${15:-} PRESHOTS=${16:-} climited=${17:-}
 set -u
 W=$(mktemp -d /tmp/sdkcov-ref.XXXXXX); cd "$W"; tar xf - -C "$W"
 exec 3>&1 1>&2
 [ -n "$rt" ] || rt=$(xcrun simctl list runtimes -j | python3 -c "import json,sys; r=[x for x in json.load(sys.stdin)['runtimes'] if x['platform'] in '$rtname'.split(',') and x['isAvailable']]; print(sorted(r, key=lambda x: [int(p) for p in x['version'].split('.')])[-1]['identifier'])")
 dev=$(xcrun simctl create "sdkcov-ref-$name" "$dtype" "$rt") || exit 1
-cleanup() { xcrun simctl shutdown "$dev" >/dev/null 2>&1; xcrun simctl delete "$dev" >/dev/null 2>&1; rm -rf "$W"; }
+# simctl delete can fail (NSCocoaErrorDomain 513: macOS's System Policy denies CoreSimulatorService moving the device's
+# data folder into $TMPDIR/Deleting-<uuid>, which it leaves empty). Then this device's own folder (a UDID, named
+# sdkcov-ref-*, nothing else) is removed as the user, simctl delete run again, and the empty Deleting-* folders it made removed
+gone() { ! xcrun simctl list devices | grep -q "($dev)"; }
+cleanup() { local d=$HOME/Library/Developer/CoreSimulator/Devices/$dev
+	xcrun simctl shutdown "$dev" >/dev/null 2>&1; touch "$W/.del"
+	xcrun simctl delete "$dev" >/dev/null 2>&1 && gone || {
+		[[ $dev =~ ^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$ ]] && xcrun simctl list devices | grep -q "sdkcov-ref-[^ ]* ($dev)" &&
+			rm -rf "$d/data" "$d"
+		xcrun simctl delete "$dev" >/dev/null 2>&1
+		find "${TMPDIR:-/tmp}" -maxdepth 1 -type d -name 'Deleting-*' -empty -newer "$W/.del" -exec rmdir {} + 2>/dev/null
+		gone || echo "ref-mac: simulator $dev (sdkcov-ref-$name) NOT deleted: remove it by hand" >&2; }
+	rm -rf "$W"; }
 trap cleanup EXIT
 echo "ref-mac: $rt on $dev"
 tb=$(date +%s); xcrun simctl boot "$dev" && xcrun simctl bootstatus "$dev" -b >/dev/null
@@ -87,6 +101,10 @@ xcrun simctl location "$dev" set 37.3349,-122.0090 >/dev/null 2>&1 || echo "ref-
 for svc in AddressBook Calendar Reminders Microphone MediaLibrary; do sqlite3 "$HOME/Library/Developer/CoreSimulator/Devices/$dev/data/Library/TCC/TCC.db" "insert or replace into access
 	(service, client, client_type, auth_value, auth_reason, auth_version, flags) values
 	('kTCCService$svc', 'com.x86sim.test.sdkcov', 0, 2, 4, 1, 0)" || echo "ref-mac: $svc not pre-granted"; done
+# CLIMITED=1: Contacts access limited instead (auth_value 3, as simctl privacy grant contacts-limited writes it) before the
+# launch, as run.sh SDKCOV_CONTACTS_AUTH=3 (a running app whose access is reduced is ended)
+[ -n "$climited" ] && { sqlite3 "$HOME/Library/Developer/CoreSimulator/Devices/$dev/data/Library/TCC/TCC.db" "update access set auth_value = 3
+	where service = 'kTCCServiceAddressBook' and client = 'com.x86sim.test.sdkcov'" || echo "ref-mac: Contacts access not limited"; }
 # the app's FileProvider extension enabled as on a device whose fileproviderd first starts with the app installed:
 # fileproviderd's one-time LegacyEnabledStateHasBeenMigrated migration enables the extensions present then; one it meets
 # later stays disabled ("Sync is not enabled", -2011) until the user enables it in Files
@@ -103,6 +121,7 @@ fi ;; esac
 	(service, client, client_type, auth_value, auth_reason, auth_version, flags) values
 	('kTCCServiceUserTracking', 'com.x86sim.test.sdkcov', 0, 2, 2, 1, 0)" || echo "ref-mac: tracking not granted"; export SIMCTL_CHILD_SDKCOV_INPUT_WAIT=40; }
 [ -n "$clip" ] && export SIMCTL_CHILD_SDKCOV_INPUT_WAIT=40
+[ -n "$climited" ] && export SIMCTL_CHILD_SDKCOV_INPUT_WAIT=$iwait
 [ -n "$bio" ] && { export SIMCTL_CHILD_SDKCOV_INPUT_WAIT=$iwait; xcrun simctl spawn "$dev" notifyutil -s com.apple.BiometricKit.enrollmentChanged 1 &&
 	xcrun simctl spawn "$dev" notifyutil -p com.apple.BiometricKit.enrollmentChanged || echo "ref-mac: biometrics not enrolled"; }
 if [ -n "$input" ]; then export SIMCTL_CHILD_SDKCOV_INPUT_WAIT=$iwait
@@ -152,7 +171,7 @@ cd "$W" && tar cf - results.txt coverage.json screen.png sdkcov-*.err 2>/dev/nul
 MAC
 DOC=sdkcovDoc-$plat.app; [ -d "$(dirname "$APP")/$DOC" ] || DOC=
 tar cf - -C "$(dirname "$APP")" "$(basename "$APP")" $DOC -C "$S/mac" indigo.m |
-	ssh -o BatchMode=yes "$MAC" "bash -c $(printf '%q' "$REMOTE") ref $plat $rtname $dtype '${RUNTIME:-}' ${SECS:-900} '$only' $name '${TRACKING:-}' '${CLIP:-}' '${INPUT:-}' '${SHOTS:-}' '${WAIT:-40}' $(printf '%q' "${LOGPRED:-}") '${BIOMETRIC:-}' $(printf '%q' "${PRE:-}") '${PRESHOTS:-}'" > "$OUT/ref.tar"
+	ssh -o BatchMode=yes "$MAC" "bash -c $(printf '%q' "$REMOTE") ref $plat $rtname $dtype '${RUNTIME:-}' ${SECS:-900} '$only' $name '${TRACKING:-}' '${CLIP:-}' '${INPUT:-}' '${SHOTS:-}' '${WAIT:-40}' $(printf '%q' "${LOGPRED:-}") '${BIOMETRIC:-}' $(printf '%q' "${PRE:-}") '${PRESHOTS:-}' '${CLIMITED:-}'" > "$OUT/ref.tar"
 (cd "$OUT" && tar xf ref.tar && rm ref.tar)
 if [ -n "$only" ]; then
 	tr -d '\r' < "$OUT/sdkcov-1.err" | grep "^X86TEST" | grep -v -e " only " -e " done " | cut -d' ' -f3-

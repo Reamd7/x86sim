@@ -1,6 +1,7 @@
 // sdkcov widget extension (iOS, watchOS, visionOS: <app>/PlugIns/sdkcovWidget.appex, com.apple.widgetkit-extension):
 // a static widget (TimelineProvider), an App Intent configured widget (WidgetConfigurationIntent + recommendations),
-// on iOS the Live Activity views for SDKCovLiveAttributes (ActivityKit) and a control (ControlWidget). Every provider
+// on iOS the Live Activity views for SDKCovLiveAttributes (ActivityKit) and a control (ControlWidget), on watchOS (P30) a
+// toggle control (ControlWidgetToggle with a SetValueIntent). Every provider
 // call / view evaluation leaves a mark (Marks.swift) for checks/P3_Extensions.swift.
 import WidgetKit
 import SwiftUI
@@ -112,6 +113,39 @@ struct SDKCovControl: ControlWidget {
 }
 #endif
 
+#if os(watchOS)
+/// (P30) a toggle control on watchOS: its SetValueIntent keeps the value in the App Group's defaults and marks each run;
+/// the value provider marks each read (checks/P30_Gaps.swift)
+struct SDKCovToggleIntent: SetValueIntent {
+    static var title: LocalizedStringResource { "sdkcov toggle" }
+    @Parameter(title: "On") var value: Bool
+    init() {}
+    func perform() async throws -> some IntentResult {
+        UserDefaults(suiteName: sdkcovGroup)?.set(value, forKey: "sdkcov.toggle")
+        sdkcovMark("toggle-perform", "\(value)")
+        return .result()
+    }
+}
+
+struct SDKCovToggleValue: ControlValueProvider {
+    var previewValue: Bool { false }
+    func currentValue() async throws -> Bool {
+        let v = UserDefaults(suiteName: sdkcovGroup)?.bool(forKey: "sdkcov.toggle") ?? false
+        sdkcovMark("toggle-value", "\(v)")
+        return v
+    }
+}
+
+struct SDKCovToggle: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "sdkcov.toggle", provider: SDKCovToggleValue()) { on in
+            ControlWidgetToggle("sdkcov toggle", isOn: on, action: SDKCovToggleIntent()) { Label($0 ? "On" : "Off", systemImage: "checkmark") }
+        }
+        .displayName("sdkcov toggle")
+    }
+}
+#endif
+
 @main
 struct SDKCovWidgets: WidgetBundle {
     init() { sdkcovMark("widget-launch", "pid \(ProcessInfo.processInfo.processIdentifier)") }
@@ -121,6 +155,9 @@ struct SDKCovWidgets: WidgetBundle {
         #if os(iOS)
         SDKCovLiveWidget()
         SDKCovControl()
+        #endif
+        #if os(watchOS)
+        SDKCovToggle()
         #endif
     }
 }

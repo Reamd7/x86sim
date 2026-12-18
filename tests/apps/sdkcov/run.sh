@@ -12,11 +12,13 @@
 #      RELAUNCH (max relaunches, default 40), OUT (default $X86SIM_SCRATCH/apps/sdkcov-<platform>-<time>).
 set -u
 X86SIM_ROOT=${X86SIM_ROOT:-$(cd "$(dirname "$0")/../../.." && pwd)}
-. "$X86SIM_ROOT/cli/lib/config.sh"
-X=$X86SIM_ROOT; S=$X/tests/apps/sdkcov
 dev=${1:?usage: tests/apps/sdkcov/run.sh <device> [--no-build] [--fresh]}; shift
+# the device before config.sh, which takes its frame ring (SIMFB_RING_LINUX: the screenshot) from X86SIM_DEVICE: after it,
+# the screenshot was the configured phone's
 X86SIM_DEVICE=$("$X86SIM_ROOT/cli/x86sim" device path "$dev") || exit 2
 export X86SIM_DEVICE
+. "$X86SIM_ROOT/cli/lib/config.sh"
+X=$X86SIM_ROOT; S=$X/tests/apps/sdkcov
 . "$S/devlock.sh"; devlock "$BASH" "$0" "$dev" "$@"   # one run per device (devlock.sh): exits here unless this is the locked run
 build=1 fresh=0
 ONLY=
@@ -68,6 +70,11 @@ case $plat in ios|tvos|xros) sqlite3 "$X86SIM_DEVICE/data/Library/TCC/TCC.db" "i
 for svc in AddressBook Calendar Reminders Microphone MediaLibrary; do sqlite3 "$X86SIM_DEVICE/data/Library/TCC/TCC.db" "insert or replace into access
 	(service, client, client_type, auth_value, auth_reason, auth_version, flags) values
 	('kTCCService$svc', '$BID', 0, 2, 4, 1, 0)" 2>/dev/null || echo "  note: $svc not pre-granted (no TCC.db yet?)"; done
+# (P30) SDKCOV_CONTACTS_AUTH=3 (inputs.sh climited): Contacts access limited instead of full (auth_value 3, the row the
+# limited-access prompt and simctl privacy grant contacts-limited write), before the launch: iOS ends a running app whose
+# access is reduced (Apple's simulator too): func:Contacts.input-limited-access
+[ "${SDKCOV_CONTACTS_AUTH:-2}" = 2 ] || sqlite3 "$X86SIM_DEVICE/data/Library/TCC/TCC.db" "update access set auth_value = $SDKCOV_CONTACTS_AUTH
+	where service = 'kTCCServiceAddressBook' and client = '$BID'" || echo "  note: Contacts access not set to $SDKCOV_CONTACTS_AUTH"
 # Location when in use + a simulated location (Apple Park) for P5_Location.swift's CoreLocation checks (no prompt): as
 # ref-mac.sh does with simctl privacy / simctl location
 xs privacy grant location "$BID" >/dev/null 2>&1 || echo "  note: location not pre-granted (x86sim privacy)"
