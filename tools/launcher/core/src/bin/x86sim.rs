@@ -2,7 +2,7 @@
 //! a leading device name, $X86SIM_DEVICE, else the configured one), take cli/lib/config.sh's settings into the
 //! environment, and run in this process: the ctl tools, the agent commands (ax), pool, dev, account, devapp, the test
 //! engine (core xctest/), the hub (serve). `x86sim ctl|aot|mcp` are the tools that were programs of their own; they
-//! run as those did. make and repos.sh are exec'd.
+//! run as those did. make is exec'd (`build`, but for `build arm64jit`).
 #![recursion_limit = "512"]
 #[path = "ax_parts/mod.rs"]
 mod ax;
@@ -389,6 +389,10 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
         "pair" | "unpair" | "pair_activate" | "pair_set" => ctl(ctl::pairs::main, with(c, a)),
         "list" if a.first().is_some_and(|w| w == "pairs") => ctl(ctl::pairs::main, with("list", a[1..].to_vec())),
         "list" => bail!(exit::fail(2, "x86sim list: only \"list pairs\" (devices: x86sim device list)")),
+        "build" if a.first().is_some_and(|w| w == "arm64jit") => {
+            x86sim_core::arm64jit::install()?;
+            Ok(Done::Code(0))
+        }
         "build" => exec({
             let mut m = Command::new("make");
             m.arg("-C").arg(aot::repo_root()).args(a);
@@ -397,11 +401,8 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
         "dev" => Ok(Done::Exit(dev::main(a))),
         "account" => Ok(Done::Exit(account::main(a))),
         "devapp" => Ok(Done::Exit(devapp::main(a))),
-        "repos" | "upstream-sync" => exec({
-            let mut r = Command::new(aot::repo_root().join("cli/libexec/repos.sh"));
-            r.args(if c == "upstream-sync" { with(c, a) } else { a });
-            r
-        }),
+        "repos" => Ok(Done::Code(x86sim_core::repos::main(&a))),
+        "upstream-sync" => Ok(Done::Code(x86sim_core::repos::main(&with(c, a)))),
         _ => {
             eprint!("x86sim: unknown command {c}\n{HELP}");
             Ok(Done::Code(2))

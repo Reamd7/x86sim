@@ -23,7 +23,7 @@ export SDK_IOS SDK_MAC X86SIM_ROOT
 PATH="$X/build/linux-bin:$PATH"; export PATH
 # Apple clang 21 keeps incompatible-pointer-types a warning; upstream clang made it an error
 LCC="clang -fuse-ld=lld -Wno-unused-command-line-argument -Wno-error=incompatible-pointer-types"
-# arm64: no pointer authentication (A64_NOPAUTH, also in linux-bin/xcrun). Upstream clang lowers
+# arm64: no pointer authentication (A64_NOPAUTH, also in linux-bin/xcrun: core dev/xcrun.rs `xcrun@build`). Upstream clang lowers
 # __builtin_return_address to XPACI when the CPU (apple-m1) has pauth; Apple clang emits nothing for non-arm64e, and
 # dynarmic does not implement XPACI (runningboardd aborted in libsimshim). Without pauth it is XPACLRI, a HINT (no-op).
 A64_NOPAUTH="-Xclang -target-feature -Xclang -pauth"

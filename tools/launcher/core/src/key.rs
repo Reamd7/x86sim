@@ -142,7 +142,7 @@ pub fn mismatch_of(f: &TranslatorFacts) -> Option<String> {
     let s = f.key_scheme?;
     if s < KEY_SCHEME {
         Some(format!(
-            "installed translator is older than the image (its cache key {}): phones can't use it; reinstall with linux/arm64jit/install.sh",
+            "installed translator is older than the image (its cache key {}): phones can't use it; reinstall with x86sim build arm64jit",
             if s < 2 { "has no host CPU features" } else { "is an older kind" }
         ))
     } else if s > KEY_SCHEME {
@@ -160,7 +160,7 @@ pub fn translator_behind_source() -> Option<String> {
 
 pub fn behind_of(installed: Option<u64>, source: Option<u64>) -> Option<String> {
     let (i, s) = (installed?, source?);
-    (i < s).then(|| format!("installed translator (codegen {i:#x}) is older than the source ({s:#x}): reinstall with linux/arm64jit/install.sh"))
+    (i < s).then(|| format!("installed translator (codegen {i:#x}) is older than the source ({s:#x}): reinstall with x86sim build arm64jit"))
 }
 
 fn source_codegen() -> Option<u64> {
@@ -455,7 +455,7 @@ mod tests {
         let f = facts_of(&[(G_BUILD, Some(0x43))]);
         assert_eq!(f, TranslatorFacts { codegen: Some(0x43), key_scheme: Some(1) });
         let m = mismatch_of(&f).expect("a scheme-1 translator can't use scheme-2 images");
-        assert!(m.contains("older than the image") && m.contains("linux/arm64jit/install.sh"), "{m}");
+        assert!(m.contains("older than the image") && m.contains("x86sim build arm64jit"), "{m}");
     }
 
     #[test]
