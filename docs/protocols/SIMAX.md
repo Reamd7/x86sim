@@ -88,13 +88,17 @@ A switch element that is a whole row (a SwiftUI `Toggle` in a `Form`: its label 
 `hit` `[x, y]`: the center of its `UISwitch`, where the host's `tap` touches (a touch on the label does not flip it).
 Any other element whose `accessibilityActivationPoint` is not its frame's centre (a slider's thumb) has `hit` there:
 where VoiceOver and XCUITest touch.
-An element under an opaque view in front of it has `covered: true` and `under` (that view's class): a later subview
-of one of its containers that hides it at its touch point (`hit`, else its visible part's centre). Opaque: alpha ≥ 0.99
-down to it, a background whose alpha is ≥ 0.99, no layer mask, taking touches (`userInteractionEnabled`, as UIKit's
-hit test: a view that takes none lets them through, and so does all it holds), a finite frame, at least 40x40 pt (rounded corners count as cut by 30%
-of their radius); a plain container is looked into, three levels deep. An earlier subview lifted above a later one (a
-greater `layer.zPosition`: a collection view's `zIndex`) is not hidden by it. Web elements under such a view over their web view
-are marked the same way.
+An element that a touch at its point (`hit`, else its visible part's centre) does not reach has `covered: true` and
+`under`: the class of the view the touch lands on instead. simax decides it as XCUITest's `isHittable` does, with
+UIKit's own hit test (`hitTest:withEvent:`, no event) on the app's main thread: the app's windows that hold the point
+are asked front to back (window level, then order) down to the element's own window, skipping a window that answers
+nil (it lets touches through). The element is reached when the view hit is its own view, a view inside it, or one of
+its ancestors (nothing in front took the touch). So a view in front covers whatever its alpha (≥ 0.01) or
+`layer.zPosition` (hit testing goes by subview order); one that is hidden, nearly transparent or takes no touches
+(`userInteractionEnabled` NO), and all it holds, covers nothing. An element that is no view (a table cell's element,
+a SwiftUI node) counts as the view the walk took it from, and web content as its web view: a view in front inside
+that same view is not seen. Windows of other processes (another app's sheet) are not asked. One hit test per element
+on screen, at most 1500 per walk (600 per web view).
 A modal view (`accessibilityViewIsModal`) hides its siblings behind it: the front-most modal one and what is in
 front of it are walked (a sheet's modal dimming view sits behind the sheet in the same transition view).
 

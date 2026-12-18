@@ -38,10 +38,10 @@ status bar: 2:23 AM | Cellular: No signal | 100% battery power: Not charging
 - **Targets**: a ref (`@e3`), an accessibility identifier (`id:com.apple.settings.general`), label text (exact,
   then prefix, then substring, with an alert over the app before the app beneath it), or `x`/`y` in points. An
   element the app has loaded but scrolled out of view is scrolled into view before it is tapped.
-- **Out of reach**: an element under an opaque view in front of it in its app (an in-screen search overlay, a sheet
-  that is not modal) stays in the snapshot, marked `[covered]` (`"covered": true`): a touch at its point lands on
-  that view, as XCUITest's `isHittable` says. A target matches an element a finger reaches before a covered one, even
-  a closer match, and `tap` on a covered one fails, naming what covers it.
+- **Out of reach**: an element a touch at its point does not reach (an overlay in front of it in its app, a sheet
+  that is not modal) stays in the snapshot, marked `[covered]` (`"covered": true`): UIKit's hit test at its point
+  finds another view, as XCUITest's `isHittable` says. A target matches an element a finger reaches before a covered
+  one, even a closer match, and `tap` on a covered one fails, naming the view the touch would land on.
 - **The point to touch** is the app's `accessibilityActivationPoint` when it set one away from the centre (a slider's
   thumb), where VoiceOver and XCUITest touch, the switch of a row-wide switch, else the visible part's centre. The
   snapshot's `(x,y)` is that point; JSON gives it as `hit` when it is not the centre.

@@ -116,7 +116,7 @@ One element on screen. Frames are in screen points (UIKit's, of the current inte
 |---|---|---|---|
 | `app` | string | always | the app (bundle id) whose process draws it |
 | `container` | string | optional |  |
-| `covered` | boolean | optional | out of a finger's reach (XCUITest: not hittable): under an opaque view in front of it in its own app (an overlay, a sheet that is not modal), or under another app's window (iPadOS windowed apps / Stage Manager). A touch at its point lands on what covers it |
+| `covered` | boolean | optional | out of a finger's reach (XCUITest: not hittable): UIKit's hit test at its point finds another view of its app in front of it (an overlay, a sheet that is not modal), or it is under another app's window (iPadOS windowed apps / Stage Manager). A touch at its point lands on what covers it |
 | `empty` | boolean | optional | a table / collection view on screen that shows no cell (yet): its rows are usually still loading |
 | `enabled` | boolean | optional |  |
 | `focused` | boolean | optional |  |
@@ -179,7 +179,7 @@ One element on screen. Frames are in screen points (UIKit's, of the current inte
 |---|---|---|---|
 | `app` | string | always | the app (bundle id) whose process draws it |
 | `container` | string | optional |  |
-| `covered` | boolean | optional | out of a finger's reach (XCUITest: not hittable): under an opaque view in front of it in its own app (an overlay, a sheet that is not modal), or under another app's window (iPadOS windowed apps / Stage Manager). A touch at its point lands on what covers it |
+| `covered` | boolean | optional | out of a finger's reach (XCUITest: not hittable): UIKit's hit test at its point finds another view of its app in front of it (an overlay, a sheet that is not modal), or it is under another app's window (iPadOS windowed apps / Stage Manager). A touch at its point lands on what covers it |
 | `empty` | boolean | optional | a table / collection view on screen that shows no cell (yet): its rows are usually still loading |
 | `enabled` | boolean | optional |  |
 | `focused` | boolean | optional |  |
@@ -265,7 +265,7 @@ One element on screen. Frames are in screen points (UIKit's, of the current inte
 |---|---|---|---|
 | `app` | string | always | the app (bundle id) whose process draws it |
 | `container` | string | optional |  |
-| `covered` | boolean | optional | out of a finger's reach (XCUITest: not hittable): under an opaque view in front of it in its own app (an overlay, a sheet that is not modal), or under another app's window (iPadOS windowed apps / Stage Manager). A touch at its point lands on what covers it |
+| `covered` | boolean | optional | out of a finger's reach (XCUITest: not hittable): UIKit's hit test at its point finds another view of its app in front of it (an overlay, a sheet that is not modal), or it is under another app's window (iPadOS windowed apps / Stage Manager). A touch at its point lands on what covers it |
 | `empty` | boolean | optional | a table / collection view on screen that shows no cell (yet): its rows are usually still loading |
 | `enabled` | boolean | optional |  |
 | `focused` | boolean | optional |  |
@@ -304,7 +304,7 @@ One element on screen. Frames are in screen points (UIKit's, of the current inte
 | `actions` | [string] | always | the accessibility actions it takes (ax-action) |
 | `app` | string | always | the app (bundle id) whose process draws it |
 | `container` | string | optional |  |
-| `covered` | boolean | optional | out of a finger's reach (XCUITest: not hittable): under an opaque view in front of it in its own app (an overlay, a sheet that is not modal), or under another app's window (iPadOS windowed apps / Stage Manager). A touch at its point lands on what covers it |
+| `covered` | boolean | optional | out of a finger's reach (XCUITest: not hittable): UIKit's hit test at its point finds another view of its app in front of it (an overlay, a sheet that is not modal), or it is under another app's window (iPadOS windowed apps / Stage Manager). A touch at its point lands on what covers it |
 | `empty` | boolean | optional | a table / collection view on screen that shows no cell (yet): its rows are usually still loading |
 | `enabled` | boolean | optional |  |
 | `focused` | boolean | optional |  |

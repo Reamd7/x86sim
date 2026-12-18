@@ -14,7 +14,7 @@
           ]
         },
         "covered": {
-          "description": "out of a finger's reach (XCUITest: not hittable): under an opaque view in front of it in its own app (an\noverlay, a sheet that is not modal), or under another app's window (iPadOS windowed apps / Stage Manager). A\ntouch at its point lands on what covers it",
+          "description": "out of a finger's reach (XCUITest: not hittable): UIKit's hit test at its point finds another view of its app\nin front of it (an overlay, a sheet that is not modal), or it is under another app's window (iPadOS windowed\napps / Stage Manager). A touch at its point lands on what covers it",
           "type": "boolean"
         },
         "empty": {
