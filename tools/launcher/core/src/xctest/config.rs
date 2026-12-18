@@ -227,8 +227,10 @@ pub fn configuration(c: &Config) -> Vec<u8> {
     );
     let random = t.s("TestExecutionOrdering").as_deref() == Some("random");
     let url = |u: String| Ns::Url(u);
-    let (tpath, tbid, targs, tenv) = c.target_app.map_or((None, None, &[][..], None), |(p, b, a, e)| (Some(p), Some(b), a, Some(e)));
-    let ui = tpath.is_some();
+    // a UI test with no app under test (an empty path: Xcode's UI-test target without TEST_TARGET_NAME) has no target
+    // application keys
+    let ui = c.target_app.is_some();
+    let (tpath, tbid, targs, tenv) = c.target_app.filter(|t| !t.0.is_empty()).map_or((None, None, &[][..], None), |(p, b, a, e)| (Some(p), Some(b), a, Some(e)));
     let f: Vec<(&'static str, Ns)> = vec![
         (
             "ApplicationBundleInfos",

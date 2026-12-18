@@ -328,7 +328,7 @@ Apps (as xcrun simctl install/uninstall/launch)
 
 Tests (as xcodebuild test-without-building; `x86sim test --help`)
   test [PHONE] --xctestrun FILE.xctestrun [--only-testing T] [--skip-testing T] [--json F] [--junit F]
-  test [PHONE] --app A.app [--test-bundle B.xctest] | --test-bundle B.xctest | --ui-test-runner R.app --app A.app
+  test [PHONE] --app A.app [--test-bundle B.xctest] | --test-bundle B.xctest | --ui-test-runner R.app [--app A.app]
   test [PHONE] --spm DIR
                        run XCTest unit / logic tests and XCUITest UI tests (UI tests: the device's xctest feature):
                        per-test results, failures with file:line, junit.xml + results.json; exit 0 passed, 1 failed.

@@ -16,6 +16,7 @@ x86sim test qa --xctestrun F.xctestrun --only-testing MyAppTests/LoginTests/test
 x86sim test qa --app MyApp.app                          # unit tests hosted in the app (its PlugIns/*.xctest)
 x86sim test qa --test-bundle MyLogicTests.xctest        # logic tests (no host app)
 x86sim test qa --ui-test-runner MyAppUITests-Runner.app --app MyApp.app        # XCUITest
+x86sim test qa --ui-test-runner WebDriverAgentRunner-Runner.app   # a UI-test runner with no app under test
 x86sim test qa --spm MyPackage                          # a Swift package's tests, built here (x86sim dev test --xctest)
 x86sim test qa --xctestrun F.xctestrun --coverage       # code coverage (products built with CLANG_COVERAGE_MAPPING=YES)
 x86sim test qa --xctestrun F.xctestrun --result-bundle R.xcresult   # also an Xcode result bundle
@@ -208,6 +209,38 @@ deliberate failure) and checks every result against Apple's simulator; `tests/ap
 <phone>` does the same for a Swift package with four test targets (selections, skips, known issues, values).
 `tests/xctest-parity` compares everything at once with Apple's own outputs, field by field: xcodebuild's console
 and exit status, the products, every view of the result bundle, CI formatters' output (README.md, INVENTORY.md).
+
+### Appium and WebDriverAgent
+
+Appium's XCUITest driver (and WebdriverIO through it) drives a simulator through
+[WebDriverAgent](https://github.com/appium/WebDriverAgent): a UI-test runner with no app under test (its scheme's
+`TEST_TARGET_NAME` is empty) whose one test serves WebDriver over HTTP from inside the device. It runs on x86Sim as
+Appium starts it on a Mac, with the dev toolchain's `xcodebuild` (Appium passes `-destination id=<UDID>`, as
+`xcodebuild -showdestinations` lists it); checked with WebDriverAgent v16.15.3 on iOS 27.2:
+
+```sh
+git clone --depth 1 --branch v16.15.3 https://github.com/appium/WebDriverAgent && cd WebDriverAgent
+USE_PORT=8100 xcodebuild build-for-testing test-without-building -project WebDriverAgent.xcodeproj \
+  -scheme WebDriverAgentRunner -destination 'platform=iOS Simulator,name=qa' \
+  -derivedDataPath dd IPHONEOS_DEPLOYMENT_TARGET=27.2 GCC_TREAT_WARNINGS_AS_ERRORS=0 COMPILER_INDEX_STORE_ENABLE=NO
+curl http://127.0.0.1:8100/status        # from the host, once the runner prints ServerURLHere->http://127.0.0.1:8100
+```
+
+- The scheme's Run-action environment reaches the runner as Xcode passes it (`shouldUseLaunchSchemeArgsEnv`, each
+  `$(NAME)` from the build settings, else from xcodebuild's own environment): `USE_PORT`, `MJPEG_SERVER_PORT`,
+  `USE_IP`, as Appium sets them. Prebuilt (`usePrebuiltWDA`, `-xctestrun`): the `.xctestrun` `build-for-testing` wrote
+  runs with `test-without-building -xctestrun`, or `x86sim test qa --xctestrun dd/Build/Products/*.xctestrun`.
+- **Networking**: a device has no network of its own; its processes use the host's, as Apple's simulator uses the
+  Mac's. WebDriverAgent listens on the host's port 8100 (and 9100 for its MJPEG stream), so the host reaches it at
+  `http://127.0.0.1:8100` with no forwarding (Appium's `wdaLocalPort`/`wdaBaseUrl` defaults). Two devices need two
+  ports (`USE_PORT`, as for two simulators on a Mac). It binds every interface unless `USE_IP=127.0.0.1` is given.
+- What works (WebDriverAgent 16.15.3, iPhone 17 Pro, iOS 27.2): `/status`, sessions, find by accessibility id,
+  class chain and predicate, element rect and name, tap, page source, screenshots (about 0.2 s as JPEG, 0.5 s as
+  PNG), the MJPEG stream at its 10 frames a second, the Home button.
+- **Known issue**: an app launched by bundle id through testmanagerd (`XCUIApplication(bundleIdentifier:).launch()`,
+  which a session's `bundleId` and `mobile: launchApp` use) takes 20-35 s and often ends with "Timed out attempting
+  to launch app" (XCTDaemonErrorDomain 5), the app running or not; a terminate can take over 5 s. Apple's simulator
+  launches it in a few seconds.
 
 ### Several devices at once (shards)
 
