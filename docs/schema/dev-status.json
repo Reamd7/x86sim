@@ -71,7 +71,7 @@
           "type": "string"
         },
         "state": {
-          "description": "ok, missing, stale (installed, but not the pinned version), warn (optional / partly there)",
+          "description": "ok, missing, stale (installed, but not the pinned version, or it no longer runs), warn (optional / partly there)",
           "type": "string"
         },
         "title": {

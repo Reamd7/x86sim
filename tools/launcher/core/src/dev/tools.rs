@@ -84,6 +84,8 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "xcrun", places: &[Place::Bin, Place::Shims("flutter"), Place::Shims("rust")], run: super::xcrun::run },
     Tool { name: "xcrun@carthage", places: &[Place::Shims("carthage")], run: super::xcrun::run_carthage },
     Tool { name: "xcrun@dotnet", places: &[Place::Shims("dotnet")], run: super::xcrun::run_dotnet },
+    Tool { name: "xcrun@build", places: &[], run: super::xcrun::run_build },
+    Tool { name: "dsymutil@build", places: &[], run: super::shims::dsymutil_build },
     // Swift Build's namespace (macos.rs), their wrappers in a dir of that build's only, bound into the namespace:
     // `swift` in script phases (first on their PATH: Swift Build's universal platform), where `swift run` builds the
     // tool for macOS and runs it under Darling, and `swiftc -sdk <MacOSX SDK>` builds for macOS; binfmt_misc's interpreter for macOS executables (macho); its

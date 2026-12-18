@@ -501,8 +501,12 @@ pub fn fill_team_prefix(bundles: &[PathBuf], team: &str) -> Result<()> {
 
 // --- rcodesign -------------------------------------------------------------------------------------------------------
 
+/// rcodesign: the toolchain's PATH (~/.local/bin, where `x86sim dev setup toolchain` puts it, then $PATH), else
+/// ~/.cargo/bin (`cargo install apple-codesign`). Every caller finds it here: device signing, `x86sim devapp`, codesign
 pub fn rcodesign() -> Result<PathBuf> {
-    crate::dev::which("rcodesign").context("rcodesign is not installed: x86sim dev setup toolchain")
+    crate::dev::which("rcodesign")
+        .or_else(|| Some(crate::dev::home().join(".cargo/bin/rcodesign")).filter(|p| p.is_file()))
+        .context("rcodesign is not installed: x86sim dev setup toolchain (or cargo install apple-codesign)")
 }
 
 fn run(mut c: Command) -> Result<()> {

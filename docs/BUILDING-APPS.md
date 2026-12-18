@@ -239,12 +239,14 @@ Notes per toolchain:
 - **Updating x86Sim.** Those files name the x86sim that wrote them; an install made before the toolchain moved into
   x86Sim (or from another checkout) has them pointing elsewhere: `x86sim dev status` shows **Tool files** to update,
   and `x86sim dev setup repair` (the Develop page's Update) rewrites them all and re-registers the SDK. If the
-  actool build cache is gone, repair reuses an SDK copy whose `actool.stamp` matches the sources and Swift runtime.
-  A missing or old stamp means a rebuild, which can fetch Swift packages missing from the local cache.
-- **Switching Swift toolchains.** actool and xtool link the runtime of the Swift toolchain that built them. After
-  `x86sim dev setup swift` installs another one, `x86sim dev status` shows **actool** stale and xtool as built with
-  another toolchain: `x86sim dev setup repair` rebuilds actool and `x86sim dev setup toolchain` rebuilds xtool (also
-  one whose `xtool --version` fails).
+  actool build cache is gone, repair reuses an SDK copy whose `actool.stamp` matches the sources (and the static
+  link). A missing or old stamp means a rebuild, which can fetch Swift packages missing from the local cache.
+- **Switching Swift toolchains.** actool, Carthage and XcodeGen link the Swift runtime statically: they keep running
+  after the toolchain that built them is gone (another `x86sim dev setup swift`, a temporary `X86SIM_DEV_HOME`
+  deleted). actool is about 80 MB; the SDK's platforms share one copy (hard links). Builds from before the static
+  link show **actool** stale in `x86sim dev status` until `x86sim dev setup repair` rebuilds it. xtool links the
+  runtime of the toolchain that built it, copied beside it: after a switch, `x86sim dev status` shows it as built
+  with another toolchain, and `x86sim dev setup toolchain` rebuilds it (also one whose `xtool --version` fails).
 - **File names are case-sensitive on Linux.** A Mac's disk ignores case; this one doesn't. Frameworks a source
   includes in another case (`#include <openssl/evp.h>` from OpenSSL.framework) build: the Xcode build links each
   capitalized framework in the build folder under its lowercase name. What a project's own scripts write in another
