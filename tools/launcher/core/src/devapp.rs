@@ -793,17 +793,6 @@ fn retag_plists(app: &Path) -> Result<usize> {
     Ok(n)
 }
 
-/// rcodesign, as build/linux-bin/codesign finds it (PATH, then ~/.local/bin, where `x86sim dev setup` puts it, then
-/// ~/.cargo/bin)
-fn rcodesign() -> Result<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
-    if let Some(h) = std::env::var_os("HOME") {
-        dirs.push(PathBuf::from(&h).join(".local/bin"));
-        dirs.push(PathBuf::from(h).join(".cargo/bin"));
-    }
-    dirs.into_iter().map(|d| d.join("rcodesign")).find(|p| p.is_file()).ok_or_else(|| anyhow::anyhow!("rcodesign not found (cargo install apple-codesign): needed to re-sign the converted app"))
-}
-
 /// A bundle's .dSYM folders, moved out beside it while rcodesign signs it and put back when this goes (after an error
 /// too). Xcode writes a hosted test bundle's dSYM into its host app (PlugIns/<Tests>.xctest.dSYM: the test bundle's
 /// DWARF_DSYM_FOLDER_PATH is its TARGET_BUILD_DIR) and seals its files as plain resources; rcodesign signs the DWARF
@@ -857,7 +846,7 @@ impl Drop for DsymsAside {
 pub(crate) fn sign(app: &Path, ents: &[(String, PathBuf)]) -> Result<()> {
     let _aside = DsymsAside::new(app)?;
     let main_exe = info_value(app, "CFBundleExecutable").unwrap_or_default();
-    let mut cmd = Command::new(rcodesign()?);
+    let mut cmd = Command::new(crate::dev::ship::sign::rcodesign()?);
     cmd.arg("sign");
     for (rel, f) in ents {
         // rcodesign's scoped form is PATH:FILE: a ':' in the bundle path would be read as the separator
@@ -1172,7 +1161,7 @@ mod tests {
     /// Before, rcodesign failed on its DWARF file: "__LINKEDIT isn't final Mach-O segment". Needs rcodesign.
     #[test]
     fn signing_leaves_dsyms_alone() {
-        if rcodesign().is_err() {
+        if crate::dev::ship::sign::rcodesign().is_err() {
             return eprintln!("skipped: no rcodesign");
         }
         let d = crate::aot::scratch().join(format!("devapp-dsym-{}", std::process::id()));

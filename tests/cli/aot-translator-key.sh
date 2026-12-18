@@ -30,7 +30,7 @@ expect() {
 	out=$(X86SIM_ROOT=$W/$1 timeout 20 "$A" aot translator 2>&1); rc=$?
 	if [ "$rc" = "$2" ] && grep -qE "$3" <<< "$out"; then echo "ok: $1: rc $rc, $out"; else echo "FAIL: $1: rc $rc (want $2), \"$out\" (want /$3/)"; fail=1; fi
 }
-expect before 2 '^translator mismatch: installed translator is older than the image .*linux/arm64jit/install.sh'
+expect before 2 '^translator mismatch: installed translator is older than the image .*x86sim build arm64jit'
 expect between 0 '^translator ok \(codegen 0x46, cache key kind 2\)$'
 expect marked 0 '^translator ok \(codegen 0x46, cache key kind 2\)$'
 expect newer 2 '^translator mismatch: installed translator is newer than x86sim-aot'

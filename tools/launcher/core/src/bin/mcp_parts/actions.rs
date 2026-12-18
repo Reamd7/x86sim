@@ -1,5 +1,5 @@
 //! x86sim mcp: the agent tools' actions of round 2 (x86sim_core::axact): fill, drag, set_value, expect; wait_for with expect's conditions;
-//! wait (time passing, nothing else); batch (steps of the other tools, run through mcp.rs's dispatch). Kept apart from mcp.rs's own tools so
+//! wait (time passing, or until the screen stands still); batch (steps of the other tools, run through mcp.rs's dispatch). Kept apart from mcp.rs's own tools so
 //! the two merge easily; mcp.rs adds `tools()` to its list and asks `call()` first.
 use serde_json::{json, Value};
 use x86sim_core::{ax, axact, instance};
@@ -31,8 +31,8 @@ pub fn tools(phone: &Value) -> Vec<Value> {
         json!({"name": "batch", "description": "Run several tools in one call, in order, without the screen in between: steps=[{\"tool\": \"tap\", \"target\": \"Log In\"}, {\"tool\": \"wait_for\", \"target\": \"Welcome\"}, ...]. Any tool but batch: actions (tap, type, fill, set_value, drag, swipe, scroll, key, press, open_url, app_launch, ...), wait_for, expect, snapshot (its text is kept), screenshot (its image is kept). Every step's tool and arguments (names, types, enum values, required ones) are checked before the first step runs: a bad one fails the call with nothing run. Each step gets this call's phone unless it names one; actions answer nothing in between (after=none unless the step says otherwise). stop_on_error (default true): stop at the first step that fails (expect's FAIL too), and the batch fails, listing what ran. Answers one line per step and the screen after the last (after: full / diff / none).",
                "inputSchema": {"type": "object", "properties": {"phone": phone, "steps": {"type": "array", "items": {"type": "object", "properties": {"tool": {"type": "string"}}, "required": ["tool"]}},
                    "stop_on_error": {"type": "boolean"}, "after": after}, "required": ["steps"]}}),
-        json!({"name": "wait", "description": "Let time pass: wait `seconds` (0 to 600) and do nothing else, e.g. to let a game play on between inputs, or between batch steps. Cancellable like other long calls. To wait for something to show, use wait_for / expect instead.",
-               "inputSchema": {"type": "object", "properties": {"seconds": {"type": "number", "minimum": 0, "maximum": 600}}, "required": ["seconds"]}}),
+        json!({"name": "wait", "description": "Let time pass: wait `seconds` (0 to 600) and do nothing else, e.g. to let a game play on between inputs, or between batch steps. still=true (or no seconds): wait until the phone's screen stands still instead (nothing moved for 250 ms; a blinking caret, the clock or a spinner do not count), at most `seconds` (default 10); answers how long that took, or that it was still changing (a video, a game), and with after=full / diff the screen then (default none). Cancellable like other long calls. To wait for something to show, use wait_for / expect instead.",
+               "inputSchema": {"type": "object", "properties": {"phone": phone, "seconds": {"type": "number", "minimum": 0, "maximum": 600}, "still": {"type": "boolean"}, "after": after}}}),
         json!({"name": "expect", "description": "Check the screen: an element matching target (@ref, id:..., label text as tap matches it: exact, prefix, then a part of the label or value) is there (exists, default true; false: none is) and meets every condition given: label (equals), value (equals), contains (in label or value), enabled, selected, focused, count (exactly that many match). A condition about a field (value, focused) also finds the field beside a matching label. Answers PASS with the element; FAIL (an error) with what was found instead: the matching elements and which condition each misses, or the elements nearest by text. timeout (seconds, default 0) waits on new frames for it to become true.",
                "inputSchema": {"type": "object", "properties": {"phone": phone, "target": {"type": "string"}, "exists": {"type": "boolean"}, "label": {"type": "string"}, "value": {"type": "string"}, "contains": {"type": "string"},
                    "enabled": {"type": "boolean"}, "selected": {"type": "boolean"}, "focused": {"type": "boolean"}, "count": {"type": "integer"}, "timeout": {"type": "number"}}, "required": ["target"]}}),
@@ -40,14 +40,14 @@ pub fn tools(phone: &Value) -> Vec<Value> {
 }
 
 fn is_ours(name: &str, a: &Value) -> bool {
-    matches!(name, "fill" | "drag" | "set_value" | "expect")
+    matches!(name, "fill" | "drag" | "set_value" | "expect" | "wait")
         // wait_for with a condition beyond "on screen" / "gone" is expect with a timeout
         || (name == "wait_for" && axact::Expect::of(a).conditions())
 }
 
 /// Some(text) for the tools of this module, None for others.
 pub fn call(name: &str, a: &Value, phone: &dyn Fn() -> anyhow::Result<instance::Instance>) -> Option<anyhow::Result<String>> {
-    if name == "wait" {
+    if name == "wait" && a["still"] != true && !a["seconds"].is_null() {
         return Some(wait(&a["seconds"]));
     }
     if !is_ours(name, a) {
@@ -62,13 +62,13 @@ pub fn call(name: &str, a: &Value, phone: &dyn Fn() -> anyhow::Result<instance::
         match name {
             "fill" => {
                 let fields: Vec<axact::FillField> = serde_json::from_value(a["fields"].clone()).map_err(|e| anyhow::anyhow!("fields: [{{target, text, clear?}}, ...]: {e}"))?;
-                Ok(axact::fill(&inst, &fields, &axact::Submit::of(&a["submit"]), after)?.text())
+                Ok(super::outcome_text(&inst, &axact::fill(&inst, &fields, &axact::Submit::of(&a["submit"]), after)?))
             }
             "drag" => {
                 let (from, to) = (a["from"].as_str().unwrap_or(""), a["to"].as_str().unwrap_or(""));
                 anyhow::ensure!(!from.is_empty() && !to.is_empty(), "from and to required (a target or \"x,y\")");
                 let o = axact::drag(&inst, from, to, a["hold_ms"].as_u64().unwrap_or(600).min(10_000), a["ms"].as_u64().unwrap_or(600).clamp(50, 10_000), after)?;
-                Ok(o.text())
+                Ok(super::outcome_text(&inst, &o))
             }
             "set_value" => {
                 let t = a["target"].as_str().unwrap_or("");
@@ -76,7 +76,7 @@ pub fn call(name: &str, a: &Value, phone: &dyn Fn() -> anyhow::Result<instance::
                     let (e, _) = ax::resolve(&inst, t)?;
                     return Ok(format!("{}\n{}", e.line((0.0, 0.0)), serde_json::to_string_pretty(&axact::control_info(&inst, &e)?)?));
                 }
-                Ok(axact::set_value(&inst, t, &a["value"], after)?.text())
+                Ok(super::outcome_text(&inst, &axact::set_value(&inst, t, &a["value"], after)?))
             }
             "expect" => {
                 let t = std::time::Duration::from_secs_f64(a["timeout"].as_f64().unwrap_or(0.0).clamp(0.0, 600.0));
@@ -89,6 +89,11 @@ pub fn call(name: &str, a: &Value, phone: &dyn Fn() -> anyhow::Result<instance::
                 }
                 let t = std::time::Duration::from_secs_f64(a["timeout"].as_f64().unwrap_or(20.0).clamp(0.1, 600.0));
                 Ok(axact::expect(&inst, a["target"].as_str().unwrap_or(""), &x, t)?.text())
+            }
+            "wait" => {
+                let max = a["seconds"].as_f64().filter(|s| s.is_finite()).unwrap_or(10.0).clamp(0.0, 600.0);
+                let after = ax::After::parse(a["after"].as_str().or(Some("none")));
+                Ok(super::outcome_text(&inst, &ax::wait_still(&inst, std::time::Duration::from_secs_f64(max), after)))
             }
             _ => unreachable!(),
         }
@@ -178,7 +183,7 @@ pub fn batch(a: &Value, run: &dyn Fn(&str, &Value) -> anyhow::Result<Vec<Value>>
     if failed > 0 && stop {
         anyhow::bail!("{}", o.text());
     }
-    let mut out = vec![json!({"type": "text", "text": o.text()})];
+    let mut out = vec![json!({"type": "text", "text": super::outcome_text(&inst, &o)})];
     out.extend(images);
     Ok(out)
 }

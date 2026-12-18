@@ -1568,11 +1568,12 @@ pub fn stop(inst: &Instance, st: Option<&Status>) -> Result<()> {
     let other = partner.map(|(p, s)| {
         std::thread::spawn(move || {
             let r = stop_container(&p, Some(&s));
-            stop_gpu_helper(&s.state_dir);
+            stop_gpu_helper(&s.state_dir, &s.prefix);
             r
         })
     });
     let state_dir = st.map(|s| s.state_dir.clone()).unwrap_or_else(|| inst.state_dir.clone());
+    let prefix = st.map(|s| s.prefix.clone()).unwrap_or_else(|| inst.prefix.clone());
     let r = stop_container(inst, st);
     // after the partner's stop: its darlingserver, while still up, counts as a user of the helper it shares
     if let Some(t) = other {
@@ -1580,31 +1581,22 @@ pub fn stop(inst: &Instance, st: Option<&Status>) -> Result<()> {
             tracing::warn!(device = %inst.name, "stopping {}'s paired device: {e:#}", inst.name);
         }
     }
-    stop_gpu_helper(&state_dir);
+    stop_gpu_helper(&state_dir, &prefix);
     stop_gpu_helpers();
     r
 }
 
-/// Ends the mtlvks of all phones' state dirs that no running container uses, sparing one started in the last 2 min (a
-/// boot starts mtlvk before its container, whose darlingserver is what names the socket).
+/// Ends the mtlvks of all phones' state dirs that no phone uses (crate::boot::mtlvk::users: a booting phone counts
+/// before its darlingserver names the socket, so a helper is not spared for its age). It spared every helper younger
+/// than 2 min, which then outlived its phones when they stopped within 2 min of its start.
 pub fn stop_gpu_helpers() {
     for i in list() {
-        for (pid, sock) in crate::gpu::helpers_in(&i.state_dir) {
-            if proc_age_s(pid).is_some_and(|a| a >= 120.0) {
-                stop_one_gpu_helper(&sock.with_extension("pid"));
-            }
+        for (_, sock) in crate::gpu::helpers_in(&i.state_dir) {
+            let base = sock.with_extension("");
+            let _l = crate::boot::mtlvk::lock(&base);
+            crate::boot::mtlvk::stop(&base, None);
         }
     }
-}
-
-/// Seconds since a process started (/proc/<pid>/stat field 22, in clock ticks since boot).
-fn proc_age_s(pid: u32) -> Option<f64> {
-    let stat = read(&format!("/proc/{pid}/stat"));
-    let start: f64 = stat.rsplit(')').next()?.split_whitespace().nth(19)?.parse().ok()?;
-    let up: f64 = read("/proc/uptime").split_whitespace().next()?.parse().ok()?;
-    // SAFETY: plain libc call.
-    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
-    Some(up - start / hz)
 }
 
 /// Stop, then start with the same GPU helper (it stays up across the restart).
@@ -1618,17 +1610,10 @@ pub fn restart(inst: &Instance, st: Option<&Status>, others: &[Status]) -> Resul
     start(inst, others)
 }
 
-/// Ends the mtlvks a boot started in `state_dir` (one per GPU it was booted on) that no running container uses
-/// (`stop_one_gpu_helper`).
-pub fn stop_gpu_helper(state_dir: &Path) {
-    for pidfile in crate::gpu::pidfiles_in(state_dir) {
-        stop_one_gpu_helper(&pidfile);
-    }
-}
-
-/// Ends the mtlvk of `pidfile` (<state>/mtlvk<key>.pid) if no phone renders through it (crate::boot::mtlvk)
-fn stop_one_gpu_helper(pidfile: &Path) {
-    crate::boot::mtlvk::stop(&pidfile.with_extension(""), None);
+/// Ends the mtlvks a boot started in `state_dir` (one per GPU it was booted on) and the one it shared, each unless
+/// another phone uses it (crate::boot::mtlvk::stop_all). `prefix`: the stopped phone's, whose boot does not count.
+pub fn stop_gpu_helper(state_dir: &Path, prefix: &Path) {
+    crate::boot::mtlvk::stop_all(state_dir, Some(prefix));
 }
 
 /// Stops a phone's container only (the dirs the running boot really uses, from its status).

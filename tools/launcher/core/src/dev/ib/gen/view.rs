@@ -71,6 +71,8 @@ pub enum Kind {
     Segmented,
     Activity,
     Progress,
+    PageControl,
+    Stepper,
     Effect,
     Table,
     Collection,
@@ -103,6 +105,8 @@ fn kind_of(tag: &str) -> Option<(&'static str, Kind)> {
         "segmentedControl" => ("UISegmentedControl", Kind::Segmented),
         "activityIndicatorView" => ("UIActivityIndicatorView", Kind::Activity),
         "progressView" => ("UIProgressView", Kind::Progress),
+        "pageControl" => ("UIPageControl", Kind::PageControl),
+        "stepper" => ("UIStepper", Kind::Stepper),
         "visualEffectView" => ("UIVisualEffectView", Kind::Effect),
         "tableView" => ("UITableView", Kind::Table),
         "collectionView" => ("UICollectionView", Kind::Collection),
@@ -155,11 +159,34 @@ fn gesture<'a>(g: &mut G<'a>, el: &'a El) -> R<usize> {
     Ok(o)
 }
 
+/// A <customObject> (a data source, a delegate, any object of the app's): an instance of its class, which UIKit makes
+/// with -init. ibtool 27.3 archives it as a class swapper standing in for UICustomObject (UIKit's NSObject subclass
+/// for these), a bare UICustomObject without a class
+fn custom_object<'a>(g: &mut G<'a>, el: &'a El) -> usize {
+    g.take(el);
+    let swap = g.class_of(el, "UICustomObject");
+    let o = g.obj(if swap.is_some() { "UIClassSwapper" } else { "UICustomObject" });
+    if let Some(id) = el.get("id") {
+        g.ids.insert(id.into(), o);
+    }
+    if let Some(c) = swap {
+        g.s(o, "UIClassName", &c);
+        g.s(o, "UIOriginalClassName", "UICustomObject");
+    }
+    g.connections(el, o);
+    if el.find("userDefinedRuntimeAttributes").is_some() {
+        g.kv.push((o, el));
+    }
+    g.tree.push((o, vec![]));
+    o
+}
+
 /// A top-level object of a xib (or a storyboard scene's view)
 pub fn object<'a>(g: &mut G<'a>, el: &'a El) -> R<usize> {
     match el.tag.as_str() {
         t if kind_of(t).is_some() => view(g, el, None),
         "tapGestureRecognizer" | "pongPressGestureRecognizer" => gesture(g, el),
+        "customObject" => Ok(custom_object(g, el)),
         t => gen_refuse!("{}: <{t}> isn't an object x86Sim's ibtool compiles yet", g.path),
     }
 }
@@ -190,6 +217,13 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
     let mut fr = g.frame(el)?;
     if fr.is_none() && kind == Kind::TableCell {
         fr = Some([0.0, 0.0, 320.0, g.num(el, "rowHeight")?.unwrap_or(44.0)]);
+    }
+    // a wheels date picker takes the wheels' own size at the document's origin, whatever the document's size
+    if kind == Kind::DatePicker && el.get("style") == Some("wheels") {
+        if let Some(f) = fr.as_mut() {
+            f[2] = 320.0;
+            f[3] = 216.0;
+        }
     }
     if let (Some((w, h)), Some(f)) = (size, fr.as_mut()) {
         f[2] = w;
@@ -388,6 +422,8 @@ pub fn view_as<'a>(g: &mut G<'a>, el: &'a El, base: &'static str, kind: Kind, si
         Kind::Segmented => segmented(g, el, o)?,
         Kind::Activity => activity(g, el, o)?,
         Kind::Progress => progress(g, el, o)?,
+        Kind::PageControl => page_control(g, el, o)?,
+        Kind::Stepper => stepper(g, el, o)?,
         Kind::TextField => text_field(g, el, o)?,
         Kind::TextView => text_view(g, el, o)?,
         Kind::Table => table(g, el, o)?,
@@ -492,7 +528,15 @@ fn view_flags<'a>(g: &mut G<'a>, el: &'a El, o: usize, kind: Kind) -> R<()> {
     // a fixed frame (Interface Builder's autoresizing layout) translates its mask whatever the attribute says
     // (a fixed frame, or a view Interface Builder gave an autoresizing mask of some flexibility, keeps translating it)
     let masked = el.kids.iter().any(|k| k.tag == "autoresizingMask" && k.get("key") == Some("autoresizingMask") && k.attrs.iter().any(|(n, v)| n != "key" && v == "YES"));
-    if g.no(el, "translatesAutoresizingMaskIntoConstraints") && el.get("fixedFrame") != Some("YES") && !masked {
+    // (a view no constraint names keeps translating too, unless a stack view arranges it: ibtool 27.3, Fields.storyboard)
+    let id = el.get("id");
+    let constrained = el.find("constraints").is_some_and(|c| !c.kids.is_empty())
+        || g.doc.iter().into_iter().any(|c| match c.tag.as_str() {
+            "constraint" => id.is_some() && (c.get("firstItem") == id || c.get("secondItem") == id),
+            "stackView" => c.find("subviews").is_some_and(|sv| sv.kids.iter().any(|k| std::ptr::eq(k, el))),
+            _ => false,
+        });
+    if g.no(el, "translatesAutoresizingMaskIntoConstraints") && el.get("fixedFrame") != Some("YES") && !masked && constrained {
         g.flag(o, "UIViewDoesNotTranslateAutoresizingMaskIntoConstraints", true);
     }
     let pri = |g: &G<'a>, h: &str, v: &str, d: f64| -> R<Option<String>> {
@@ -505,8 +549,8 @@ fn view_flags<'a>(g: &mut G<'a>, el: &'a El, o: usize, kind: Kind) -> R<()> {
     };
     // Interface Builder's defaults per class: bars, sliders and segmented controls always archive theirs
     let (dh, always) = match kind {
-        Kind::Switch | Kind::Activity | Kind::Progress => (750.0, false),
-        Kind::Segmented | Kind::Slider | Kind::TabBar | Kind::NavBar | Kind::Picker => (250.0, true),
+        Kind::Switch | Kind::Activity | Kind::Progress | Kind::Stepper => (750.0, false),
+        Kind::Segmented | Kind::Slider | Kind::TabBar | Kind::NavBar | Kind::Picker | Kind::PageControl => (250.0, true),
         _ => (250.0, false),
     };
     match pri(g, "horizontalHuggingPriority", "verticalHuggingPriority", dh)? {
@@ -1153,11 +1197,13 @@ fn switch<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
 /// A <datePicker> as ibtool 27.2 archives it (probed: each style, alignment and mode): the vertical alignment first, then
 /// the horizontal one, where a compact picker's "center" is trailing (5); the style (wheels 1, compact 2, inline 3,
 /// automatic none), the mode (time 0; dateAndTime is UIKit's default, none) and a minute interval other than 1.
-/// A wheels picker gets a frame ibtool computes itself, and the date, count-down and year-and-month modes archive more
-/// (a count-down duration, ...): those are refused
+/// A wheels picker is 320 x 216 at its document origin (view_as; ibtool 27.3, Paging.storyboard), known in the
+/// dateAndTime mode only; the date, count-down and year-and-month modes archive more (a count-down duration, ...):
+/// those are refused
 fn date_picker<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     let style = match g.a(el, "style") {
         None | Some("automatic") => None,
+        Some("wheels") if matches!(el.get("datePickerMode"), None | Some("dateAndTime")) => Some(1),
         Some("compact") => Some(2),
         Some("inline") => Some(3),
         Some(v) => gen_refuse!("{}: <datePicker> style={v:?} isn't something x86Sim's ibtool compiles yet", g.path),
@@ -1323,6 +1369,50 @@ fn progress<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     Ok(())
 }
 
+/// A <pageControl> as ibtool 27.3 archives it (tests/dev/fixtures/ibtool/gen/src/Paging.storyboard): UIControl's keys,
+/// the page count and the current page (always, 0 too), the two flags when set, the indicator colors
+fn page_control<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
+    control(g, el, o)?;
+    if let Some(n) = g.int(el, "numberOfPages")?.filter(|n| *n != 0) {
+        g.i(o, "UINumberOfPages", n);
+    }
+    let page = g.int(el, "currentPage")?.unwrap_or(0);
+    g.i(o, "UICurrentPage", page);
+    if g.yes(el, "hidesForSinglePage") {
+        g.flag(o, "UIHideForSinglePage", true);
+    }
+    if g.yes(el, "defersCurrentPageDisplay") {
+        g.flag(o, "UIDefersCurrentPageDisplay", true);
+    }
+    for (a, k) in [("pageIndicatorTintColor", "UIPageIndicatorTintColor"), ("currentPageIndicatorTintColor", "UICurrentPageIndicatorTintColor")] {
+        if let Some(c) = g.color_key(el, a)? {
+            g.r(o, k, c);
+        }
+    }
+    Ok(())
+}
+
+/// A <stepper> as ibtool 27.3 archives it (tests/dev/fixtures/ibtool/gen/src/Steppers.storyboard): UIControl's keys, then
+/// each value that isn't Interface Builder's default (0, 0 ... 100, a step of 1) as a double, and the flags that are
+/// (continuous, autorepeat: NO; wraps: YES)
+fn stepper<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
+    control(g, el, o)?;
+    for (a, k, d) in [("value", "UIValue", 0.0), ("minimumValue", "UIMinimumValue", 0.0), ("maximumValue", "UIMaximumValue", 100.0), ("stepValue", "UIStepValue", 1.0)] {
+        if let Some(v) = g.num(el, a)?.filter(|v| *v != d) {
+            g.f64(o, k, v);
+        }
+    }
+    for (a, k) in [("continuous", "UIContinuous"), ("autorepeat", "UIAutorepeat")] {
+        if g.no(el, a) {
+            g.flag(o, k, false);
+        }
+    }
+    if g.yes(el, "wraps") {
+        g.flag(o, "UIWraps", true);
+    }
+    Ok(())
+}
+
 fn text_field<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     control(g, el, o)?;
     if let Some(t) = g.a(el, "text") {
@@ -1354,6 +1444,16 @@ fn text_field<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
     let m = g.num(el, "minimumFontSize")?.unwrap_or(17.0);
     g.f32(o, "UIMinimumFontSize", m);
     g.geom(o, "UIClearButtonOffset", &[3.0, 1.0]);
+    match g.a(el, "borderStyle") {
+        None | Some("none") => {}
+        Some("line") => g.i(o, "UIBorderStyle", 1),
+        Some("bezel") => g.i(o, "UIBorderStyle", 2),
+        Some("roundedRect") => g.i(o, "UIBorderStyle", 3),
+        Some(v) => gen_refuse!("{}: <textField> borderStyle={v:?} isn't something x86Sim's ibtool compiles yet", g.path),
+    }
+    if g.yes(el, "clearsOnBeginEditing") {
+        g.flag(o, "UIClearsOnBeginEditing", true);
+    }
     if let Some(cm) = g.a(el, "clearButtonMode") {
         let v = match cm {
             "never" => 0,
@@ -1368,6 +1468,9 @@ fn text_field<'a>(g: &mut G<'a>, el: &'a El, o: usize) -> R<()> {
         text_traits(g, t, o)?;
     }
     g.flag(o, "UIDisableTextColorUpdateOnTraitCollectionChange", true);
+    if el.get("borderStyle") == Some("roundedRect") {
+        g.f64(o, "UIRoundedRectBackgroundCornerRadius", 0.0);
+    }
     Ok(())
 }
 

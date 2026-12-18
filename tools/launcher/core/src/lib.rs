@@ -25,6 +25,7 @@ pub(crate) fn rename2(from: &std::path::Path, to: &std::path::Path, flags: libc:
 pub mod aar;
 pub mod account;
 pub mod aot;
+pub mod arm64jit;
 pub mod ax;
 /// cancelling a call under way (MCP notifications/cancelled)
 pub mod cachefw;
@@ -127,6 +128,7 @@ pub mod rwi;
 pub mod repath;
 /// A booted phone's stuck backboardd or SpringBoard restarted through its own launchd (x86sim recover, sim_recover)
 pub mod recover;
+pub mod repos;
 pub mod rtdelete;
 pub mod runtimefetch;
 pub mod rundir;

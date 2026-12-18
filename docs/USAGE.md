@@ -129,6 +129,7 @@ x86sim pair_set PAIR --together off           # start / stop the pair's devices 
 
 x86sim tap 200 400                            # also: swipe, pinch, type, key, home, lock, crown
 x86sim --phone work snapshot                  # the screen as text (AGENT-TOOLS.md); --phone on any command
+x86sim --phone work wait still 5              # until the screen stops moving (a caret or spinner aside), at most 5 s
 x86sim biometric match --wait 5               # Face ID: wait for the app's prompt, then a matching face
 x86sim screenshot shot.png
 x86sim io recordVideo --secs 10 out.mp4       # NVENC if it works, else x264; X86SIM_RECORD_ENCODER=<encoder>
@@ -502,6 +503,10 @@ login: no token. Behind a named cloudflared tunnel you can put [Cloudflare Acces
 --cf-host phones.example.com --cf-access-team TEAM --cf-access-aud AUD --cf-access-email you@example.com`; it checks
 Access's signed token on each request against your team's keys. Either way a request a web page on another site makes
 from your browser is refused. Elsewhere, a page without a token asks for the owner token.
+
+Tools made for Apple's simulators that talk to Expo's device hub (T3 Code's Device panel) can use the hub as their
+device hub: it answers that hub's routes for the iPhones and iPads (list, start / stop, H.264 stream, input) with a
+token as `Authorization: Bearer`. See [protocols/DEVICE-HUB.md](protocols/DEVICE-HUB.md).
 
 AI agents on other machines get the MCP tools at `/mcp` of the same addresses, with the owner token or an agent link
 (`x86sim serve link --agent`) as `Authorization: Bearer`, or by signing in with OAuth (claude.ai, ChatGPT): see [MCP over HTTP](AGENT-TOOLS.md#from-another-machine-mcp-over-http).

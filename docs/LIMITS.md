@@ -41,7 +41,7 @@ the device's next start.
 | `cpu_quota` | `X86SIM_CPU_QUOTA` | none | `CPUQuota`, e.g. `400%` = four cores |
 | `cpu_weight` | `X86SIM_CPU_WEIGHT` | `40` | `CPUWeight` (desktop apps: 100) |
 | `io_max` | `X86SIM_IO_MAX` | `40M` | `IOReadBandwidthMax` / `IOWriteBandwidthMax` (`0`: no scope at all) |
-| (host-wide only) | `X86SIM_IO_BOOT_MAX` | (unset: off) | opt-in: the same caps while the phone boots, until its home screen (e.g. `400M`; never less than `X86SIM_IO_MAX`), then `X86SIM_IO_MAX`. A cold boot reaches home ~3x sooner but can take most of the disk meanwhile. One boot: `X86SIM_IO_BOOT_MAX=400M x86sim start PHONE` |
+| (host-wide only) | `X86SIM_IO_BOOT_MAX` | `400M` on a host with no desktop session, else unset (off) | the same caps while the phone boots, until its home screen (never less than `X86SIM_IO_MAX`), then `X86SIM_IO_MAX`. Headless (no graphical logind session of the user, no `DISPLAY` / `WAYLAND_DISPLAY`): on by default, as there is no desktop for the steady cap to keep responsive; set it empty to keep boots at `X86SIM_IO_MAX`. With a desktop: opt-in, as a boot can then take most of the disk for its seconds. One boot: `X86SIM_IO_BOOT_MAX=400M x86sim start PHONE`. See [Boot disk cap](#boot-disk-cap) |
 | `io_iops` | `X86SIM_IO_IOPS` | `4000` | `IOReadIOPSMax` |
 | | `X86SIM_IO_DEV` | the device under the checkout (`df`) | The block device the two I/O limits name |
 
@@ -64,6 +64,21 @@ memory or the scope reached its `mem_max` (core `oom.rs`; the answer is kept in 
 
 Without a systemd user manager (no systemd, an ssh / container / `sudo -u` session) there is no scope: the per-device
 caps and `X86SIM_TOTAL_MEM_MAX` are not applied (a warning says so); the host-wide boot checks still are.
+
+### Boot disk cap
+
+Measured with an iPhone 17 Pro, iOS 27.2 (NVMe; a host whose page cache stayed under 2.6 GB with 18 GB free, so a
+boot re-read what reclaim took back), three boots each, interleaved; "cold": the phone's own files dropped from the
+page cache first:
+
+| Boot | steady cap (40M) | `X86SIM_IO_BOOT_MAX=400M` |
+|------|------------------|---------------------------|
+| cold | no home after 900 s, 3 of 3 (37-38 GB read) | 33.9, 23.7, 22.0 s (median 23.7; 3.1-4.7 GB read) |
+| warm | 26.5 s, then no home after 900 s twice | 24.0, 24.1, 19.4 s (median 24.0) |
+
+A second phone already running (its home screen swiped, 12 s windows, 9 each) kept its frame times while the other
+booted: frame gap p50 / p90 16.9 / 25.1 ms idle, 16.7 / 24.7 ms during a capped boot, 16.7 / 25.0 ms during a 400M
+boot. On a host with page cache to spare the gain is smaller (#592: a cold boot 88 s at 40M, 19 s uncapped).
 
 ## Many devices on one host
 

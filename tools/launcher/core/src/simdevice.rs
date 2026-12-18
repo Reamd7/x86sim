@@ -104,6 +104,54 @@ pub fn describe(i: &Instance) -> String {
     format!("{} ({}) - {}", i.ios, i.build, i.model)
 }
 
+/// simctl's runtime identifier of a platform and version: com.apple.CoreSimulator.SimRuntime.iOS-27-2
+pub fn runtime_id(platform: &str, version: &str) -> String {
+    let name = RT_NAMES.iter().find(|r| r.0 == platform).map_or("iOS", |r| r.1);
+    format!("com.apple.CoreSimulator.SimRuntime.{name}-{}", version.replace('.', "-"))
+}
+
+/// simctl's device type identifier of a model, as Xcode names its device types: the model's words joined by '-'
+/// ("iPhone 17 Pro": com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro)
+pub fn device_type_id(model: &str) -> String {
+    let words: Vec<&str> = model.split(|c: char| !c.is_ascii_alphanumeric()).filter(|s| !s.is_empty()).collect();
+    format!("com.apple.CoreSimulator.SimDeviceType.{}", words.join("-"))
+}
+
+/// CoreSimulator's device.plist of a device (its keys, Xcode 27.2). lastUsedAt: when the device's data folder last
+/// changed (a boot writes there), to the second
+pub fn device_plist(d: &Instance, st: State) -> Vec<u8> {
+    use plist::{Dictionary, Value as Pl};
+    let used = std::fs::metadata(d.dir.join("data")).and_then(|m| m.modified()).unwrap_or_else(|_| std::time::SystemTime::now());
+    let used = std::time::UNIX_EPOCH + Duration::from_secs(used.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs());
+    let version = d.ios.rsplit(' ').next().unwrap_or("");
+    let mut b = vec![];
+    let _ = Pl::Dictionary(Dictionary::from_iter([
+        ("UDID", Pl::from(d.udid.as_str())),
+        ("deviceType", device_type_id(&d.model).into()),
+        ("isDeleted", false.into()),
+        ("isEphemeral", false.into()),
+        ("lastUsedAt", Pl::Date(used.into())),
+        ("name", d.name.as_str().into()),
+        ("runtime", runtime_id(&d.platform, version).into()),
+        ("runtimePolicy", "System".into()),
+        ("state", (st as u8 as i64).into()),
+    ]))
+    .to_writer_xml(&mut b);
+    b
+}
+
+/// The device's device.plist beside its data folder, where CoreSimulator keeps it (Devices/<UDID>/device.plist next to
+/// Devices/<UDID>/data, simctl's dataPath): tools that list simulators read lastUsedAt there. Written when it changed
+/// (a clone's copy then names the clone)
+pub fn sync_device_plist(d: &Instance, st: State) -> Result<()> {
+    let p = d.dir.join("device.plist");
+    let b = device_plist(d, st);
+    if std::fs::read(&p).is_ok_and(|old| old == b) {
+        return Ok(());
+    }
+    crate::net::write_atomic(&p, &b)
+}
+
 fn invalid_device(arg: &str) -> anyhow::Error {
     fail(148, format!("Invalid device: {arg}"))
 }
@@ -380,5 +428,43 @@ mod tests {
         assert_eq!(state_path(Booted, Shutdown), [ShuttingDown, Shutdown]);
         assert_eq!(state_path(Booting, Booting), []);
         assert_eq!(state_path(Shutdown, Booting), [Booting]);
+    }
+
+    #[test]
+    fn simctl_identifiers() {
+        assert_eq!(device_type_id("iPhone 17 Pro"), "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro");
+        assert_eq!(device_type_id("iPad Pro 13-inch (M5)"), "com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5");
+        assert_eq!(runtime_id("ios", "27.2"), "com.apple.CoreSimulator.SimRuntime.iOS-27-2");
+        assert_eq!(runtime_id("xros", "27.2"), "com.apple.CoreSimulator.SimRuntime.xrOS-27-2");
+    }
+
+    /// device.plist beside data/ (simctl's dataPath's parent) with Apple's keys, lastUsedAt a date; rewritten only when
+    /// it changed
+    #[test]
+    fn device_plist_beside_data() {
+        let d = crate::aot::scratch().join(format!("tdevplist-{}", std::process::id())).join("device-a64-t");
+        std::fs::create_dir_all(d.join("data")).unwrap();
+        std::fs::write(d.join("sim.env"), "SIMULATOR_UDID=0D1B2C3A-0000-5000-8000-000000000001\nSIMULATOR_MODEL_IDENTIFIER=iPhone18,1\n").unwrap();
+        std::fs::write(d.join("name"), "Panel phone\n").unwrap();
+        let inst = instance::load(&d);
+        sync_device_plist(&inst, State::Booted).unwrap();
+        let p = d.join("device.plist");
+        let v = plist::Value::from_file(&p).unwrap();
+        let dict = v.as_dictionary().unwrap();
+        assert_eq!(dict.get("UDID").and_then(|u| u.as_string()), Some("0D1B2C3A-0000-5000-8000-000000000001"));
+        assert_eq!(dict.get("name").and_then(|u| u.as_string()), Some("Panel phone"));
+        assert_eq!(dict.get("state").and_then(|u| u.as_signed_integer()), Some(3));
+        assert!(dict.get("deviceType").and_then(|u| u.as_string()).is_some_and(|t| t.starts_with("com.apple.CoreSimulator.SimDeviceType.")));
+        assert!(matches!(dict.get("lastUsedAt"), Some(plist::Value::Date(_))));
+        // an XML plist (what a JavaScript plist reader takes), the date as <date>
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.contains("<key>lastUsedAt</key>") && text.contains("<date>"), "{text}");
+        let before = std::fs::metadata(&p).unwrap().modified().unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        sync_device_plist(&inst, State::Booted).unwrap();
+        assert_eq!(std::fs::metadata(&p).unwrap().modified().unwrap(), before);
+        sync_device_plist(&inst, State::Shutdown).unwrap();
+        assert_eq!(plist::Value::from_file(&p).unwrap().as_dictionary().unwrap().get("state").and_then(|u| u.as_signed_integer()), Some(1));
+        std::fs::remove_dir_all(d.parent().unwrap()).unwrap();
     }
 }

@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="23727" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="pgc-aa-001">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="23721"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="System colors in document resources" minToolsVersion="11.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <!--Page controls (a fixed-frame default one, one with every value set), a wheels date picker, the scene's custom objects-->
+        <scene sceneID="pgs-aa-001">
+            <objects>
+                <viewController id="pgc-aa-001" customClass="ProbePaging" customModule="Probe" customModuleProvider="target" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="pgv-aa-001">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <pageControl opaque="NO" contentMode="scaleToFill" fixedFrame="YES" contentHorizontalAlignment="center" contentVerticalAlignment="center" numberOfPages="3" translatesAutoresizingMaskIntoConstraints="NO" id="pgp-aa-001">
+                                <rect key="frame" x="161" y="100" width="71" height="26"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>
+                            </pageControl>
+                            <pageControl opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" hidesForSinglePage="YES" defersCurrentPageDisplay="YES" numberOfPages="5" currentPage="2" translatesAutoresizingMaskIntoConstraints="NO" id="pgp-aa-002">
+                                <rect key="frame" x="16" y="150" width="361" height="26"/>
+                                <color key="pageIndicatorTintColor" systemColor="systemGrayColor"/>
+                                <color key="currentPageIndicatorTintColor" red="1" green="0.0" blue="0.0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                <connections>
+                                    <action selector="pageChanged:" destination="pgc-aa-001" eventType="valueChanged" id="pgx-aa-001"/>
+                                </connections>
+                            </pageControl>
+                            <datePicker contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" datePickerMode="dateAndTime" minuteInterval="1" style="wheels" translatesAutoresizingMaskIntoConstraints="NO" id="pgd-aa-001">
+                                <rect key="frame" x="16" y="200" width="361" height="126"/>
+                            </datePicker>
+                        </subviews>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                        <constraints>
+                            <constraint firstItem="pgp-aa-002" firstAttribute="leading" secondItem="pga-aa-001" secondAttribute="leading" constant="16" id="pgk-aa-001"/>
+                            <constraint firstItem="pga-aa-001" firstAttribute="trailing" secondItem="pgp-aa-002" secondAttribute="trailing" constant="16" id="pgk-aa-002"/>
+                            <constraint firstItem="pgp-aa-002" firstAttribute="top" secondItem="pga-aa-001" secondAttribute="top" constant="91" id="pgk-aa-003"/>
+                            <constraint firstItem="pgd-aa-001" firstAttribute="leading" secondItem="pga-aa-001" secondAttribute="leading" constant="16" id="pgk-aa-004"/>
+                            <constraint firstItem="pga-aa-001" firstAttribute="trailing" secondItem="pgd-aa-001" secondAttribute="trailing" constant="16" id="pgk-aa-005"/>
+                            <constraint firstItem="pgd-aa-001" firstAttribute="top" secondItem="pgp-aa-002" secondAttribute="bottom" constant="24" id="pgk-aa-006"/>
+                        </constraints>
+                        <viewLayoutGuide key="safeArea" id="pga-aa-001"/>
+                    </view>
+                    <connections>
+                        <outlet property="dataSource" destination="pgo-aa-001" id="pgo-aa-101"/>
+                        <outlet property="helper" destination="pgo-aa-002" id="pgo-aa-102"/>
+                        <outlet property="pages" destination="pgp-aa-002" id="pgo-aa-103"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="pgf-aa-001" sceneMemberID="firstResponder"/>
+                <customObject id="pgo-aa-001" customClass="ProbeDataSource"/>
+                <customObject id="pgo-aa-002" customClass="ProbeHelper" customModule="Probe" customModuleProvider="target">
+                    <userDefinedRuntimeAttributes>
+                        <userDefinedRuntimeAttribute type="string" keyPath="name" value="helper"/>
+                    </userDefinedRuntimeAttributes>
+                    <connections>
+                        <outlet property="owner" destination="pgc-aa-001" id="pgo-aa-104"/>
+                    </connections>
+                </customObject>
+                <customObject id="pgo-aa-003"/>
+            </objects>
+            <point key="canvasLocation" x="0.0" y="0.0"/>
+        </scene>
+        <!--A table view controller whose table's data source is a custom object of its scene-->
+        <scene sceneID="pgs-aa-002">
+            <objects>
+                <tableViewController storyboardIdentifier="PagingTable" id="pgt-aa-001" sceneMemberID="viewController">
+                    <tableView key="view" clipsSubviews="YES" contentMode="scaleToFill" alwaysBounceVertical="YES" dataMode="prototypes" style="plain" separatorStyle="default" rowHeight="44" sectionHeaderHeight="28" sectionFooterHeight="28" id="pgt-aa-002">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                        <connections>
+                            <outlet property="dataSource" destination="pgo-aa-004" id="pgo-aa-105"/>
+                            <outlet property="delegate" destination="pgt-aa-001" id="pgo-aa-106"/>
+                        </connections>
+                    </tableView>
+                </tableViewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="pgf-aa-002" sceneMemberID="firstResponder"/>
+                <customObject id="pgo-aa-004" customClass="ProbeDataSource"/>
+            </objects>
+            <point key="canvasLocation" x="500" y="0.0"/>
+        </scene>
+    </scenes>
+    <resources>
+        <systemColor name="systemBackgroundColor">
+            <color white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+        </systemColor>
+        <systemColor name="systemGrayColor">
+            <color red="0.5568627451" green="0.5568627451" blue="0.57647058819999997" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </systemColor>
+    </resources>
+</document>
