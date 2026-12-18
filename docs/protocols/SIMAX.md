@@ -90,7 +90,8 @@ Any other element whose `accessibilityActivationPoint` is not its frame's centre
 where VoiceOver and XCUITest touch.
 An element under an opaque view in front of it has `covered: true` and `under` (that view's class): a later subview
 of one of its containers that hides it at its touch point (`hit`, else its visible part's centre). Opaque: alpha ≥ 0.99
-down to it, a background whose alpha is ≥ 0.99, no layer mask, at least 40x40 pt (rounded corners count as cut by 30%
+down to it, a background whose alpha is ≥ 0.99, no layer mask, taking touches (`userInteractionEnabled`, as UIKit's
+hit test: a view that takes none lets them through, and so does all it holds), a finite frame, at least 40x40 pt (rounded corners count as cut by 30%
 of their radius); a plain container is looked into, three levels deep. An earlier subview lifted above a later one (a
 greater `layer.zPosition`: a collection view's `zIndex`) is not hidden by it. Web elements under such a view over their web view
 are marked the same way.

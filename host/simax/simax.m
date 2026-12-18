@@ -323,10 +323,16 @@ static BOOL switch_point(id e, CGRect f, Walk* w, CGPoint* pt) {
 // Opaque: alpha >= 0.99 all the way down to it, an opaque background (layer.backgroundColor alpha >= 0.99, no mask),
 // at least 40 x 40 pt. A plain container is looked into (a sheet's shadow view holding its opaque content), three
 // levels at most; a view it holds that is opaque counts in its place.
+// A view that takes no touches (userInteractionEnabled NO) lets a touch through to what is under it, and so does
+// everything in it (UIKit's hit test skips the subtree): it covers nothing (a split view's column separator, a
+// decoration over a list). A view placed nowhere (frame (inf, inf; 0, 0): a collapsed split view's separator) converts
+// to a rect that is not finite: it covers nothing either.
 static void opaque_rects(Walk* w, UIView* v, int depth, NSMutableArray* out) {
-	if (depth > 3 || out.count >= 8 || v.hidden || v.alpha < 0.99 || v.layer.mask) return;
+	if (depth > 3 || out.count >= 8 || v.hidden || v.alpha < 0.99 || v.layer.mask || !v.userInteractionEnabled) return;
 	CGRect r = place(w, to_screen(v, v.bounds));
-	if (r.size.width < 40 || r.size.height < 40) return;
+	if (CGRectIsNull(r) || CGRectIsInfinite(r) || !isfinite(r.origin.x) || !isfinite(r.origin.y) || !isfinite(r.size.width) ||
+	    !isfinite(r.size.height) || r.size.width < 40 || r.size.height < 40)
+		return;
 	CGColorRef bg = v.layer.backgroundColor;
 	if (bg && CGColorGetAlpha(bg) >= 0.99) {
 		// rounded corners: the square inside the arcs' reach still covers
