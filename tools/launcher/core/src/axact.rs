@@ -25,11 +25,17 @@ pub const FIRST_FOCUS_WAIT: Duration = Duration::from_secs(8);
 /// The first responder of one process (simax `focus`), when it has one
 pub fn focus_of(inst: &Instance, pid: u32) -> Option<Value> {
     let v = ax::ask_pid(inst, pid, &json!({"op": "focus"}), Duration::from_millis(1500)).ok()?;
-    (v["focused"].as_bool() == Some(true)).then(|| with_pid(v, pid))
+    (v["focused"].as_bool() == Some(true)).then(|| with_pid(inst, v, pid))
 }
 
-fn with_pid(mut v: Value, pid: u32) -> Value {
+/// simax's `focus` answer of a process, with its pid and its frame in the snapshot's points (a zoomed app's: ax::Zoom)
+fn with_pid(inst: &Instance, mut v: Value, pid: u32) -> Value {
     v["pid"] = json!(pid);
+    if v["frame"].is_array() {
+        if let Some(z) = ax::zoom_of(inst, pid) {
+            z.json_rect(&mut v["frame"]);
+        }
+    }
     v
 }
 
@@ -40,7 +46,7 @@ pub fn focus_any(inst: &Instance) -> Option<Value> {
         let pid = ax::pid_of_sock(&ep.sock);
         if let Ok(Some(v)) = ax::ask(&ep.sock, &json!({"op": "focus"}), Duration::from_millis(1500)) {
             if v["focused"].as_bool() == Some(true) && v["text_input"].as_bool() == Some(true) {
-                found.push(with_pid(v, pid));
+                found.push(with_pid(inst, v, pid));
             }
         }
     }
