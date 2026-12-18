@@ -154,7 +154,7 @@ fn refusals() {
     for (doc, want) in [
         (xib(ph, "AppleTV.CocoaTouch"), Some("T.xib: targetRuntime \"AppleTV.CocoaTouch\" is not iOS or tvOS")),
         (xib(&format!("{ph}<button id=\"b\" frobnicate=\"YES\"/>"), "iOS.CocoaTouch"), Some("T.xib: <button> frobnicate=\"YES\" isn't something x86Sim's ibtool compiles yet")),
-        (xib(&format!("{ph}<pageControl id=\"b\"/>"), "iOS.CocoaTouch"), Some("T.xib: <pageControl> isn't an object x86Sim's ibtool compiles yet")),
+        (xib(&format!("{ph}<mapView id=\"b\"/>"), "iOS.CocoaTouch"), Some("T.xib: <mapView> isn't an object x86Sim's ibtool compiles yet")),
         ("<document targetRuntime=\"iOS.CocoaTouch\"/>".into(), Some("T.xib: no <objects>")),
         ("<document".into(), Some("unclosed token: line 1, column 0")),
         // the general compiler's: placeholders only, a bare button
@@ -284,14 +284,21 @@ fn gen_pickers() {
 /// whose segue shows a scene) and a prototype cell whose segue shows another storyboard's scene; Bits.storyboard: a
 /// black large-title bar keeping its superview's margins, a grouped static table dismissing the keyboard interactively
 /// with a list content configuration cell, a popover content size, a tap that delays touches in a contained
-/// controller's scene. The Info.plists too.
+/// controller's scene; Paging.storyboard (golden: ibtool 27.3): page controls (a fixed-frame default one, one with
+/// every value and an action), a wheels date picker, a scene's custom objects (with a module, with runtime attributes
+/// and an outlet of their own, without a class) held by its controller and, in another scene, the data source of a
+/// table view controller's table; Objects.storyboard (ibtool 27.3): custom objects and a gesture recognizer of a scene,
+/// their ids out of document order; Steppers.storyboard (ibtool 27.3): Interface Builder's default stepper and one with
+/// every value and flag set; Fields.storyboard (ibtool 27.3): text fields of each border style, WebDriverAgent's
+/// rounded-rect shapes (one clearing on edit, one with size constraints), the others no constraint names. The
+/// Info.plists too.
 #[test]
 fn gen_storyboards_byte_identical() {
     let base = fixtures().join("gen");
     let tmp = std::env::temp_dir().join(format!("x86sim-ibtool-gen-sb-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
     let c = Ctx { module: Some("Probe".into()), min_deploy: Some((16, 0)), ..Default::default() };
-    for name in ["Legacy", "TV", "Cells", "Gestures", "Strip", "Unwind", "Bars", "Shapes", "Static", "Bits"] {
+    for name in ["Legacy", "TV", "Cells", "Gestures", "Strip", "Unwind", "Bars", "Shapes", "Static", "Bits", "Paging", "Objects", "Steppers", "Fields"] {
         let sbc = compile_storyboard(&c, base.join(format!("src/{name}.storyboard")).to_str().unwrap(), tmp.to_str().unwrap()).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         let (got, want) = (tree(Path::new(&sbc)), tree(&base.join(format!("golden/{name}.storyboardc"))));
         assert_eq!(got.keys().collect::<Vec<_>>(), want.keys().collect::<Vec<_>>(), "{name}");

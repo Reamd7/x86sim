@@ -201,9 +201,9 @@ pub fn status() -> Status {
         },
     ));
 
-    // actool, built into the SDK's platforms by setup and repair, of other sources or by another Swift toolchain
+    // actool, built into the SDK's platforms by setup and repair, of other sources or linked to a Swift runtime
     if bundle.exists() && !setup::sdk::actool_current() {
-        v.push(Piece::new("actool", "actool", "stale", "built from older sources or by another Swift toolchain than the one on PATH", "x86sim dev setup repair"));
+        v.push(Piece::new("actool", "actool", "stale", "built from older sources, or linked to a Swift toolchain's runtime (an older build)", "x86sim dev setup repair"));
     }
 
     // the host programs actool runs for a catalog's SVG, PDF and HEIC images (hosttools.rs)
