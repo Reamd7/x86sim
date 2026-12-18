@@ -988,6 +988,8 @@ fn busy_app(v: &Value) -> Option<String> {
 }
 
 pub fn snapshot(inst: &Instance, opt: SnapOpts) -> Result<Snapshot> {
+    // its backboardd or SpringBoard being restarted (crate::recover): read once they are back
+    crate::recover::wait_done(inst);
     let mut s = snapshot_once(inst, opt)?;
     if s.ax_fresh {
         // a process just turned accessibility on for this request and answered before its accessibility bundles were

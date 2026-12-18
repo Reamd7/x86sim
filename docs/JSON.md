@@ -1511,6 +1511,7 @@ One that waits, as `x86sim limits` shows it
 | `cost_mb` | number | always |  |
 | `free` | integer | always |  |
 | `free_pairs` | integer | always | members whose phone and paired watch are both free and ready (phone_take paired_watch) |
+| `freeze_idle` | boolean | always | free members are frozen until taken (`pool up --freeze on\|off`) |
 | `ksm` | Ksm | always |  |
 | `limits` | Status | optional | the host limits and their use (crate::limits::status) |
 | `mem_available_mb` | number | always |  |
@@ -1584,6 +1585,7 @@ A device someone holds, as `x86sim limits` shows it
 | field | type | present | meaning |
 |---|---|---|---|
 | `expires_in_ms` | integer or null | always | the time left on the lease |
+| `frozen` | boolean | always | free and frozen until a take (the pool's freeze_idle): no CPU, its memory kept, thawed at once when taken |
 | `holder` | string or null | always |  |
 | `holder_pid` | integer or null | always |  |
 | `hung` | boolean | always | running but its SpringBoard does not answer (it is restarted when free) |

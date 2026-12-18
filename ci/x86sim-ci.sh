@@ -16,6 +16,10 @@
 #   x86sim-ci.sh collect DIR
 #                         each running device's capture (screen, last seconds, accessibility snapshot, logs) under
 #                         DIR/devices, plus the host's limits / check / pool state, for the job's artifacts
+#   x86sim-ci.sh summary DIR [NAME]
+#                         the captures in DIR as Markdown (the indexes x86sim test --capture-on-failure and collect
+#                         write, each failure's message), appended to $GITHUB_STEP_SUMMARY (the job's page) when there
+#                         is one, else printed; NAME: the uploaded artifact's name, which the links point into
 #   x86sim-ci.sh down [--delete]
 #                         stop the pool's devices (--delete: remove them too)
 #
@@ -219,6 +223,49 @@ cmd_collect() {
 		timeout 60 "$CI_DIR/bin/x86sim" --phone "$d" snapshot > "$dir/devices/$d/snapshot.txt" 2>&1 || true
 		timeout 60 "$CI_DIR/bin/x86sim" --phone "$d" ps > "$dir/devices/$d/processes.txt" 2>&1 || true
 	done
+	# index.html and summary.md over the devices' captures (the job page's summary lists them)
+	[ -z "$running" ] || timeout 60 "$CI_DIR/bin/x86sim" capture index "$dir/devices" >/dev/null 2>&1 || true
+}
+
+# The captures in DIR as Markdown for the job's page: each index (the summary.md of a folder that is no capture
+# itself: x86sim test --capture-on-failure's, collect's devices/) with its links, which point into the uploaded folder,
+# as text, then each failed test's message, folded. GitHub takes up to 1 MiB per step.
+cmd_summary() {
+	local dir=${1:?summary DIR} art=${2:-the artifacts}
+	dir=${dir%/}
+	[ -d "$dir" ] || { say "summary: no folder $dir"; return 0; }
+	if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+		summary_md "$dir" "$art" | head -c 1000000 >> "$GITHUB_STEP_SUMMARY" || true
+	else
+		summary_md "$dir" "$art"
+	fi
+}
+
+summary_md() {
+	local dir=$1 art=$2 f d rel n=0
+	# a value put in a sed replacement as it is
+	esc() { printf '%s' "$1" | sed 's/[#&\\]/\\&/g'; }
+	printf '## x86Sim captures\n\n'
+	while IFS= read -r f; do
+		d=$(dirname "$f")
+		n=$((n + 1))
+		[ ! -e "$d/capture.json" ] || continue
+		rel=${d#"$dir"}
+		rel=${rel#/}
+		printf '### %s\n' "${rel:-$(basename "$dir")}"
+		# "- [label](sub/summary.md) on phone: note" -> "- label (`sub/` in NAME) on phone: note"; the page drops
+		# what reads as an HTML tag (a note's "<unknown>")
+		sed -E '1{/^# /d}; s/</\&lt;/g; s#^- \[(.*)\]\(([^()]*)/summary\.md\)#- \1 (`'"$(esc "${rel:+$rel/}")"'\2/` in '"$(esc "$art")"')#' "$f"
+		printf '\n'
+	done < <(find "$dir" -maxdepth 4 -name summary.md | sort)
+	# each failed test's message (a capture whose summary has one), folded
+	while IFS= read -r f; do
+		grep -q '^## Failure' "$f" || continue
+		printf '<details><summary>%s</summary>\n\n' "$(sed -n '1s/^# //p' "$f" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')"
+		awk '/^- Device:/ {print; print ""; next} /^## / {p = ($0 == "## Failure"); next} p' "$f"
+		printf '</details>\n\n'
+	done < <(find "$dir" -maxdepth 4 -name summary.md -execdir test -e capture.json \; -print | sort)
+	[ "$n" -gt 0 ] || printf 'No captures in %s.\n' "$dir"
 }
 
 cmd_down() {
@@ -235,6 +282,7 @@ cache-keys) cmd_cache_keys ;;
 prepare) cmd_prepare ;;
 boot) cmd_boot "$@" ;;
 collect) cmd_collect "$@" ;;
+summary) cmd_summary "$@" ;;
 down) cmd_down "$@" ;;
 *) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; [ -z "$c" ] || exit 2 ;;
 esac

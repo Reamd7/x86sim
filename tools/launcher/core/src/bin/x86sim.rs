@@ -200,7 +200,7 @@ fn leading(c: &str, a: &[String]) -> bool {
         "arkit" => not(&["on", "off"]),
         "nfc" => not(&["on", "off", "tap", "log", "clear"]),
         "test" | "xctest" => n >= 2 && not(&["fetch-platform"]) && !f.ends_with(".xctestrun"),
-        "start" | "stop" | "restart" | "pause" | "resume" => not(&[]),
+        "start" | "stop" | "restart" | "pause" | "resume" | "recover" => not(&[]),
         "wait" => not(&["home", "app", "still"]) && f.parse::<f64>().is_err(),
         "screenshot" | "shot" => not(&[]) && !f.to_lowercase().ends_with(".png") && f.parse::<u32>().is_err(),
         "env" => not(&["show", "help"]),
@@ -362,7 +362,7 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
             Some("set" | "device" | "check" | "gate" | "release" | "status" | "park" | "unpark" | "keep" | "front" | "cancel") => ctl(ctl::limits::main, a),
             _ => ctl(ctl::limits::main, with("status", a)),
         },
-        "start" | "stop" | "restart" | "pause" | "resume" => sim(c, &a, picked),
+        "start" | "stop" | "restart" | "pause" | "resume" | "recover" => sim(c, &a, picked),
         "pool" => Ok(Done::Exit(pool::main(a))),
         c if SETTINGS.contains(&c) => {
             // erase / clone destroy or copy a whole device: only one named here, never the configured default
@@ -424,14 +424,20 @@ fn name_process(tool: &str) {
     unsafe { libc::prctl(libc::PR_SET_NAME, name.as_ptr()) };
 }
 
-/// start [--wait S] / stop / restart / pause / resume the device (core sim.rs, pause.rs; a boot obeys the host limits)
+/// start [--wait S] / stop / restart / pause / resume / recover [--service S] [--wait S] the device (core sim.rs,
+/// pause.rs, recover.rs; a boot obeys the host limits)
 fn sim(c: &str, a: &[String], picked: bool) -> Result<Done> {
     let dev = devlife::configured_device();
-    let mut wait = 0;
+    let mut wait = if c == "recover" { 120 } else { 0 };
+    let mut service = None;
     let mut it = a.iter();
     while let Some(x) = it.next() {
         match x.as_str() {
-            "--wait" if c == "start" => wait = it.next().and_then(|s| s.parse().ok()).context("--wait SECONDS")?,
+            "--wait" if c == "start" || c == "recover" => wait = it.next().and_then(|s| s.parse().ok()).context("--wait SECONDS")?,
+            "--service" if c == "recover" => {
+                let s = it.next().context("--service auto|backboardd|springboard")?;
+                service = if s == "auto" { None } else { Some(x86sim_core::recover::Service::parse(s).with_context(|| format!("--service auto|backboardd|springboard, not {s:?}"))?) };
+            }
             // a leading NAME that is a device was taken already (`leading`); stop also reaches a phone that runs on from
             // a folder that is no device (a half-made pool clone: nothing else could stop it, #293)
             x if !x.starts_with('-') && !picked => {
@@ -463,6 +469,18 @@ fn sim(c: &str, a: &[String], picked: bool) -> Result<Done> {
         "resume" => {
             let inst = instance::load(&dev);
             println!("{}", if x86sim_core::pause::resume(&inst)? { "resumed" } else { "not paused" });
+        }
+        "recover" => {
+            let r = x86sim_core::recover::recover(&instance::load(&dev), service, std::time::Duration::from_secs(wait.clamp(10, 900)))?;
+            match &r.restarted {
+                Some(job) => println!(
+                    "{job} restarted ({}; {}): back in {:.1} s",
+                    r.why,
+                    if r.via.as_deref() == Some("pid") { "ended by its pid: its launchctl did not answer" } else { "launchctl kickstart -k" },
+                    r.back_in_ms as f64 / 1000.0
+                ),
+                None => println!("{}: {}", r.phone, r.why),
+            }
         }
         _ => println!("restarting (pid {})", x86sim_core::sim::restart(&dev)?),
     }
