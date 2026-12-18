@@ -21,7 +21,8 @@ status bar: 2:23 AM | Cellular: No signal | 100% battery power: Not charging
 ```
 
 - **Refs are stable.** An element keeps its ref for as long as it is on screen, across snapshots and CLI calls,
-  so an agent can act on a ref it saw a few steps back. `snapshot diff=true` shows only what changed (`+` new,
+  so an agent can act on a ref it saw a few steps back (a web view keeps its own while it shows the same page: the same
+  title and URL; another page is a new element). `snapshot diff=true` shows only what changed (`+` new,
   `-` gone, `~` a label, value or state changed).
 - **JSON has a version and a change signature.** Every `--json` output and MCP structured result carries `"schema"`,
   its layout version ([JSON.md](JSON.md) documents each one); `snapshot` also carries `"rev"`, a 16-digit hash of what is on screen (each element's ref, role, label, value and

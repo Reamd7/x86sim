@@ -663,7 +663,9 @@ fn save_refs(inst: &Instance, st: &RefState) {
 /// Gives each element of `cur` the ref it had in `prev` when it is the same element:
 /// 1. the same key in the same process (simax's `key`: a DOM node's identity, a cell's index path; a cell's element
 ///    also needs its label, identifier or object to be the same, else the rows moved), or the same object (pid + oid)
-///    still with the same role and label or id;
+///    still with the same role and label or id. A web view is such an object (its oid is the WKWebView, while a DOM
+///    item's oid without a key is only its place in the walk), and stays the same element while it shows the same
+///    page (title and URL: an untitled page has no label to be found by);
 /// 2. else the only previous element of the same app with the same role and id, else the nearest one with the same
 ///    role and label (recreated cells, a relaunched app). Two keyed elements of one process with different keys are
 ///    different elements: they never trade refs on a label they share ("by", "|" on every row of a web page) unless
@@ -674,17 +676,20 @@ fn assign_refs(cur: &mut [El], prev: &[El], next: &mut u32) {
     let mut used: HashSet<String> = HashSet::new();
     let key_obj = |e: &El| format!("{}|{}", e.pid, e.oid);
     let key_key = |e: &El| e.key.as_ref().map(|k| format!("{}|{}|{}", e.pid, e.role, k));
-    let by_obj: HashMap<String, &El> = prev.iter().filter(|e| !e.web).map(|e| (key_obj(e), e)).collect();
+    // an object of its own: a native view's element, or a web view (not the DOM items read through it)
+    let own_object = |e: &El| !e.web || e.role == "webview";
+    let by_obj: HashMap<String, &El> = prev.iter().filter(|e| own_object(e)).map(|e| (key_obj(e), e)).collect();
     let by_key: HashMap<String, &El> = prev.iter().filter_map(|e| key_key(e).map(|k| (k, e))).collect();
     let mut pending = Vec::new();
     for (i, e) in cur.iter_mut().enumerate() {
-        let same_content = |p: &El| p.label == e.label || (p.id.is_some() && p.id == e.id);
+        // a web view's content is its page: another URL is another page, also when neither has a title
+        let same_content = |p: &El| (p.label == e.label || (p.id.is_some() && p.id == e.id)) && (e.role != "webview" || p.value == e.value);
         let hit = match key_key(e).and_then(|k| by_key.get(&k).copied()) {
             // a DOM node is itself whatever it says now; a cell's row only while it shows the same thing
             Some(p) if p.web == e.web && (e.web || same_content(p) || p.oid == e.oid) => Some(p),
             Some(_) => None,
             None => match by_obj.get(&key_obj(e)) {
-                Some(p) if !e.web && p.role == e.role && same_content(p) && (p.key.is_none() || e.key.is_none() || p.key == e.key) => Some(*p),
+                Some(p) if own_object(e) && p.web == e.web && p.role == e.role && same_content(p) && (p.key.is_none() || e.key.is_none() || p.key == e.key) => Some(*p),
                 _ => None,
             },
         };
@@ -711,6 +716,8 @@ fn assign_refs(cur: &mut [El], prev: &[El], next: &mut u32) {
         let free: Vec<&El> = prev
             .iter()
             .filter(|p| !used.contains(&p.r) && p.app == e.app && p.role == e.role && p.web == e.web)
+            // a web view that shows another page (another URL under the same title) is not the one it was
+            .filter(|p| e.role != "webview" || p.value == e.value)
             .filter(|p| p.key.is_none() || e.key.is_none() || p.pid != e.pid || (count(prev, p) == 1 && count(cur, e) == 1))
             .collect();
         let r = e.id.as_ref().and_then(|id| unique(free.iter().copied().filter(|p| p.id.as_ref() == Some(id)).collect())).or_else(|| {
@@ -3392,6 +3399,39 @@ mod tests {
         let mut cur3 = vec![keyed("", "w#dom:b.1", "link", "More", "dom:b.1", 690.0, true)];
         assign_refs(&mut cur3, &prev, &mut next);
         assert_eq!(cur3[0].r, "e9");
+    }
+
+    #[test]
+    fn a_web_view_keeps_its_ref_while_it_shows_the_same_page() {
+        // Safari's web view as simax gives it: the WKWebView's oid, the title as label (none: an untitled page, a text
+        // file), the URL as value, no key
+        let wv = |r: &str, oid: &str, title: Option<&str>, url: &str| El { label: title.map(Into::into), value: Some(url.into()), web: true, ..el(r, 1, oid, "webview", "", 400.0) };
+        let robots = "https://www.google.com/robots.txt";
+        let prev = vec![wv("e80", "w1", None, robots)];
+        // the same page, unchanged: the same ref, so the same rev
+        let mut cur = vec![wv("", "w1", None, robots)];
+        let mut next = 81;
+        assign_refs(&mut cur, &prev, &mut next);
+        assert_eq!(cur[0].r, "e80");
+        let snap = |els: Vec<El>| Snapshot { elements: els, ..Default::default() };
+        assert_eq!(snap(cur.clone()).signature(), snap(prev.clone()).signature());
+        // another untitled page in the same web view: a new element
+        let mut cur = vec![wv("", "w1", None, "https://example.com/robots.txt")];
+        assign_refs(&mut cur, &prev, &mut next);
+        assert_eq!(cur[0].r, "e81");
+        // a titled page: kept while title and URL stay, new when the URL moves on under the same title
+        let prev = vec![wv("e90", "w1", Some("Docs"), "https://x.test/a")];
+        let mut cur = vec![wv("", "w1", Some("Docs"), "https://x.test/a")];
+        assign_refs(&mut cur, &prev, &mut next);
+        assert_eq!(cur[0].r, "e90");
+        let mut cur = vec![wv("", "w1", Some("Docs"), "https://x.test/b")];
+        assign_refs(&mut cur, &prev, &mut next);
+        assert_eq!(cur[0].r, "e82");
+        // a DOM item's oid without a key is only its place in the walk: not an identity
+        let item = |r: &str| El { label: None, web: true, ..el(r, 1, "w1#3", "image", "", 100.0) };
+        let mut cur = vec![item("")];
+        assign_refs(&mut cur, &[item("e7")], &mut next);
+        assert_eq!(cur[0].r, "e83");
     }
 
     #[test]
