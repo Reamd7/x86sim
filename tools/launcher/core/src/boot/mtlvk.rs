@@ -313,7 +313,7 @@ mod tests {
     #[test]
     fn starts_outside_the_phone() {
         use std::os::unix::fs::PermissionsExt;
-        let t = std::env::temp_dir().join(format!("x86sim-mtlvk-{}", std::process::id()));
+        let t = crate::aot::scratch().join(format!("x86sim-mtlvk-{}", std::process::id()));
         std::fs::create_dir_all(&t).unwrap();
         // a stand-in named mtlvk: makes its socket file, then waits
         let bin = t.join("mtlvk");
@@ -344,7 +344,7 @@ mod tests {
     impl Rig {
         fn new(name: &str) -> Rig {
             use std::os::unix::fs::PermissionsExt;
-            let t = std::env::temp_dir().join(format!("x86sim-mtlvk-{name}-{}", std::process::id()));
+            let t = crate::aot::scratch().join(format!("x86sim-mtlvk-{name}-{}", std::process::id()));
             std::fs::create_dir_all(&t).unwrap();
             // (scripts: a process's name is its file's; a symlink to coreutils' sleep refuses another name)
             for (name, touch) in [("mtlvk", "touch \"$1\"\n"), (super::super::COMM, "")] {
@@ -428,7 +428,7 @@ mod tests {
     /// A phone on its own state dir's helper records nothing (its pidfile is the record)
     #[test]
     fn own_helper_not_recorded() {
-        let t = std::env::temp_dir().join(format!("x86sim-mtlvk-own-{}", std::process::id()));
+        let t = crate::aot::scratch().join(format!("x86sim-mtlvk-own-{}", std::process::id()));
         let st = t.join("run-a64-x");
         super::record_shared(&st, &crate::rundir::sockets(&st).join("mtlvk.sock"));
         let recorded = super::shared_record(&st).exists();
@@ -442,7 +442,7 @@ mod tests {
     fn lock_serializes() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
-        let t = std::env::temp_dir().join(format!("x86sim-mtlvk-lock-{}", std::process::id()));
+        let t = crate::aot::scratch().join(format!("x86sim-mtlvk-lock-{}", std::process::id()));
         std::fs::create_dir_all(&t).unwrap();
         let base = t.join("mtlvk");
         let (inside, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
