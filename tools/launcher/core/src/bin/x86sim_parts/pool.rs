@@ -16,12 +16,14 @@ const USAGE: &str = "usage: x86sim pool <command> [--pool NAME] [--json]
                     --freeze: a free member at its home screen is frozen until a take thaws it (no CPU, memory
                     kept; on by default), kept for the pool
   take [--ttl S] [--reset none|apps|restart|erase] [--pid PID | --hold-parent] [--holder TEXT] [--wait S] [--paired-watch]
-     [--priority background|normal|high] [--booted-only]
+     [--priority background|normal|high] [--booted-only] [--needs FEATURE,...]
                     a booted free phone that answers (prints its name; --paired-watch: and its booted paired watch, made
                     if needed, on the next line; --json: also its folder, `id`, and path). With --wait, when none is
                     free, a member that is off is booted for it (--booted-only: never; it waits for a booted one). The
                     lease ends at --ttl (default 1800 s) or when the --pid process (--hold-parent: the calling shell)
-                    exits; then the phone is reset and free again
+                    exits; then the phone is reset and free again. --needs: features it must have on (x86sim aot
+                    features list), e.g. assets,safari on a lean pool: a free phone that has them, else one is restarted
+                    with them on (they stay on after the lease; reset erase brings back the pool's set)
   release PHONE [--reset MODE]   give it back (reset in the background; default: the mode given at take, else apps)
   renew PHONE [--ttl S]          extend a lease
   status            members, leases, memory per phone, room for more, KSM, reflink cloning
@@ -105,6 +107,7 @@ fn run(a: &mut Vec<String>) -> anyhow::Result<()> {
                 paired_watch: flag(a, "--paired-watch"),
                 priority: opt(a, "--priority").unwrap_or_default(),
                 booted_only: flag(a, "--booted-only"),
+                needs: opt(a, "--needs").map(|s| s.split(',').map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect()).unwrap_or_default(),
                 ..Default::default()
             };
             let t = pool::take(&name, &o)?;

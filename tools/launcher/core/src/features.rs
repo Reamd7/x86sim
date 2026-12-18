@@ -88,6 +88,37 @@ pub fn set(device: &Path, id: &str, on: bool) -> Result<Profile> {
     Ok(p)
 }
 
+/// The features a device must have on (`pool take --needs`): each a known feature id
+pub fn check(ids: &[String]) -> Result<()> {
+    let d = defs();
+    for id in ids {
+        if !d.features.iter().any(|f| f.id == *id) {
+            bail!("unknown feature {id} (known: {})", d.features.iter().map(|f| f.id.as_str()).collect::<Vec<_>>().join(", "));
+        }
+    }
+    Ok(())
+}
+
+/// Whether every one of `ids` is on in the device's features
+pub fn has(device: &Path, ids: &[String]) -> bool {
+    let p = load(device);
+    ids.iter().all(|id| p.enabled(id))
+}
+
+/// Turns `ids` on (the rest as they are); whether any was off. Applies at the next boot.
+pub fn turn_on(device: &Path, ids: &[String]) -> Result<bool> {
+    let mut p = load(device);
+    let off: Vec<&String> = ids.iter().filter(|id| !p.enabled(id)).collect();
+    if off.is_empty() {
+        return Ok(false);
+    }
+    for id in off {
+        p.features.insert(id.clone(), true);
+    }
+    save(device, &p)?;
+    Ok(true)
+}
+
 pub fn apply_preset(device: &Path, name: &str) -> Result<Profile> {
     let d = defs();
     let Some(ps) = d.presets.get(name) else { bail!("unknown preset {name} (full, lean, minimal)") };

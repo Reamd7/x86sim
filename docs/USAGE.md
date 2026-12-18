@@ -423,11 +423,18 @@ does the same).
   | Home (homed) | on | off | off | HMHomeManager never reports its homes |
   | Game Center (gamed) | on | off | off | GKLocalPlayer sign-in fails at once (GKError 6) |
   | App marketplaces (managedappdistributiond) | on | off | off | AppDistributor fails at once |
+  | Safari services (webbookmarksd) | on | off | off | SafariServices' extension state and Reading List never answer |
+  | Downloadable assets (mobileassetd, axassetsd; mobileassetd stays while Siri is on) | on | off | off | no speech voices: AVSpeechSynthesizer says nothing |
   | Maps, Photos, Files, Location | on | on | off | those apps and services fail |
 
   Lean is meant for headless test pools: what it turns off is either UI a test of another app never sees, or a
-  service only its own API asks for (HomeKit, Game Center, MarketplaceKit: Apple's simulator answers them, x86Sim
-  without them answers an error or nothing). Kept on in every set, on purpose:
+  service only its own API asks for (HomeKit, Game Center, MarketplaceKit, SafariServices, speech voices: Apple's
+  simulator answers them, x86Sim without them answers an error or nothing). Safari services and downloadable assets
+  came from comparing the services a booted phone runs at idle with simslim's list of services a test can do without
+  (github.com/mobai-app/simslim): together ~140 MB RSS a lean phone (iOS 27.2). A test that needs one of them takes
+  its phone with it: `pool take --needs assets,safari` (MCP `phone_take needs`) gets a free phone that has them on,
+  else one is restarted with them on (seconds to a minute or two); they stay on after the lease, and a reset `erase`
+  brings back the pool's set. Kept on in every set, on purpose:
   - **assistantd**: the keyboard's (dictation availability). Without it the app's main thread spins at the first
     text field tap and no keyboard comes up, so UI tests that type would hang.
   - **sharingd**: the share sheet (UIActivityViewController's activities). Started at boot to prime its extension

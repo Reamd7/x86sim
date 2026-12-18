@@ -11,6 +11,13 @@
     "id": {
       "type": "string"
     },
+    "needs": {
+      "description": "the features asked for (--needs), all on",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "path": {
       "type": "string"
     },
