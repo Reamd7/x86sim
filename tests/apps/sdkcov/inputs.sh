@@ -54,8 +54,11 @@ for k in ${want:-$all}; do
 			grep -qs "X86TEST sdkcov only " "$f" || return; timeout 5 tail -f /dev/null; touch "$OUT/clip-sent"
 			xs launch --env _XCAppClipURL=https://example.com/sdkcov com.x86sim.test.sdkcov.Clip; } ; undo() { xs terminate com.x86sim.test.sdkcov.Clip; } ;;
 		# App Tracking Transparency answered ahead: the app's kTCCServiceUserTracking row allowed (as the prompt's Allow
-		# writes it; ref-mac.sh TRACKING=1 on the Mac), removed afterwards so a later run starts not determined again
-		tracking) id=func:AppTrackingTransparency.input-tracking-granted; send() { sqlite3 "$X86SIM_DEVICE/data/Library/TCC/TCC.db" "insert or replace into access
+		# writes it; ref-mac.sh TRACKING=1 on the Mac), removed afterwards so a later run starts not determined again.
+		# Neither simctl privacy nor x86sim privacy has a tracking service, so the row goes into TCC.db with sqlite3
+		tracking) id=func:AppTrackingTransparency.input-tracking-granted
+			command -v sqlite3 >/dev/null || { echo "$id: not run: needs sqlite3 (the tracking row goes into TCC.db)"; fails=$((fails + 1)); continue; }
+			send() { sqlite3 "$X86SIM_DEVICE/data/Library/TCC/TCC.db" "insert or replace into access
 			(service, client, client_type, auth_value, auth_reason, auth_version, flags) values
 			('kTCCServiceUserTracking', 'com.x86sim.test.sdkcov', 0, 2, 2, 1, 0)"; } ; undo() { sqlite3 "$X86SIM_DEVICE/data/Library/TCC/TCC.db" \
 			"delete from access where service = 'kTCCServiceUserTracking' and client = 'com.x86sim.test.sdkcov'"; } ;;
@@ -157,9 +160,12 @@ for k in ${want:-$all}; do
 		# limited-access prompt does; SDKCOV_CONTACTS_AUTH) before the launch (iOS ends an app whose access is reduced while
 		# it runs; ref-mac.sh CLIMITED=1), full again afterwards
 		climited) id=func:Contacts.input-limited-access; pre() { export SDKCOV_CONTACTS_AUTH=3; } ; send() { :; }
-			undo() { unset SDKCOV_CONTACTS_AUTH; sqlite3 "$X86SIM_DEVICE/data/Library/TCC/TCC.db" "update access set auth_value = 2 where service = 'kTCCServiceAddressBook' and client = 'com.x86sim.test.sdkcov'"; } ;;
-		# (P30) the SwiftUI photosPicker sheet's first grid cell (one item: picked at once; Apple: ref-mac.sh INPUT='tap 0.17 0.22')
-		sphotopick) id=func:_PhotosUI_SwiftUI.input-photos-picker-transferable; send() { press 0.17 0.22 0.08; } ; undo() { :; } ;;
+			undo() { unset SDKCOV_CONTACTS_AUTH; xs privacy grant contacts com.x86sim.test.sdkcov; } ;;
+		# (P30) the SwiftUI photosPicker sheet's first grid cell (one item: picked at once; Apple: ref-mac.sh INPUT='tap 0.17 0.22'),
+		# tapped only once the grid is up: its Photos / Collections switch shows with it, not on the sheet's "Loading..."
+		# (a tap before the sheet was up opened the Health app behind it)
+		sphotopick) id=func:_PhotosUI_SwiftUI.input-photos-picker-transferable
+			send() { xs wait-for Collections --timeout 10 && press 0.17 0.22 0.08; } ; undo() { :; } ;;
 		# (P30, watchOS 46 mm) the sdkcov toggle placed in Control Center before the app starts (pre: the side button, the
 		# Digital Crown to the end, Edit, +, the gallery scrolled to "All Controls", sdkcov, its control, Done), then, while
 		# the check waits, Control Center opened, scrolled to the end and the control (after Accessibility) tapped
