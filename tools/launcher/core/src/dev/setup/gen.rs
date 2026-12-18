@@ -68,6 +68,21 @@ pub fn current(id: &str) -> Option<PathBuf> {
     (install_state(t, &d) == Install::Ready).then_some(d)
 }
 
+/// Whether the installed tool's program starts (`<id> version`); else the first line it printed. A program whose shared
+/// libraries are gone (the Swift runtime of a dev home deleted since it was built) is still on disk, so its marker alone
+/// does not say it works. Tuist installs a library, nothing to run.
+fn runs(t: &Tool, d: &Path) -> Result<(), String> {
+    if t.id == "tuist" {
+        return Ok(());
+    }
+    let o = Command::new(d.join(t.id)).arg("version").stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+    if o.status.success() {
+        return Ok(());
+    }
+    let err = String::from_utf8_lossy(&o.stderr);
+    Err(err.lines().find(|l| !l.trim().is_empty()).unwrap_or("it exits with an error").trim().to_string())
+}
+
 /// What the installed one says it is
 fn version(id: &str, d: &Path) -> String {
     let out =
@@ -85,7 +100,10 @@ pub fn pieces() -> Vec<Piece> {
         .map(|t| {
             let d = data_dir(t.id).join("current");
             match install_state(t, &d) {
-                Install::Ready => Piece::new(t.id, t.title, "ok", version(t.id, &d), ""),
+                Install::Ready => match runs(t, &d) {
+                    Ok(()) => Piece::new(t.id, t.title, "ok", version(t.id, &d), ""),
+                    Err(e) => Piece::new(t.id, t.title, "stale", format!("installed, but it does not run: {e}"), format!("x86sim dev setup {}", t.id)),
+                },
                 Install::NoPresets => Piece::new(
                     t.id,
                     t.title,
@@ -166,7 +184,7 @@ pub fn install(id: &str, say: &mut dyn FnMut(&str)) -> Result<i32> {
         say("== xcodegen: add its default build settings");
         add_setting_presets(&s, &dest)?;
     }
-    if install_state(tool, &dest) != Install::Ready {
+    if install_state(tool, &dest) != Install::Ready || runs(tool, &dest).is_err() {
         which("swift").context("needs the Linux Swift toolchain: x86sim dev setup swift")?;
         std::fs::create_dir_all(&root)?;
         let src = tempdir(&root, ".build")?;
@@ -292,6 +310,30 @@ mod tests {
         std::fs::write(other.join("carthage"), "").unwrap();
         assert_eq!(install_state(carthage, &other), Install::Ready);
         assert_eq!(install_state(carthage, &d.join("none")), Install::Missing);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An installed program that no longer starts (its Swift runtime gone with the dev home it was built in) is not
+    /// working: status says so and setup builds it again, though its marker is there
+    #[test]
+    fn a_tool_that_does_not_start_is_not_installed() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::aot::scratch().join(format!("gen-runs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let carthage = TOOLS.iter().find(|t| t.id == "carthage").unwrap();
+        let tool = |body: &str| {
+            std::fs::write(d.join("carthage"), format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(d.join("carthage"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        tool("[ \"$1\" = version ] && echo 0.40.0");
+        assert_eq!(runs(carthage, &d), Ok(()));
+        tool("echo 'carthage: error while loading shared libraries: libswiftCore.so: cannot open shared object file' >&2; exit 127");
+        assert_eq!(install_state(carthage, &d), Install::Ready);
+        assert_eq!(runs(carthage, &d), Err("carthage: error while loading shared libraries: libswiftCore.so: cannot open shared object file".into()));
+        // Tuist's install is a library: nothing to start
+        let tuist = TOOLS.iter().find(|t| t.id == "tuist").unwrap();
+        assert_eq!(runs(tuist, &d.join("none")), Ok(()));
         let _ = std::fs::remove_dir_all(&d);
     }
 }
