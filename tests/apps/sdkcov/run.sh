@@ -12,11 +12,13 @@
 #      RELAUNCH (max relaunches, default 40), OUT (default $X86SIM_SCRATCH/apps/sdkcov-<platform>-<time>).
 set -u
 X86SIM_ROOT=${X86SIM_ROOT:-$(cd "$(dirname "$0")/../../.." && pwd)}
-. "$X86SIM_ROOT/cli/lib/config.sh"
-X=$X86SIM_ROOT; S=$X/tests/apps/sdkcov
 dev=${1:?usage: tests/apps/sdkcov/run.sh <device> [--no-build] [--fresh]}; shift
+# the device before config.sh, which takes its frame ring (SIMFB_RING_LINUX: the screenshot) from X86SIM_DEVICE: after it,
+# the screenshot was the configured phone's
 X86SIM_DEVICE=$("$X86SIM_ROOT/cli/x86sim" device path "$dev") || exit 2
 export X86SIM_DEVICE
+. "$X86SIM_ROOT/cli/lib/config.sh"
+X=$X86SIM_ROOT; S=$X/tests/apps/sdkcov
 . "$S/devlock.sh"; devlock "$BASH" "$0" "$dev" "$@"   # one run per device (devlock.sh): exits here unless this is the locked run
 build=1 fresh=0
 ONLY=

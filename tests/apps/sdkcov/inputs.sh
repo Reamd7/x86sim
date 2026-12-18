@@ -12,11 +12,11 @@
 # (IndigoHIDMessageForMouseNSEvent, target 0x32) messages; the pointer needs Simulator's pointer capture.
 set -u
 X86SIM_ROOT=${X86SIM_ROOT:-$(cd "$(dirname "$0")/../../.." && pwd)}
-. "$X86SIM_ROOT/cli/lib/config.sh"
 S=$X86SIM_ROOT/tests/apps/sdkcov
 dev=${1:?usage: tests/apps/sdkcov/inputs.sh <device> [--no-build] [check...]}; shift
 X86SIM_DEVICE=$("$X86SIM_ROOT/cli/x86sim" device path "$dev") || exit 2
 export X86SIM_DEVICE
+. "$X86SIM_ROOT/cli/lib/config.sh"   # after the device: its frame ring (as run.sh)
 . "$S/devlock.sh"; devlock "$BASH" "$0" "$dev" "$@"   # held for all the checks (their run.sh runs inside it)
 build=; want=
 for a in "$@"; do case $a in --no-build) build=--no-build ;; *) want="$want $a" ;; esac; done
