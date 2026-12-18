@@ -166,18 +166,21 @@ pub fn explicit_targets(app: Option<&str>, bundles: &[String], runner: Option<&s
     };
     let mut ts = vec![];
     if let Some(r) = runner {
-        let app = app.ok_or_else(|| fail(2, "x86sim test: --ui-test-runner needs --app (the app the UI tests drive)"))?;
+        // without --app: a UI-test target with no app under test (Xcode's, when TEST_TARGET_NAME is empty: Appium's
+        // WebDriverAgentRunner), whose tests launch apps by bundle id
         let r = real(r);
         for b in plugins(&r) {
             let n = b.trim_end_matches(".xctest").to_string();
-            let d = dict_of(&[
+            let mut d = dict_of(&[
                 ("IsUITestBundle", Value::Boolean(true)),
                 ("TestHostPath", s(r.display().to_string())),
                 ("TestHostBundleIdentifier", s(bundle_id(&r)?)),
                 ("TestBundlePath", s(format!("__TESTHOST__/PlugIns/{b}"))),
-                ("UITargetAppPath", s(real(app).display().to_string())),
                 ("ProductModuleName", s(n.clone())),
             ]);
+            if let Some(app) = app {
+                d.insert("UITargetAppPath".into(), s(real(app).display().to_string()));
+            }
             ts.push(Spec { name: n, d, ..Default::default() });
         }
         anyhow::ensure!(!ts.is_empty(), fail(2, format!("x86sim test: {} has no PlugIns/*.xctest", r.display())));

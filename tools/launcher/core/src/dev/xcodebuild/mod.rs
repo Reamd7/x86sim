@@ -465,7 +465,8 @@ fn test(x: &mut Ctx, run: bool, mut build: bool, chain: bool) -> Result<i32> {
         if let Some(p) = data["xctestrunPath"].as_str().filter(|p| !p.is_empty()) {
             xctestrun = Some(p.into());
         }
-        if xctestrun.is_none() && matches!(x.a.sdk(), "appletvsimulator" | "watchsimulator" | "xrsimulator") {
+        // (sweetpad writes iOS's, but none when a UI-test target has no app under test, as WebDriverAgentRunner)
+        if xctestrun.is_none() && sim_platform(x.a.sdk()).is_some() {
             let plan = x.a.opt("-testPlan").map(String::from).or_else(|| x.a.scheme_plans().into_iter().find(|p| p.1).map(|p| p.0));
             xctestrun = write_other_platform(x, plan.as_deref())?;
             if xctestrun.is_some() {

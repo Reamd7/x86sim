@@ -671,7 +671,8 @@ fn plan_target_keys(opts: &JMap, entry: &J) -> JMap {
 pub type Settings<'a> = &'a dyn Fn(Option<&str>) -> IndexMap<String, IndexMap<String, J>>;
 
 /// The .xctestrun Xcode's build-for-testing writes for a tvOS / watchOS / visionOS simulator build (sweetpad's
-/// generator is iOS-only), in the shape sweetpad writes for iOS. The test targets are the .xctest bundles the build
+/// generator is iOS-only), in the shape sweetpad writes for iOS; also an iOS one sweetpad did not write (it writes none
+/// when a UI-test target has no app under test). The test targets are the .xctest bundles the build
 /// made: next to the apps (logic tests: Xcode's xctest tool hosts them), in an app's PlugIns (hosted unit tests) or in
 /// a <Target>-Runner.app's PlugIns (UI tests, which drive their TEST_TARGET_NAME's app). Returns its path.
 pub fn write_other_platform(a: &Args, plan: Option<&str>, settings: Settings) -> Result<Option<PathBuf>> {
@@ -710,7 +711,16 @@ pub fn write_other_platform(a: &Args, plan: Option<&str>, settings: Settings) ->
             let mut d = json!({"BlueprintName": name, "TestBundlePath": format!("__TESTHOST__/PlugIns/{f}"), "TestHostPath": format!("{t}/{app}"),
                                "TestHostBundleIdentifier": bundle_id(&built.join(app)).unwrap_or_default()});
             let extra = if app.ends_with("-Runner.app") {
-                let ui = settings(Some(&name)).get(&name).and_then(|m| m.get("TEST_TARGET_NAME")?.as_str().map(String::from));
+                // its TEST_TARGET_NAME when Swift Build gave the target's settings (empty: none), else unknown
+                let ui = settings(Some(&name)).get(&name).map(|m| m.get("TEST_TARGET_NAME").and_then(J::as_str).unwrap_or("").to_string());
+                if ui.as_deref() == Some("") {
+                    // no app under test (Appium's WebDriverAgentRunner): Xcode's target has no UITargetApp* keys; its
+                    // tests launch apps by bundle id
+                    merge(&mut d, json!({"IsUITestBundle": true, "IsXCTRunnerHostedTestBundle": true, "DependentProductPaths": [format!("{t}/{app}"), format!("{t}/{app}/PlugIns/{f}")],
+                                         "TestingEnvironmentVariables": env(json!({}))}));
+                    targets.push(d);
+                    continue;
+                }
                 let uiapp = ui.and_then(|u| settings(Some(&u)).get(&u)?.get("FULL_PRODUCT_NAME")?.as_str().map(String::from)).or_else(|| (plain.len() == 1).then(|| plain[0].to_string()));
                 let Some(uiapp) = uiapp else {
                     say(&format!("{name}: no app under test (TEST_TARGET_NAME) found; it is left out of the .xctestrun"));
@@ -744,11 +754,19 @@ pub fn write_other_platform(a: &Args, plan: Option<&str>, settings: Settings) ->
     if targets.is_empty() {
         return Ok(None);
     }
+    // the scheme's test environment, its $(NAME)s from the build settings, else xcodebuild's own environment (as
+    // Xcode: a variable it does not have is empty)
+    static VAR: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| regex_lite::Regex::new(r"\$[({](\w+)[)}]").unwrap());
+    let scheme_env: JMap = a
+        .scheme_test_env()
+        .into_iter()
+        .map(|(k, v)| (k, J::String(VAR.replace_all(&v, |c: &regex_lite::Captures| g(&c[1]).or_else(|| std::env::var(&c[1]).ok()).unwrap_or_default()).into_owned())))
+        .collect();
     for t in &mut targets {
         let name = st(t, "BlueprintName").to_string();
         merge(
             t,
-            json!({"CommandLineArguments": [], "EnvironmentVariables": {}, "ProductModuleName": name, "SystemAttachmentLifetime": "deleteOnSuccess", "UserAttachmentLifetime": "deleteOnSuccess"}),
+            json!({"CommandLineArguments": [], "EnvironmentVariables": scheme_env, "ProductModuleName": name, "SystemAttachmentLifetime": "deleteOnSuccess", "UserAttachmentLifetime": "deleteOnSuccess"}),
         );
     }
     let (cname, _) = a.container_name();
@@ -914,6 +932,52 @@ mod tests {
         let r = Rig::new("r5");
         let (_, t) = r.run("watchsimulator", &[], |b| Rig::full(b, &["App.app", "Other.app"]));
         assert!(!t.contains_key("UI") && t.contains_key("U") && t.contains_key("L"));
+    }
+
+    /// a UI-test target whose settings name no app under test (TEST_TARGET_NAME empty: Appium's WebDriverAgentRunner)
+    /// runs with none, as Xcode's .xctestrun has it, even with an app among the products
+    #[test]
+    fn ui_target_without_app() {
+        let r = Rig::new("noapp");
+        let (_, t) = r.run("xrsimulator", &[("UI", "TEST_TARGET_NAME", "")], |b| Rig::full(b, &["App.app"]));
+        let ui = &t["UI"];
+        assert!(ui["IsUITestBundle"] == json!(true) && ui["IsXCTRunnerHostedTestBundle"] == json!(true));
+        assert_eq!(st(ui, "TestHostPath"), "__TESTROOT__/Debug-xrsimulator/UI-Runner.app");
+        assert!(ui.get("UITargetAppPath").is_none() && ui.get("UITargetAppEnvironmentVariables").is_none());
+        assert_eq!(ui["DependentProductPaths"], json!(["__TESTROOT__/Debug-xrsimulator/UI-Runner.app", "__TESTROOT__/Debug-xrsimulator/UI-Runner.app/PlugIns/UI.xctest"]));
+    }
+
+    /// the scheme's environment for its tests: the Run action's with shouldUseLaunchSchemeArgsEnv (Appium's
+    /// WebDriverAgentRunner: USE_PORT = $(USE_PORT)), its $(NAME)s from the build settings, else empty
+    #[test]
+    fn scheme_env_from_launch_action() {
+        let r = Rig::new("env");
+        let schemes = r.root.join("Demo.xcodeproj/xcshareddata/xcschemes");
+        std::fs::create_dir_all(&schemes).unwrap();
+        std::fs::write(
+            schemes.join("Demo.xcscheme"),
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<Scheme version = "1.3">
+   <TestAction buildConfiguration = "Debug" shouldUseLaunchSchemeArgsEnv = "YES">
+      <EnvironmentVariables>
+         <EnvironmentVariable key = "IGNORED" value = "test action's" isEnabled = "YES"/>
+      </EnvironmentVariables>
+   </TestAction>
+   <LaunchAction buildConfiguration = "Debug">
+      <EnvironmentVariables>
+         <EnvironmentVariable key = "CONF" value = "$(CONFIGURATION)-${CONFIGURATION}" isEnabled = "YES"/>
+         <EnvironmentVariable key = "USE_PORT_X86SIM_TEST" value = "$(X86SIM_TEST_NO_SUCH_VARIABLE)" isEnabled = "YES"/>
+         <EnvironmentVariable key = "OFF" value = "1" isEnabled = "NO"/>
+      </EnvironmentVariables>
+   </LaunchAction>
+</Scheme>
+"#,
+        )
+        .unwrap();
+        let (_, t) = r.run("xrsimulator", &[("UI", "TEST_TARGET_NAME", "")], |b| Rig::full(b, &["App.app"]));
+        for name in ["UI", "U", "L"] {
+            assert_eq!(t[name]["EnvironmentVariables"], json!({"CONF": "Debug-Debug", "USE_PORT_X86SIM_TEST": ""}), "{name}");
+        }
     }
 
     #[test]

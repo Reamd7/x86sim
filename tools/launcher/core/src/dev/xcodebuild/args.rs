@@ -345,6 +345,21 @@ impl Args {
         TA.find(&text.unwrap_or_default()).is_some_and(|m| CC.is_match(m.as_str()))
     }
 
+    /// The environment the scheme gives its tests, enabled variables only, unexpanded: the TestAction's, or the
+    /// LaunchAction's when the TestAction has shouldUseLaunchSchemeArgsEnv = "YES" (Xcode's "Use the Run action's
+    /// arguments and environment variables"; Appium's WebDriverAgentRunner takes USE_PORT = $(USE_PORT) so)
+    pub fn scheme_test_env(&self) -> Vec<(String, String)> {
+        let Some(root) = self.scheme_text().and_then(|t| crate::dev::xmltree::parse(t.as_bytes()).ok()) else { return vec![] };
+        let launch = root.find("TestAction").and_then(|t| t.get("shouldUseLaunchSchemeArgsEnv")) == Some("YES");
+        let Some(action) = root.find(if launch { "LaunchAction" } else { "TestAction" }) else { return vec![] };
+        action
+            .findall("EnvironmentVariables/EnvironmentVariable")
+            .into_iter()
+            .filter(|e| e.get("isEnabled") != Some("NO"))
+            .filter_map(|e| Some((e.get("key")?.to_string(), e.get("value").unwrap_or("").to_string())))
+            .collect()
+    }
+
     /// The test plan the run uses: -testPlan NAME, else the scheme's default TestPlanReference; its .xctestplan in
     /// the project's folders
     pub fn plan_path(&self) -> Option<PathBuf> {

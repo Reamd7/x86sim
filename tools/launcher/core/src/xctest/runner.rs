@@ -1184,10 +1184,15 @@ impl<'c> Runner<'c> {
                 let host_local = self.local(&t.s("TestHostPath").unwrap_or_default());
                 let mut tapp = PathBuf::new();
                 let mut tpath = String::new();
+                // a UI-test target may have no app under test (Xcode's with an empty TEST_TARGET_NAME): its tests
+                // launch apps by bundle id
+                let target = t.s("UITargetAppPath").filter(|p| kind == "ui" && !p.is_empty());
                 if kind == "ui" {
                     anyhow::ensure!(self.dev.join("LaunchDaemons/com.apple.testmanagerd.plist").exists(),
                         "UI tests need testmanagerd, which this device was not booted with: turn on its xctest feature (x86sim aot --device {} features set xctest on, or MCP feature_set id=xctest) and restart it", self.phone);
-                    tapp = self.local(&t.s("UITargetAppPath").unwrap_or_default());
+                }
+                if let Some(p) = &target {
+                    tapp = self.local(p);
                     let (b, p) = self.install(&tapp)?;
                     tbid = Some(b);
                     tpath = p;
@@ -1206,7 +1211,7 @@ impl<'c> Runner<'c> {
                 let baseline = self.baseline(&bundle);
                 let mut shown = Env::new();
                 let mut targs = vec![];
-                if kind == "ui" {
+                if target.is_some() {
                     // the environment Xcode launches the app under test with, then the scheme's
                     tenv = config::xcode_app_env(&dv(std::path::absolute(&tapp)?.parent().unwrap_or(Path::new("/"))), &self.a.scheme_env()).into_iter().collect();
                     for (k, v) in t.env("UITargetAppEnvironmentVariables") {
@@ -1272,7 +1277,7 @@ impl<'c> Runner<'c> {
                 }
                 let ins = self.install_times.lock().unwrap().get(&crate::devlife::realpath(&host_local)).map(|x| vec![x.0, x.1]);
                 let mut l = Launch { time: t_launch, duration: super::now() - t_launch, path: host_local.display().to_string(), bid: Some(b.clone()), env, pid, args, install: ins, target: None };
-                if kind == "ui" {
+                if target.is_some() {
                     parser.ui_bid = tbid.clone();
                     let tins = self.install_times.lock().unwrap().get(&crate::devlife::realpath(&tapp)).map(|x| vec![x.0, x.1]);
                     l.target = Some(LaunchTarget { path: tapp.display().to_string(), bid: tb.clone(), install: tins, env: shown });
