@@ -149,7 +149,7 @@ pub fn scope(var: &dyn Fn(&str) -> String, unit: &str, argv: &[&std::ffi::OsStr]
         ctl(&["MemoryMax=infinity".into(), "MemorySwapMax=infinity".into()]);
     }
     let dev = io_dev(var);
-    let iops = Some(var("X86SIM_IO_IOPS")).filter(|v| !v.is_empty()).unwrap_or_else(|| "4000".into());
+    let iops = io_iops(var);
     let weight = Some(var("X86SIM_CPU_WEIGHT")).filter(|v| !v.is_empty()).unwrap_or_else(|| "40".into());
     let mut c = Command::new("systemd-run");
     c.args(["--user", "--scope", "--quiet", "--collect", &format!("--unit={unit}"), "--slice=x86sim.slice", "-p", "Delegate=yes"]);
@@ -177,15 +177,38 @@ fn io_max(var: &dyn Fn(&str) -> String) -> String {
     Some(var("X86SIM_IO_MAX")).filter(|v| !v.is_empty()).unwrap_or_else(|| "40M".into())
 }
 
+fn io_iops(var: &dyn Fn(&str) -> String) -> String {
+    Some(var("X86SIM_IO_IOPS")).filter(|v| !v.is_empty()).unwrap_or_else(|| "4000".into())
+}
+
 /// The cap while a phone boots: X86SIM_IO_BOOT_MAX when it is set (config.sh's default: 400M on a headless host) and higher than the steady one,
 /// else the steady one (no change at home then)
 fn io_boot_max(var: &dyn Fn(&str) -> String) -> String {
-    let (boot, io) = (var("X86SIM_IO_BOOT_MAX"), io_max(var));
-    match (crate::limits::size_mb(&boot), crate::limits::size_mb(&io)) {
-        _ if boot.is_empty() => io,
-        (Some(b), Some(i)) if i > b => io,
-        _ => boot,
+    lifted(&var("X86SIM_IO_BOOT_MAX"), io_max(var))
+}
+
+/// A cap lifted for a while (a boot, a UI test): `lift` when it is set and not under `steady`, else `steady`
+fn lifted(lift: &str, steady: String) -> String {
+    match (crate::limits::size_mb(lift), crate::limits::size_mb(&steady)) {
+        _ if lift.is_empty() => steady,
+        (Some(l), Some(s)) if s > l => steady,
+        _ => lift.into(),
     }
+}
+
+/// A UI test's caps ((bytes/s, read IOPS) while it runs, then the phone's own): X86SIM_IO_TEST_MAX and
+/// X86SIM_IO_TEST_IOPS, each where it is set and above the phone's own cap (its `x86sim limits device` value, else the
+/// configuration's); None when they change nothing or the phone has no scope (X86SIM_IO_MAX=0)
+fn test_caps(var: &dyn Fn(&str) -> String) -> Option<((String, String), (String, String))> {
+    let (io, iops) = (io_max(var), io_iops(var));
+    let up = (lifted(&var("X86SIM_IO_TEST_MAX"), io.clone()), lifted(&var("X86SIM_IO_TEST_IOPS"), iops.clone()));
+    (io != "0" && up != (io.clone(), iops.clone())).then_some((up, (io, iops)))
+}
+
+fn io_props(dev: &str, (rate, iops): &(String, String)) -> Vec<String> {
+    let mut p = io_cap(dev, rate).to_vec();
+    p.push(format!("IOReadIOPSMax={dev} {iops}"));
+    p
 }
 
 /// The block device the caps apply to: X86SIM_IO_DEV, else the one holding the repo
@@ -207,14 +230,47 @@ pub fn settle_props(var: &dyn Fn(&str) -> String) -> Option<[String; 2]> {
     (io != "0" && io_boot_max(var) != io && crate::sim::user_systemd()).then(|| io_cap(&io_dev(var), &io))
 }
 
+/// `systemctl --user set-property --runtime UNIT PROPS...`
+fn set_props(unit: &str, props: &[String]) -> Command {
+    let mut c = Command::new("systemctl");
+    c.args(["--user", "set-property", "--runtime", unit]).args(props).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    c
+}
+
 /// The phone's own scope (`unit`, "x86sim-N.scope": crate::oom::unit) back to the steady cap, once it is at home
 pub fn settle_io(unit: &str, props: &[String]) {
-    let ok = Command::new("systemctl").args(["--user", "set-property", "--runtime", unit]).args(props).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    let ok = set_props(unit, props).status().is_ok_and(|s| s.success());
     if ok {
         tracing::info!("disk cap back to {} after the boot", props[0].rsplit(' ').next().unwrap_or(""));
     } else {
         tracing::warn!("{unit}: could not set its disk cap back ({})", props.join(" "));
     }
+}
+
+/// A UI test's disk cap (test_caps) on the phone's own scope while `lock` is held: the test's per-phone lock
+/// (crate::xctest::hold_services), which this process must hold shared. testmanagerd gives an app launch 30 s, and a
+/// cold launch on a host that evicted the phone's file pages reads 1.5-3 GB back (docs/LIMITS.md, "UI tests").
+/// A detached `flock -x LOCK systemctl ...` puts the phone's own cap back once the last runner on the phone let go
+/// of the lock: at its end, its failure, or its kill (SIGKILL too); it runs before a runner that waits for the lock
+/// raises the cap again. A boot's new scope starts at the phone's own caps anyway. Returns the raised caps.
+pub fn lift_io(dev: &Path, lock: &Path) -> Option<(String, String)> {
+    let unit = crate::oom::unit(&crate::instance::load(dev).state_dir)?;
+    let cfg = crate::config::source(None, &crate::limits::device_vars(dev)).ok()?;
+    let (up, own) = test_caps(&|k| cfg.all.get(k).cloned().unwrap_or_default())?;
+    let io_dev = io_dev(&|k| cfg.all.get(k).cloned().unwrap_or_default());
+    let set = set_props(&unit, &io_props(&io_dev, &own));
+    let mut back = Command::new("flock");
+    back.arg("-x").arg(lock).arg(set.get_program()).args(set.get_args()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if let Err(e) = proc::spawn_detached(&mut back, true, false) {
+        tracing::warn!("{unit}: no disk cap lift for the UI test (flock: {e})");
+        return None;
+    }
+    if !set_props(&unit, &io_props(&io_dev, &up)).status().is_ok_and(|s| s.success()) {
+        tracing::warn!("{unit}: could not lift its disk cap for the UI test");
+        return None;
+    }
+    tracing::debug!("{unit}: disk cap {} / {} IOPS while the UI test runs (then {} / {})", up.0, up.1, own.0, own.1);
+    Some(up)
 }
 
 /// A stop and restart can reuse the same prefix and UDID between sweeps.
@@ -383,5 +439,59 @@ mod tests {
         assert_eq!(cap("1G", "400M"), "1G");
         assert_eq!(cap("40M", "40M"), "40M");
         assert_eq!(cap("40M", "max"), "max");
+    }
+
+    /// a UI test's disk cap: X86SIM_IO_TEST_MAX / _IOPS where set and above the phone's own (theirs when higher), the
+    /// phone's own back after; nothing to do when they change nothing or the phone has no scope
+    #[test]
+    fn test_cap_lifts_only_what_is_lower() {
+        let caps = |io: &'static str, iops: &'static str, t: &'static str, ti: &'static str| {
+            super::test_caps(&move |k: &str| match k {
+                "X86SIM_IO_MAX" => io.to_string(),
+                "X86SIM_IO_IOPS" => iops.to_string(),
+                "X86SIM_IO_TEST_MAX" => t.to_string(),
+                "X86SIM_IO_TEST_IOPS" => ti.to_string(),
+                _ => String::new(),
+            })
+        };
+        let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+        // config.sh's defaults over the phone's defaults
+        assert_eq!(caps("", "", "400M", "40000"), Some((s("400M", "40000"), s("40M", "4000"))));
+        // a device's own lower cap is lifted and put back; a higher one is kept, the other cap still lifted
+        assert_eq!(caps("80M", "2000", "400M", "40000"), Some((s("400M", "40000"), s("80M", "2000"))));
+        assert_eq!(caps("1G", "", "400M", "40000"), Some((s("1G", "40000"), s("1G", "4000"))));
+        assert_eq!(caps("1G", "100000", "400M", "40000"), None);
+        // empty: that cap stays; both empty: no lift
+        assert_eq!(caps("", "", "", "40000"), Some((s("40M", "40000"), s("40M", "4000"))));
+        assert_eq!(caps("", "", "400M", ""), Some((s("400M", "4000"), s("40M", "4000"))));
+        assert_eq!(caps("", "", "", ""), None);
+        // no scope (X86SIM_IO_MAX=0): nothing to lift
+        assert_eq!(caps("0", "", "400M", "40000"), None);
+    }
+
+    /// the restore waits for every runner's shared hold of the lock, then runs, also when a holder died
+    #[test]
+    fn restore_runs_once_the_last_holder_lets_go() {
+        let d = std::env::temp_dir().join(format!("x86sim-iolift-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (a, b) = (std::fs::File::open(&d).unwrap(), std::fs::File::open(&d).unwrap());
+        a.lock_shared().unwrap();
+        b.lock_shared().unwrap();
+        let done = d.join("done");
+        let mut back = Command::new("flock");
+        back.arg("-x").arg(&d).args(["touch"]).arg(&done);
+        proc::spawn_detached(&mut back, true, false).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!done.exists());
+        drop(a);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!done.exists());
+        drop(b);
+        let t = std::time::Instant::now();
+        while !done.exists() && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(done.exists());
+        std::fs::remove_dir_all(d).unwrap();
     }
 }

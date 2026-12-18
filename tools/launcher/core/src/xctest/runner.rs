@@ -407,7 +407,7 @@ pub struct Runner<'c> {
     pub rtroot: PathBuf,
     pub phone: String,
     pub work: PathBuf,
-    _activity: Option<std::fs::File>,
+    activity: Option<std::fs::File>,
     pub profraw: PathBuf,
     pub out: PathBuf,
     d: crate::simctl::Dev,
@@ -464,7 +464,7 @@ impl<'c> Runner<'c> {
             rt,
             phone,
             profraw: work.join("profraw"),
-            _activity: super::hold_services(&data),
+            activity: super::hold_services(&data),
             data,
             work,
             out,
@@ -2123,6 +2123,13 @@ impl<'c> Runner<'c> {
         self.captures = self.a.capture_on_failure.as_deref().and_then(|d| Captures::new(d, &self.dev, &self.phone)).map(Mutex::new);
         // (VoiceOver automation is testmanagerd's: UI tests only)
         let ui = targets.iter().any(|t| t.kind() == "ui");
+        // a UI test's app launches have testmanagerd's 30 s: the phone's disk cap is lifted while this run holds
+        // the phone's test lock (X86SIM_IO_TEST_MAX, core boot::container::lift_io)
+        if ui && self.activity.is_some() {
+            if let Some((rate, iops)) = crate::boot::container::lift_io(&self.dev, &super::work_root(&self.data)) {
+                self.say(&format!("x86sim test: {}'s disk cap is {rate} / {iops} IOPS while the UI tests run", self.phone));
+            }
+        }
         let vo_before = ui && crate::axreset::enabled(&self.dev);
         let mut results = vec![];
         for t in &targets {
