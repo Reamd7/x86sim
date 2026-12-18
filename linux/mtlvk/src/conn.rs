@@ -696,6 +696,12 @@ pub struct State {
     /// x86Sim: the surfaces drawn through a VRAM texture (a render-target proxy was made over them): a host-written
     /// proxy over one shares that texture, which holds what the GPU drew, so its bytes are not checked for a change
     drawn: std::collections::HashSet<VramKey>,
+    /// Consumer-only (`ShaderRead`, non-`RenderTarget`) textures (and views) sharing a GPU-drawn `shared_vram` surface.
+    vram_consumers: HashMap<u64, VramKey>,
+    /// `VramKey`s actively sampled by a GPU consumer texture: their VRAM pixels stay on the GPU without redundant
+    /// VRAM->host copy-back and `Mirror::to_host()` (disable with `MTLVK_SKIP_OFFSCREEN_READBACK=0`).
+    gpu_consumed_vram: RefCell<std::collections::HashSet<VramKey>>,
+    skip_offscreen_readback: bool,
     buf_keys: HashMap<u64, (u64, u64, u64)>,
     written: RefCell<std::collections::BTreeSet<u64>>,
     stats_seen: u32,
@@ -866,25 +872,27 @@ fn timing_add(enc: f64, done: f64, gpu: f64) {
 
 /// With MTLVK_TIMING: per command buffer, the mirrors copied to the GPU before it and back after it, in MB and ms;
 /// a summary every 300 command buffers.
-static MIRROR_TIMES: Mutex<Vec<(f64, f64, f64, f64)>> = Mutex::new(Vec::new());
-fn mirror_timing_add(up_mb: f64, up_ms: f64, down_mb: f64, down_ms: f64) {
+static MIRROR_TIMES: Mutex<Vec<(f64, f64, f64, f64, u32)>> = Mutex::new(Vec::new());
+fn mirror_timing_add(up_mb: f64, up_ms: f64, down_mb: f64, down_ms: f64, skipped_offscreen: u32) {
     let mut t = MIRROR_TIMES.lock().unwrap();
-    t.push((up_mb, up_ms, down_mb, down_ms));
+    t.push((up_mb, up_ms, down_mb, down_ms, skipped_offscreen));
     if t.len() < 300 {
         return;
     }
-    let col = |f: &dyn Fn(&(f64, f64, f64, f64)) -> f64| {
+    let col = |f: &dyn Fn(&(f64, f64, f64, f64, u32)) -> f64| {
         let mut v: Vec<f64> = t.iter().map(f).collect();
         v.sort_by(|a, b| a.partial_cmp(b).unwrap());
         format!("avg {:.2} p50 {:.2} max {:.2}", v.iter().sum::<f64>() / v.len() as f64, v[v.len() / 2], v[v.len() - 1])
     };
+    let skipped_total: u64 = t.iter().map(|x| x.4 as u64).sum();
     eprintln!(
-        "mtlvk mirrors ({} cbs): up MB {} | up ms {} | down MB {} | down ms {}",
+        "mtlvk mirrors ({} cbs): up MB {} | up ms {} | down MB {} | down ms {} | skipped_offscreen {}",
         t.len(),
         col(&|x| x.0),
         col(&|x| x.1),
         col(&|x| x.2),
-        col(&|x| x.3)
+        col(&|x| x.3),
+        skipped_total
     );
     t.clear();
 }
@@ -893,8 +901,12 @@ impl State {
     pub fn new(device: Device, out: Sink) -> Res<State> {
         let helper = device.new_command_queue(64).map_err(err("helper queue"))?;
         let vram_targets = std::env::var("MTLVK_VRAM_TARGETS").map(|v| v != "0").unwrap_or(true);
+        let skip_offscreen_readback = std::env::var("MTLVK_SKIP_OFFSCREEN_READBACK").map(|v| v != "0").unwrap_or(true);
         if vram_targets {
-            eprintln!("mtlvk: render targets over IOSurfaces are drawn in VRAM (MTLVK_VRAM_TARGETS)");
+            eprintln!(
+                "mtlvk: render targets over IOSurfaces are drawn in VRAM (MTLVK_VRAM_TARGETS{})",
+                if skip_offscreen_readback { ", skipping GPU-consumed offscreen readback" } else { "" }
+            );
         }
         Ok(State {
             device,
@@ -920,6 +932,9 @@ impl State {
             shared_vram: HashMap::new(),
             proxy_keys: HashMap::new(),
             drawn: Default::default(),
+            vram_consumers: HashMap::new(),
+            gpu_consumed_vram: Default::default(),
+            skip_offscreen_readback,
             buf_keys: HashMap::new(),
             written: Default::default(),
             stats_seen: 0,
@@ -969,12 +984,24 @@ impl State {
     /// buffer). A VRAM render target a shader can write (ShaderWrite usage) counts as written: it is copied back to
     /// its surface. An id already deleted is no error (the argument buffer may still hold a released resource's
     /// address).
+    fn note_vram_consumer(&self, id: u64) {
+        if !self.skip_offscreen_readback {
+            return;
+        }
+        if let Some(&k) = self.vram_consumers.get(&id) {
+            if self.gpu_consumed_vram.borrow_mut().insert(k) && (*TIMING || self.log) {
+                eprintln!("mtlvk: offscreen VRAM surface {}x{} marked GPU-consumed (skipping host readback)", k.4, k.5);
+            }
+        }
+    }
+
     fn touch(&self, id: u64) {
         match self.objs.get(&id) {
             Some(Obj::Buf(_)) => {
                 let _ = self.buf(id);
             }
             Some(Obj::Tex(t)) => {
+                self.note_vram_consumer(id);
                 if t.descriptor().usage.contains(TextureUsage::SHADER_WRITE) {
                     self.mark(id);
                 }
@@ -1097,6 +1124,11 @@ impl State {
                 self.proxies.remove(&id);
                 self.over.remove(&id);
                 self.proxy_views.remove(&id);
+                if let Some(k) = self.vram_consumers.remove(&id) {
+                    if !self.vram_consumers.values().any(|o| *o == k) {
+                        self.gpu_consumed_vram.borrow_mut().remove(&k);
+                    }
+                }
                 self.buf_keys.remove(&id);
                 // x86Sim Speed 7: these were never dropped (a released library kept its bytes for good)
                 self.lib_bytes.remove(&id);
@@ -1114,6 +1146,7 @@ impl State {
                         None => {
                             self.shared_vram.remove(&k);
                             self.drawn.remove(&k);
+                            self.gpu_consumed_vram.borrow_mut().remove(&k);
                         }
                     }
                 }
@@ -1213,6 +1246,22 @@ impl State {
             }
             BUF_READ => {
                 let (id, off, len) = (r.u64(), r.u64(), r.u64());
+                // If an offscreen GPU-consumed VRAM proxy skipped copy-back for this buffer, flush it on demand.
+                if self.skip_offscreen_readback {
+                    let flush_ids: Vec<u64> = self
+                        .proxies
+                        .iter()
+                        .filter(|(tid, p)| p.buf_id == id && self.proxy_keys.get(tid).is_some_and(|k| self.gpu_consumed_vram.borrow().contains(k)))
+                        .map(|(&tid, _)| tid)
+                        .collect();
+                    for tid in flush_ids {
+                        if let (Some(p), Some(Obj::Tex(v))) = (self.proxies.get(&tid), self.objs.get(&tid)) {
+                            let (w, h) = (v.descriptor().width, v.descriptor().height);
+                            let layout = BufferLayout { offset: p.offset, bytes_per_row: p.bpr, bytes_per_image: p.bpr * h as u64 };
+                            let _ = self.helper_blit(|e| e.copy_from_texture_to_buffer(v, place(0, 0, [0; 3]), [w, h, 1], &p.buf, layout));
+                        }
+                    }
+                }
                 match self.buf(id).ok().and_then(|b| b.contents().map(|c| (c, b.length()))) {
                     Some((c, blen)) if off.checked_add(len).is_some_and(|end| end <= blen) => {
                         w.i32(0).u32(0);
@@ -1612,18 +1661,19 @@ impl State {
         // mirror, or an import by address (a udmabuf import has no `contents`, and its texture would never be
         // refreshed); and only with ShaderRead usage (an Unknown-usage texture may be drawn into or written).
         let host_readable = self.mirrors.contains_key(&buf) || b.contents().is_some();
+        let key = self.buf_keys.get(&buf).map(|k| (k.0, k.1, k.2 + offset, bpr, desc.width as u64, desc.height as u64, desc.pixel_format.as_raw()));
+        let shared_existing = key.is_some_and(|k| self.shared_vram.contains_key(&k));
         if self.vram_targets
             && iosurface != 0
             && planar == 0
             && (desc.usage.contains(TextureUsage::RENDER_TARGET)
-                || (!desc.usage.contains(TextureUsage::SHADER_WRITE) && desc.usage.contains(TextureUsage::SHADER_READ) && host_readable))
+                || (!desc.usage.contains(TextureUsage::SHADER_WRITE) && desc.usage.contains(TextureUsage::SHADER_READ) && (host_readable || shared_existing)))
             && desc.texture_type == TextureType::Type2D
             && desc.mipmap_level_count == 1
             && desc.sample_count == 1
             && desc.array_length == 1
             && desc.width as u64 * desc.height as u64 >= *VRAM_MIN_PIXELS
         {
-            let key = self.buf_keys.get(&buf).map(|k| (k.0, k.1, k.2 + offset, bpr, desc.width as u64, desc.height as u64, desc.pixel_format.as_raw()));
             let shared = key.and_then(|k| self.shared_vram.get(&k).cloned());
             let vram = match shared {
                 // a sampled surface's VRAM texture has no RenderTarget usage, and the runtime refuses a pass that
@@ -1663,6 +1713,10 @@ impl State {
                     // behind would match a later surface at the same memfd offset, whose changes would go unseen
                     if let (Some(k), false) = (key, host_written) {
                         self.drawn.insert(k);
+                    } else if let (Some(k), true) = (key, host_written) {
+                        if self.drawn.contains(&k) {
+                            self.vram_consumers.insert(id, k);
+                        }
                     }
                     if self.log {
                         eprintln!(
@@ -1711,6 +1765,9 @@ impl State {
         let root = *self.proxy_views.get(&parent).unwrap_or(&parent);
         if self.proxies.contains_key(&root) {
             self.proxy_views.insert(id, root);
+        }
+        if let Some(&k) = self.vram_consumers.get(&parent) {
+            self.vram_consumers.insert(id, k);
         }
         if let Some(&buf) = self.over.get(&parent) {
             self.over.insert(id, buf);
@@ -2132,20 +2189,31 @@ impl State {
         enc.end()?;
         let written = std::mem::take(&mut *self.written.borrow_mut());
         let mut copied_back: Vec<u64> = Vec::new();
+        let mut skipped_offscreen = 0u32;
         if !written.is_empty() {
-            sum.proxy_copies = written.len();
-            let mut be = cb.blit_command_encoder().map_err(err("blit encoder"))?;
-            let mut r = Ok(());
+            let mut to_copy: Vec<u64> = Vec::with_capacity(written.len());
             for id in written {
-                if let (Some(p), Ok(v)) = (self.proxies.get(&id), self.tex(id)) {
-                    copied_back.push(p.buf_id);
-                    let (w, h) = (v.descriptor().width, v.descriptor().height);
-                    let layout = BufferLayout { offset: p.offset, bytes_per_row: p.bpr, bytes_per_image: p.bpr * h as u64 };
-                    r = r.and(be.copy_from_texture_to_buffer(v, place(0, 0, [0; 3]), [w, h, 1], &p.buf, layout).map_err(err("copy back")));
+                if self.skip_offscreen_readback && self.proxy_keys.get(&id).is_some_and(|k| self.gpu_consumed_vram.borrow().contains(k)) {
+                    skipped_offscreen += 1;
+                    continue;
                 }
+                to_copy.push(id);
             }
-            be.end_encoding();
-            r?;
+            if !to_copy.is_empty() {
+                sum.proxy_copies = to_copy.len();
+                let mut be = cb.blit_command_encoder().map_err(err("blit encoder"))?;
+                let mut r = Ok(());
+                for id in to_copy {
+                    if let (Some(p), Ok(v)) = (self.proxies.get(&id), self.tex(id)) {
+                        copied_back.push(p.buf_id);
+                        let (w, h) = (v.descriptor().width, v.descriptor().height);
+                        let layout = BufferLayout { offset: p.offset, bytes_per_row: p.bpr, bytes_per_image: p.bpr * h as u64 };
+                        r = r.and(be.copy_from_texture_to_buffer(v, place(0, 0, [0; 3]), [w, h, 1], &p.buf, layout).map_err(err("copy back")));
+                    }
+                }
+                be.end_encoding();
+                r?;
+            }
         }
         // x86Sim: a host-written surface the commands read is refreshed into its VRAM texture when its bytes changed
         // since the last refresh (the runtime's copy form copied every such texture in before every submission)
@@ -2273,7 +2341,7 @@ impl State {
             }
             let down_ms = t_down.elapsed().as_secs_f64() * 1000.0;
             if *TIMING {
-                mirror_timing_add(up_mb, up_ms, down_mb, down_ms);
+                mirror_timing_add(up_mb, up_ms, down_mb, down_ms, skipped_offscreen);
             }
             if let Some(desc) = &desc {
                 let (tc, gs, ge, now) = (tc_mono2.load(std::sync::atomic::Ordering::Relaxed), cb.gpu_start_time(), cb.gpu_end_time(), mono_ns());
@@ -2537,6 +2605,7 @@ impl State {
                 if !self.proxies.get(&root).is_some_and(|p| p.host_written) {
                     self.mark(t);
                 }
+                self.note_vram_consumer(t);
                 let t = if t == 0 { None } else { Some(self.tex(t)?) };
                 enc.set_texture(t, index).map_err(e)?;
             }
@@ -2697,6 +2766,7 @@ impl State {
                     };
                     eprintln!("mtlvk:   texture {t:#x} stage {stage} index {index}{dims}");
                 }
+                self.note_vram_consumer(t);
                 let t = if t == 0 { None } else { Some(self.tex(t)?) };
                 if let Some(t) = t {
                     if SAMPLED_MATCH.with(|c| c.get()) {
@@ -3885,6 +3955,92 @@ pub fn selftest_compute(device: &Device, metallib: &[u8]) -> Res<()> {
     println!("sampled texture over a render-target-only drawable's surface: texel {:?}, {bad} wrong", &o[..4]);
     if bad != 0 {
         return Err("a texture sharing a render-target-only VRAM texture reads nothing".into());
+    }
+    // An offscreen VRAM render target actively sampled by a ShaderRead-only consumer skips redundant VRAM->host
+    // copy-back (while GPU sampling stays live), flushes on demand for BUF_READ, and resumes copy-back once the
+    // last consumer is deleted.
+    if s.skip_offscreen_readback {
+        let bytes = (BPR * H) as usize;
+        // SAFETY: plain syscalls; the memfd's pages are mapped for this check and unmapped before return.
+        let fd2 = unsafe { libc::memfd_create(c"offscreen_skip".as_ptr(), 0) };
+        unsafe { libc::ftruncate(fd2, bytes as i64) };
+        let base = unsafe { libc::mmap(std::ptr::null_mut(), bytes, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd2, 0) } as *mut u8;
+        let surf = unsafe { std::slice::from_raw_parts_mut(base, bytes) };
+        let mut w = Wr::default();
+        w.u64(710).u64(bytes as u64).u64(0).u64(0).u32(1).u32(1);
+        if s.handle(BUF_NEW, &w.0, Some(unsafe { OwnedFd::from_raw_fd(libc::dup(fd2)) })).unwrap()[0..4] != [0, 0, 0, 0] {
+            return Err("offscreen skip BUF_NEW failed".into());
+        }
+        // 711: RenderTarget only; 712: ShaderRead-only consumer over the same IOSurface
+        for (id, usage) in [(711u64, 0x4u64), (712, 0x1)] {
+            let mut w = Wr::default();
+            w.u64(id).u64(710).u32(2).u32(80).u64(W).u64(H).u64(1).u32(1).u32(1).u64(1).u64(0).u64(usage).u32(0x05040302).u32(1);
+            w.u64(0).u64(BPR).u32(1).u32(0);
+            if s.handle(TEX_NEW_BUF, &w.0, None).unwrap()[0] != 0 {
+                return Err(format!("offscreen skip TEX_NEW_BUF {id} failed"));
+            }
+        }
+        let mk_clear = |r: f64, g: f64, b: f64| -> Wr {
+            let mut p = Wr::default();
+            for i in 0..MAX_COLOR {
+                p.u64(if i == 0 { 711 } else { 0 }).u32(0).u32(0).u32(0).u32(2).u32(1).u32(0);
+                p.f64(r).f64(g).f64(b).f64(1.0).u64(0).u32(0).u32(0);
+            }
+            for _ in 0..2 {
+                p.u64(0).u32(0).u32(0).u32(0).u32(0).u32(0).u32(0).f64(0.0).f64(0.0).f64(0.0).f64(0.0).u64(0).u32(0).u32(0);
+            }
+            p.u64(W).u64(H).u64(0).u64(1);
+            p
+        };
+        let o2 = mk(&mut s, 309, 4 * W as usize * 4, &|_| -1.0)?;
+        // First draw + sample marks the surface GPU-consumed
+        let p_red = mk_clear(1.0, 0.0, 0.0);
+        sample(&mut s, Some(&p_red), 712, 309, 503)?;
+        if wrong(o2, W as usize, [1.0, 0.0, 0.0, 1.0]) != 0 {
+            return Err("offscreen skip: initial sample did not see red".into());
+        }
+        // Clear host memfd, draw green: GPU consumer must see green while host memfd copy-back is skipped
+        surf[..16].fill(0);
+        let p_green = mk_clear(0.0, 1.0, 0.0);
+        sample(&mut s, Some(&p_green), 712, 309, 504)?;
+        if wrong(o2, W as usize, [0.0, 1.0, 0.0, 1.0]) != 0 {
+            return Err("offscreen skip: GPU consumer did not see green after skip".into());
+        }
+        let host_skipped = surf[0..4] == [0, 0, 0, 0];
+        // BUF_READ must flush the skipped VRAM surface on demand and return BGRA green
+        let mut w = Wr::default();
+        w.u64(710).u64(0).u64(4);
+        let br = s.handle(BUF_READ, &w.0, None).unwrap();
+        let br_px = [br[8], br[9], br[10], br[11]];
+        let br_ok = br[0..4] == [0, 0, 0, 0] && br_px[0] <= 1 && br_px[1] >= 254 && br_px[2] <= 1 && br_px[3] >= 254;
+        // Deleting the consumer resumes normal copy-back to host memfd on subsequent draws
+        let mut w = Wr::default();
+        w.u64(712);
+        s.handle(OBJ_DEL, &w.0, None);
+        let p_blue = mk_clear(0.0, 0.0, 1.0);
+        let mut cmds = Wr::default();
+        cmds.u32(C_RENDER_PASS).u32(p_blue.0.len() as u32).bytes(&p_blue.0);
+        cmds.u32(C_RE_END).u32(0);
+        let mut w = Wr::default();
+        w.u64(400).u64(505).u32(2).u32(0).bytes(&cmds.0);
+        s.handle(CB_COMMIT, &w.0, None);
+        let (_, p) = rx.recv_timeout(std::time::Duration::from_secs(20)).map_err(err("offscreen resume"))?;
+        let status = Rd::new(&p[8..]).u32();
+        let resumed_px = [surf[0], surf[1], surf[2], surf[3]];
+        let resumed_ok = status == 4 && resumed_px[0] >= 254 && resumed_px[1] <= 1 && resumed_px[2] <= 1 && resumed_px[3] >= 254;
+        println!("offscreen GPU-consumed readback skip: host_skipped={host_skipped}, buf_read={br_px:?}, resumed_after_del={resumed_px:?}");
+        for id in [711u64, 710] {
+            let mut w = Wr::default();
+            w.u64(id);
+            s.handle(OBJ_DEL, &w.0, None);
+        }
+        unsafe {
+            libc::munmap(base.cast(), bytes);
+            libc::close(fd2);
+        }
+        if !host_skipped || !br_ok || !resumed_ok {
+            return Err(format!("offscreen skip check failed (host_skipped={host_skipped}, br_ok={br_ok}, resumed_ok={resumed_ok})"));
+        }
     }
     selftest_reach(device, metallib)
 }
