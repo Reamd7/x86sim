@@ -33,12 +33,15 @@
     "func:AVFAudio.p27-session-route-descriptions",
     "func:AVFAudio.p28av-read-only-buffer-sink-node"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: speech to a buffer: AVSpeechSynthesizer.write(_:toBufferCallback:) never ends on x86Sim's iPhone (150 s; the app logs \"SWIFT TASK CONTINUATION MISUSE: media leaked its continuation\"): this host's full run, t3box1 (WSL 2, main 4a876fef, Dozen), r31 alone, and the iPad; Apple PASS 68 voices, 29366 frames (func:AVFAudio.speech-synthesis-to-buffer)]"
+   ],
    "note": "offline render with effects, realtime output, AAC convert, speech-to-buffer, TimePitch/Varispeed, AVAudioSequencer+Sampler (SMF), spatial environment node (visionOS); Apple visionOS speech-synthesis-to-buffer FAILs while x86 passes. P11: AVAudioSession preferred sample rate / IO buffer duration applied on activation. AVAudioSinkNode cannot be pulled by a manual-render engine (\"player started when in a disconnected state\" on Apple too): gap dropped (Apple and x86Sim PASS, 2026-11-18). r16: AVAudioRecorder + AVAudioEngine input tap in .playAndRecord. A Mac with a microphone records (x86Sim: simaudio's, fixed this round: the duplex aggregate); Apple's reference Mac mini has no input device (recorder does not start, input node 0 Hz): each asserts the answer for the device it finds (Apple and x86Sim PASS, 2026-11-18). r23: category change, activation, speaker override (iOS) and deactivation: no route-change or interruption notification on either simulator, the speaker the route (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P1 Media & AV",
    "r15": true,
    "r16": true,
    "r23": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered",
    "used_inside": [
@@ -669,12 +672,15 @@
     "func:Charts.p28-chart3d-surface",
     "func:Charts.p28-scale-range-conditional"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: on Dozen, iPad (t3box1, WSL 2, main 4a876fef, r31; the full run, not rerun alone unless marked; these pass on this host's RADV iPhone): bar-scale-sector-pie-pixels: sectors right [255, 255, 255, 255] bottom-left [255, 255, 255...; p27-vectorized-plots-pixels: plots with (almost) nothing drawn: [\"area\", \"catmull\", \"funct...; p28-marks-axes-scroll: red area px 0; [\"annotation target 0x0\", \"chart snap from x -...; Apple PASS each]"
+   ],
    "note": "BarMark scale and SectorMark pie sectors asserted by pixel colour on all four platforms. r20: a RuleMark at x 7.5 of 0...10 drawn at 0.749 of the plot width (ImageRenderer, chartXSelection set); a scrollable chart is a ScrollView ImageRenderer leaves blank (Apple too) (Apple and x86Sim PASS, 2026-11-18). r21: a 100-unit chart with chartScrollableAxes, chartXVisibleDomain(length: 10) and chartScrollPosition(initialX: 50) is all red (x 50..<60) in a window; ImageRenderer draws a scrollable chart empty (both simulators) (Apple and x86Sim PASS, 2026-11-18). r22: x axis value labels at 0, 50 and 100 drawn by ImageRenderer: \"100\" at the trailing edge is dropped, the dark-pixel runs of \"0\" / \"50\" are asserted per platform (iOS/visionOS 5-9,205-216, tvOS 5-16,206-230, watchOS 3-6,203-211) (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P6 UI frameworks depth & platform UI",
    "r20": true,
    "r21": true,
    "r22": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
@@ -786,10 +792,8 @@
     "func:Contacts.p27-values-history",
     "func:Contacts.input-limited-access"
    ],
-   "gaps": [
-    "[run] x86Sim's answer to func:Contacts.input-limited-access (inputs.sh climited / ref-mac.sh CLIMITED=1: access limited before the launch, as iOS ends an app whose access is reduced while it runs); Apple PASS (r31): status limited, no contact visible (not even the sample contacts), the app's own contact visible, then removed; its x86Sim run is on t3box1 (WSL 2, main 4a876fef, Dozen), pending: this host's phones froze under host load"
-   ],
-   "note": "CNSaveRequest add/update/delete, fetch by name/email/phone, groups, enumerate, change history, CNContactStoreDidChange (pre-granted access).",
+   "gaps": [],
+   "note": "CNSaveRequest add/update/delete, fetch by name/email/phone, groups, enumerate, change history, CNContactStoreDidChange (pre-granted access). r31: func:Contacts.input-limited-access x86Sim (t3box1 (WSL 2, main 4a876fef, Dozen), r31, access limited before the launch): PASS, status 4 (limited), nothing visible (Appleseed matches 0), its own contact saved and visible, then removed: = Apple.",
    "package": "P4 Data, cloud, contacts/calendars & commerce",
    "r31": true,
    "rejudged": true,
@@ -1157,10 +1161,13 @@
     "func:CreateMLComponents.p28-media-readers-poses-detection",
     "func:CreateMLComponents.p28-protocol-generics"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: on Dozen, iPad (t3box1, WSL 2, main 4a876fef, r31; the full run, not rerun alone unless marked; these pass on this host's RADV iPhone): p27-trees-networks-metrics: hung: no answer in 211 s; p28-media-readers-poses-detection: differs from Apple's simulator in [\"featureprint err Vision.V...; Apple PASS each]"
+   ],
    "note": "scalers + regressor fit, LogisticRegressionClassifier fit/apply and export to Core ML whose prediction matches (watchOS: no export/compiler). r23: MinMaxScaler appending StandardScaler fitted, written with Estimator.write and read back: same outputs (-1.4031, 0.2339, 1.8708) (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P7 ML, Apple Intelligence, App Intents/Siri, vision, speech & language",
    "r23": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
@@ -2222,11 +2229,14 @@
     "func:Metal.p28-rate-map-arrays-shared-handle",
     "func:Metal.linked-visible-function-argument-encoder-render"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: on Dozen, iPad (t3box1, WSL 2, main 4a876fef, r31; the full run, not rerun alone unless marked; these pass on this host's RADV iPhone): parallel-encoder-stencil: left [255, 0, 0, 255] (want red: stencil marked by the first ...; Apple PASS each]"
+   ],
    "note": "Strong render/compute checks plus asserted Apple-sim answers: feature set, no Metal 4/MTLIO/tensor classes, binary archive not serialized, dynamic libraries refused, no function pointers/raytracing/mesh/tile/ICB, residency set nil, capture refused, log state refused, no rate map. P11: a swizzled texture view read by a kernel, an MTLFence between two compute encoders (Apple and x86Sim PASS, 2026-11-18). r17: two sub-encoders of a parallel render encoder in creation order, the first marking stencil, the second drawing where stencil == 1 (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P2 Graphics, 3D, AR & games",
    "r15": true,
    "r17": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
@@ -2237,10 +2247,13 @@
     "func:MetalKit.mesh-asset-custom-vertex-descriptor",
     "func:MetalKit.p28-mesh-buffers-submeshes"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: on Dozen, iPad (t3box1, WSL 2, main 4a876fef, r31; the full run, not rerun alone unless marked; these pass on this host's RADV iPhone): mtkview-draw-loop-on-screen: MTKView drew 9.2 frames/s; Apple PASS each]"
+   ],
    "note": "r17: MTKMesh.newMeshes(asset:) with a 24-byte position + normal descriptor, MTKMetalVertexDescriptorFromModelIO, vertex data checked (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P2 Graphics, 3D, AR & games",
    "r17": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
@@ -2371,10 +2384,13 @@
     "func:MusicUnderstanding.click-track-loudness-rhythm",
     "func:MusicUnderstanding.p28av-key-pace-structure"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: on Dozen, iPad (t3box1, WSL 2, main 4a876fef, r31; the full run, not rerun alone unless marked; these pass on this host's RADV iPhone): p28av-key-pace-structure: process died during this check (crash, or the hang watchdog); Apple PASS each]"
+   ],
    "note": "120 BPM click track loudness (LUFS) and rhythm on all platforms; rhythm ~120 s under translation. r17: asserts 8 beats ~0.5 s apart, ~120 bpm (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P1 Media & AV",
    "r17": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
@@ -2835,10 +2851,13 @@
     "func:SafariServices.p27-blockers-extensions-config",
     "func:SafariServices.p28-config-datastore-prewarm"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: SFSafariViewController's first load: didCompleteInitialLoad never called, the loopback server gets no request (func:SafariServices.safari-present-load) on x86Sim's iPhone (both hosts, t3box1 (WSL 2, main 4a876fef, Dozen), r31 alone) and iPad; Apple PASS initial load true, 1 request]"
+   ],
    "note": "r17: SSReadingList supportsURL (https yes, file no), addItem succeeds (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P6 UI frameworks depth & platform UI",
    "r17": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
@@ -3040,11 +3059,14 @@
     "func:Speech.p27-requests-language-model-data",
     "func:Speech.p28av-modules-insertables-input"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: recognition of a file: the recognition task asks for speech recognition authorization and never ends (90 s, task state 0) on t3box1 (WSL 2, Dozen, r31: iPad full run and alone, visionOS); this host's RADV iPhone and Apple: kLSRErrorDomain 300 at once (func:Speech.recognize-synthesized-file)]"
+   ],
    "note": "done: recognize-synthesized-file asserts fox transcript or kLSRErrorDomain 300; SpeechAnalyzer reports assets unsupported on iOS/tvOS/visionOS like Apple. r16: the buffer path answers kLSRErrorDomain 300 like the URL request (Apple's iOS simulator: no answer within 60 s; both accepted) (Apple and x86Sim PASS, 2026-11-18). r17: asserts AssetInventory unsupported and SpeechTranscriber unavailable (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P7 ML, Apple Intelligence, App Intents/Siri, vision, speech & language",
    "r16": true,
    "r17": true,
+   "r31": true,
    "rejudged": true,
    "status": "apple-sim-na"
   },
@@ -3204,8 +3226,11 @@
     "func:SwiftUICore.p28-foreach-sections-subviews",
     "func:SwiftUICore.p28-text-formatting-hierarchy"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: on Dozen, iPad (t3box1, WSL 2, main 4a876fef, r31; the full run, not rerun alone unless marked; these pass on this host's RADV iPhone): p27-text-renderer-symbols: renderer: lines 5 runs 5 glyphs 48, 0 dark pixels in 80x84; Apple PASS each]"
+   ],
    "package": "P6 UI frameworks depth & platform UI",
+   "r31": true,
    "rejudged": false,
    "status": "covered"
   },
@@ -3435,13 +3460,16 @@
     "func:UIKit.p27ui-renamed-classes",
     "func:UIKit.p28-badges-traits"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: alert / action sheet: func:UIKit.alert-actionsheet-present times out (30 s) on x86Sim's iPhone, this host's full run and t3box1 (WSL 2, main 4a876fef, Dozen), r31 alone (the iPad passes); Apple PASS alert 320x216, sheet 240x152]"
+   ],
    "note": "P6 adds compositional/diffable pixels, navigation callback order, UITab tab bar, page+search controllers, trait/dark-mode pixels, accessibility rotors, sheet detents, UIMenu/edit menu, UITextInput+find, date/color/font pickers, UIUpdateLink + printing; iPad checks SKIP on the iPhone device. r17: a secure field with the password content type keeps its text and refuses copy / cut (a plain field copies) (Apple and x86Sim PASS, 2026-11-18). r17: a UIContextMenuInteraction presented as a long press ends (UIKit's _presentMenuAtLocation:), delegate config / actions / willDisplay / willEnd, menu labels on screen (iOS; visionOS shows the menu outside the app scene, Apple too) (Apple and x86Sim PASS, 2026-11-18). r20: a long press on a UICollectionView cell pushed on a navigation stack opens its context menu (x86Sim took it as a tap: simhid SwipeLocked bit, fixed) (Apple and x86Sim PASS, 2026-11-18). r21: a second UIWindow of the app's scene (p6Show) is key and on screen over the app's window, visionOS too (screenshots on both simulators) (Apple and x86Sim PASS, 2026-11-18). r26: sdkcov opens the companion app sdkcovDoc, which opens sdkcov: again: the window scene / application notifications in Apple's order with the activation states, same session after; UIKit does not save the scene's NSUserActivity (needsSave) on the way out (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P6 UI frameworks depth & platform UI",
    "r17": true,
    "r20": true,
    "r21": true,
    "r26": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
@@ -3557,11 +3585,13 @@
     "func:Vision.p28-vn-coreml-text-video"
    ],
    "gaps": [
-    "[c] faces/landmarks/body/hand/classify/saliency: Apple sim has no inference context - checks accept the error (done)"
+    "[c] faces/landmarks/body/hand/classify/saliency: Apple sim has no inference context - checks accept the error (done)",
+    "[b: on Dozen, iPad (t3box1, WSL 2, main 4a876fef, r31; the full run, not rerun alone unless marked; these pass on this host's RADV iPhone): p27-swift-performall-observations: timed out after 90 s; p27-vn-request-classes: requests differ from Apple's simulator: faceRects:0 faceLandm...; Apple PASS each]"
    ],
    "note": "rectangles/contours, translational registration recovers the shift, horizon; NN requests complete-or-error like Apple (saliency NSOSStatus -1). P11: identity homography for the test pair, VNGenerateOpticalFlowRequest fails com.apple.Vision 9 (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P7 ML, Apple Intelligence, App Intents/Siri, vision, speech & language",
    "r15": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
@@ -3628,11 +3658,14 @@
     "func:WebKit.p27-webpage-scheme-handler",
     "func:WebKit.p28-content-world-config"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: back-forward list: after a load, backForwardList.currentItem is nil on x86Sim's iPad (t3box1, WSL 2, Dozen, r31; full run and alone; func:WebKit.p27-history-find-handles-forms); this host's RADV iPhone and Apple: the current item B]"
+   ],
    "note": "content rule list blocking, find, WKDownload, WKWebsiteDataStore records fetch/remove, navigation delegate order, UI panels, JS bridges, custom schemes, cookies. r17: IndexedDB in a page with an https origin: put, get, count (Apple and x86Sim PASS, 2026-11-18). r17: WKWebView's find navigator shown with 3 results, findNext moves the highlight, dismissed (Apple and x86Sim PASS, 2026-11-18). r24: a WKWebView outside app-bound domains has no navigator.serviceWorker even on http://localhost (asserted) (Apple and x86Sim PASS, 2026-11-18). r24: a manifest v3 WKWebExtension loaded into a WKWebExtensionController (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P6 UI frameworks depth & platform UI",
    "r17": true,
    "r24": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
@@ -4031,7 +4064,7 @@
     "func:_PhotosUI_SwiftUI.input-photos-picker-transferable"
    ],
    "gaps": [
-    "[run] x86Sim's answer to func:_PhotosUI_SwiftUI.input-photos-picker-transferable (inputs.sh sphotopick, a tap on the sheet's first photo); Apple PASS (r31): the item has no identifier (no photo library given to the picker), it loads as 4.1 MB of image data, 4032x3024; its x86Sim run is on t3box1 (WSL 2, main 4a876fef, Dozen), pending: this host's phones froze under host load"
+    "[b: PhotosPicker photo grid: the SwiftUI PhotosPicker sheet shows \"Loading...\" for the whole 60 s and never its photos, so the tap picks nothing (func:_PhotosUI_SwiftUI.input-photos-picker-transferable FAIL no item picked, t3box1 (WSL 2, main 4a876fef, Dozen), r31; screenshots: pr-assets sdkcov-p30/x86-ios-photospicker-loading.png); Apple's sheet shows \"Loading...\", then the grid, and the tap loads 4.1 MB of image data]"
    ],
    "note": "PhotosPicker shown with a selection binding; identifier-made item loads nil as on Apple.",
    "package": "P1 Media & AV",
@@ -8888,10 +8921,13 @@
     "func:AppTrackingTransparency.status",
     "func:AppTrackingTransparency.input-tracking-granted"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: fresh-install status: trackingAuthorizationStatus 1 (restricted) on x86Sim's visionOS where Apple answers 0 (not determined) (func:AppTrackingTransparency.not-determined-on-fresh-install, t3box1 (WSL 2, main 4a876fef, Dozen), r31: full run and alone)]"
+   ],
    "note": "not-determined-on-fresh-install; input-tracking-granted (inputs.sh tracking / ref-mac.sh TRACKING=1): the host writes the app's kTCCServiceUserTracking row, requestTrackingAuthorization answers authorized without a prompt, IDFA all-zero; the row is removed afterwards (Apple and x86Sim PASS, 2026-11-17)",
    "package": "P4 Data, cloud, contacts/calendars & commerce",
    "r12": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
@@ -8965,10 +9001,8 @@
     "func:BackgroundAssets.download-manager-schedule-cancel",
     "func:BackgroundAssets.foreground-download-loopback"
    ],
-   "gaps": [
-    "[run] x86Sim's visionOS answer to func:BackgroundAssets.background-download-extension: Apple's visionOS simulator runs the extension and the download reaches no end in 150 s (iOS / tvOS: -1202 in the extension, = x86Sim, r31); its x86Sim run is on t3box1 (WSL 2, main 4a876fef, Dozen), pending: this host's phones froze under host load"
-   ],
-   "note": "asset-pack-status-download asserts the error answers on iOS/tvOS/visionOS; tvOS also checks downloads list. r24: x86Sim visionOS run PASS (Apple and x86Sim PASS, 2026-11-18). r25: BADownloadManager current downloads, a BAURLDownload scheduled, listed and cancelled (boot-a64 now runs backgroundassets.user on visionOS too) (Apple and x86Sim PASS, 2026-11-18). r26: a BAURLDownload from a loopback TLS server (http: raises \"request can only download over HTTPS\") started with startForegroundDownload: the manager delegate sees begin, the server trust challenge, progress, finished, and reads the file (Apple and x86Sim PASS, 2026-11-18).",
+   "gaps": [],
+   "note": "asset-pack-status-download asserts the error answers on iOS/tvOS/visionOS; tvOS also checks downloads list. r24: x86Sim visionOS run PASS (Apple and x86Sim PASS, 2026-11-18). r25: BADownloadManager current downloads, a BAURLDownload scheduled, listed and cancelled (boot-a64 now runs backgroundassets.user on visionOS too) (Apple and x86Sim PASS, 2026-11-18). r26: a BAURLDownload from a loopback TLS server (http: raises \"request can only download over HTTPS\") started with startForegroundDownload: the manager delegate sees begin, the server trust challenge, progress, finished, and reads the file (Apple and x86Sim PASS, 2026-11-18). r31: func:BackgroundAssets.background-download-extension on visionOS: x86Sim visionOS on t3box1 (WSL 2, main 4a876fef, Dozen), 2026-12-17: the extension runs once and the download reaches no end in 150 s (no challenge, finished or failed), = Apple's visionOS simulator (t3box1's apps were built at 318ad732, before the visionOS branch of the assertion: FAIL there, as on Apple's run of the same build; the committed check passes on these details). Alone (t3box1, r31) the download ended in the extension with NSURLErrorDomain -1202, as on iOS; the committed visionOS assertion accepts either answer.",
    "package": "P3 App extensions, system services, communication & parental controls",
    "r24": true,
    "r25": true,
@@ -9050,10 +9084,8 @@
     "func:CallKit.incoming-outgoing-calls",
     "func:CallKit.provider-observer"
    ],
-   "gaps": [
-    "[run] x86Sim's visionOS answer to func:CallKit.incoming-outgoing-calls; Apple's rerun PASS (r31: incoming CallKit.error 0, outgoing requesttransaction 1, as asserted); the visionOS x86Sim run is on t3box1, pending"
-   ],
-   "note": "iOS: incoming reported, observed, ended; outgoing start/mute/end through the provider delegate; watch/vision assert the refusals. r24: x86Sim visionOS run: incoming error 0, requesttransaction 1 (as asserted) (Apple and x86Sim PASS, 2026-11-18). r28: CXCallDirectoryManager is API_UNAVAILABLE(watchos) / unavailable on visionOS.",
+   "gaps": [],
+   "note": "iOS: incoming reported, observed, ended; outgoing start/mute/end through the provider delegate; watch/vision assert the refusals. r24: x86Sim visionOS run: incoming error 0, requesttransaction 1 (as asserted) (Apple and x86Sim PASS, 2026-11-18). r28: CXCallDirectoryManager is API_UNAVAILABLE(watchos) / unavailable on visionOS. r31: x86Sim visionOS on t3box1 (WSL 2, main 4a876fef, Dozen), 2026-12-17: PASS, incoming CallKit.error 0, outgoing requesttransaction 1, = Apple's rerun.",
    "package": "P3 App extensions, system services, communication & parental controls",
    "r24": true,
    "r28": true,
@@ -9070,13 +9102,16 @@
     "func:Charts.axis-label-positions-pixels",
     "func:Charts.chart3d-points-render"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: on Dozen (t3box1, WSL 2, main 4a876fef, r31; these pass on this host's RADV iPhone, no RADV visionOS run this round): bar-scale-sector-pie-pixels: sectors right [255, 255, 255, 255] bottom-left [255, 255, 255... (alone too); p27-vectorized-plots-pixels: plots with (almost) nothing drawn: [\"area\", \"catmull\", \"funct...; p28-marks-axes-scroll: red area px 0; [\"annotation target 0x0\", \"chart snap from x -...; p28-scale-range-conditional: array red 0 blue 0 other 3200; gradient red 0 blue 0 other 22...; Apple PASS each]"
+   ],
    "note": "BarMark scale and SectorMark pie sectors asserted by pixel colour on all four platforms. r20: a RuleMark at x 7.5 of 0...10 drawn at 0.749 of the plot width (ImageRenderer, chartXSelection set); a scrollable chart is a ScrollView ImageRenderer leaves blank (Apple too) (Apple and x86Sim PASS, 2026-11-18). r21: a 100-unit chart with chartScrollableAxes, chartXVisibleDomain(length: 10) and chartScrollPosition(initialX: 50) is all red (x 50..<60) in a window; ImageRenderer draws a scrollable chart empty (both simulators) (Apple and x86Sim PASS, 2026-11-18). r22: x axis value labels at 0, 50 and 100 drawn by ImageRenderer: \"100\" at the trailing edge is dropped, the dark-pixel runs of \"0\" / \"50\" are asserted per platform (iOS/visionOS 5-9,205-216, tvOS 5-16,206-230, watchOS 3-6,203-211) (Apple and x86Sim PASS, 2026-11-18). r23: a Chart3D of points drawn by ImageRenderer (200x200, fully inked) (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P6 UI frameworks depth & platform UI",
    "r20": true,
    "r21": true,
    "r22": true,
    "r23": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
@@ -9306,7 +9341,9 @@
     "func:CoreImage.heif-raw-text-detector",
     "func:CoreImage.cikernel-metal-library"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: on Dozen (t3box1, WSL 2, main 4a876fef, r31; these pass on this host's RADV iPhone, no RADV visionOS run this round): color-kernel-processor-kernel: inverted pixel [0, 0, 0, 0]; detector-rectangle-face: rectangles []; heif-raw-text-detector: HEIF back (64.0, 48.0) left [0, 0, 0, 0] right [0, 0, 0, 0]; metal-vs-software-filter-chain: area average [0, 0, 0] vs CPU mean [127, 0, 127] (alone too); p27-barcode-descriptors-kernels-destinations: regenerated QR reads nil; Apple PASS each]"
+   ],
    "note": "P11: CIColorKernel from source, CIImageProcessorKernel CPU buffer path (Apple and x86Sim PASS, 2026-11-18). r16: CoreImage [[stitchable]] kernels (composeImageFilterFunctionsFromModules) compile on x86Sim since the libComposeFilters dlopen fix (Vision optical flow on visionOS). r17: CIDetector rectangle bounds on a drawn rectangle, no face in it (Apple and x86Sim PASS, 2026-11-18). r24: HEIF written and read back by pixels, DNG not writable by ImageIO, junk RAW data still gets a filter, camera models (tvOS 0), CIDetector text: 1 feature with 8 sub-features (CIKernel from a Metal library and a face image still open) (Apple and x86Sim PASS, 2026-11-18). r26: CIColorKernel / CIWarpKernel from a compiled Metal library (stitchable kernels built per platform with the Metal Toolchain, res/sdkcovCI.sh) read back by pixels (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P2 Graphics, 3D, AR & games",
    "r15": true,
@@ -9314,6 +9351,7 @@
    "r17": true,
    "r24": true,
    "r26": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered",
    "used_inside": [
@@ -9457,10 +9495,13 @@
     "func:CreateMLComponents.logistic-classifier-export-coreml",
     "func:CreateMLComponents.pipeline-append-write-read"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: on Dozen (t3box1, WSL 2, main 4a876fef, r31; these pass on this host's RADV iPhone, no RADV visionOS run this round): p27-trees-networks-metrics: timed out after 90 s (alone too); p28-media-readers-poses-detection: no result (process dies or hangs) (alone too); p28-protocol-generics: own image feature extractor [0.0, 0.0, 0.0]; p28-time-series: timed out after 90 s (alone too); Apple PASS each]"
+   ],
    "note": "scalers + regressor fit, LogisticRegressionClassifier fit/apply and export to Core ML whose prediction matches (watchOS: no export/compiler). r23: MinMaxScaler appending StandardScaler fitted, written with Estimator.write and read back: same outputs (-1.4031, 0.2339, 1.8708) (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P7 ML, Apple Intelligence, App Intents/Siri, vision, speech & language",
    "r23": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
@@ -9581,11 +9622,10 @@
    "existing_checks": [
     "func:ExtensionFoundation.apple-extension-point-monitor"
    ],
-   "gaps": [
-    "[run] x86 result missing (r31: the visionOS x86Sim run is on t3box1, pending)"
-   ],
-   "note": "iOS: app-defined point resolves the in-app appex; tvOS/visionOS: monitor finds the BA downloader; AppExtensionProcess exercised via ExtensionKit checks.",
+   "gaps": [],
+   "note": "iOS: app-defined point resolves the in-app appex; tvOS/visionOS: monitor finds the BA downloader; AppExtensionProcess exercised via ExtensionKit checks. r31: x86Sim visionOS on t3box1 (WSL 2, main 4a876fef, Dozen), 2026-12-17: func:ExtensionFoundation.apple-extension-point-monitor PASS, the downloader found on com.apple.background-asset-downloader-extension, an unknown point -10814, = Apple.",
    "package": "P3 App extensions, system services, communication & parental controls",
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
@@ -9623,11 +9663,12 @@
    ],
    "fin": true,
    "gaps": [
-    "[run] eviction: the iOS fix applies; not rerun (the sdkcov-vision app launch crashes mtlvk on this host's RADV GPU, with or without the change) (r31: the visionOS x86Sim run is on t3box1, pending)"
+    "[b: File Provider download fetched twice, as on iOS (FileProvider iOS row): func:FileProvider.replicated-extension-domain x86Sim FAIL, docs/note.txt after its download mod 0 / created 0, fetches [hello, hello, note, note]; Apple PASS (r31)]"
    ],
-   "note": "replicated appex: domain added; Apple's visionOS simulator never enumerates it (SKIP on Apple and x86Sim, 2026-11-16). r29: evictItem / reimportItems(below:) / the pending set; Apple (iOS and visionOS, whose domain enumerates in this run): evicted dataless, fetched again, reimport ok, nothing pending; x86Sim refuses the eviction (gap).",
+   "note": "replicated appex: domain added; Apple's visionOS simulator never enumerates it (SKIP on Apple and x86Sim, 2026-11-16). r29: evictItem / reimportItems(below:) / the pending set; Apple (iOS and visionOS, whose domain enumerates in this run): evicted dataless, fetched again, reimport ok, nothing pending; x86Sim refuses the eviction (gap). r31: x86Sim visionOS on t3box1 (WSL 2, main 4a876fef, Dozen), 2026-12-17: func:FileProvider.evict-reimport-pending PASS (evicted dataless, fetched again, reimport ok, 0 pending, 0 refusals), = Apple: the eviction fix holds on visionOS; the domain now enumerates on both, and the replicated-extension check shows the iOS double fetch.",
    "package": "P3 App extensions, system services, communication & parental controls",
    "r29": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
@@ -10233,11 +10274,14 @@
     "func:Metal.texture-view-swizzle-fence",
     "func:Metal.parallel-encoder-stencil"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: on Dozen (t3box1, WSL 2, main 4a876fef, r31; these pass on this host's RADV iPhone, no RADV visionOS run this round): p27-reflection-types-function-descriptors: kernel results v0 [0.0, 1.0, 2.0, 3.0] v1 [10.0, 10.0, 10.0, ...; parallel-encoder-stencil: left [255, 0, 0, 255] (want red: stencil marked by the first ... (alone too); Apple PASS each]"
+   ],
    "note": "Strong render/compute checks plus asserted Apple-sim answers: feature set, no Metal 4/MTLIO/tensor classes, binary archive not serialized, dynamic libraries refused, no function pointers/raytracing/mesh/tile/ICB, residency set nil, capture refused, log state refused, no rate map. P11: a swizzled texture view read by a kernel, an MTLFence between two compute encoders (Apple and x86Sim PASS, 2026-11-18). r17: two sub-encoders of a parallel render encoder in creation order, the first marking stencil, the second drawing where stencil == 1 (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P2 Graphics, 3D, AR & games",
    "r15": true,
    "r17": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
@@ -10247,10 +10291,13 @@
     "func:MetalKit.mesh-asset-custom-vertex-descriptor",
     "func:MetalKit.mtkview-draw-loop-on-screen"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: on Dozen (t3box1, WSL 2, main 4a876fef, r31; these pass on this host's RADV iPhone, no RADV visionOS run this round): mtkview-draw-loop-on-screen: on-screen pixel [0, 0, 0, 0] (expected the cleared red) (alone too); Apple PASS each]"
+   ],
    "note": "r17: MTKMesh.newMeshes(asset:) with a 24-byte position + normal descriptor, MTKMetalVertexDescriptorFromModelIO, vertex data checked (Apple and x86Sim PASS, 2026-11-18). r17: the iOS MTKView draw-loop check ported (tvOS 60 fps, visionOS 30 fps on both, screen pixel red) (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P2 Graphics, 3D, AR & games",
    "r17": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
@@ -10275,11 +10322,14 @@
     "func:MetalPerformanceShaders.threshold-median-cholesky",
     "func:MetalPerformanceShaders.image-conversion-lu-solve"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: on Dozen (t3box1, WSL 2, main 4a876fef, r31; these pass on this host's RADV iPhone, no RADV visionOS run this round): image-histogram-sobel-lanczos-morphology: histogram R[0] 0 R[255] 0 G[0] 0; threshold-median-cholesky: L 0.0 0.0 0.0 0.0; Apple PASS each]"
+   ],
    "note": "Blur + matmul, CNN conv/pool/fully-connected values, histogram/Sobel/Lanczos/morphology, NDArray matmul, softmax, top-K. P11: MPSImageMedian + MPSImageThresholdBinary on a texture, MPSMatrixDecompositionCholesky (Apple and x86Sim PASS, 2026-11-18). r17: MPSImageConversion rgba8 -> rgba32Float, MPSMatrixDecompositionLU + MPSMatrixSolveLU (2x2 system, pivots, status 0) (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P2 Graphics, 3D, AR & games",
    "r15": true,
    "r17": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
@@ -10370,10 +10420,13 @@
    "existing_checks": [
     "func:MusicUnderstanding.click-track-loudness-rhythm"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: on Dozen (t3box1, WSL 2, main 4a876fef, r31; these pass on this host's RADV iPhone, no RADV visionOS run this round): p28av-key-pace-structure: timed out after 240 s (alone too); Apple PASS each]"
+   ],
    "note": "120 BPM click track loudness (LUFS) and rhythm on all platforms; rhythm ~120 s under translation. r17: asserts 8 beats ~0.5 s apart, ~120 bpm (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P1 Media & AV",
    "r17": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
@@ -10533,11 +10586,10 @@
    "existing_checks": [
     "func:PermissionKit.communication-question-ask"
    ],
-   "gaps": [
-    "[run] x86 result missing (r31: the visionOS x86Sim run is on t3box1, pending)"
-   ],
-   "note": "handle Codable, unknown handle, AskCenter.ask returns in the sim.",
+   "gaps": [],
+   "note": "handle Codable, unknown handle, AskCenter.ask returns in the sim. r31: x86Sim visionOS on t3box1 (WSL 2, main 4a876fef, Dozen), 2026-12-17: communication-question-ask PASS (known handle false, asked) and p28-choices-flows-results PASS, = Apple.",
    "package": "P3 App extensions, system services, communication & parental controls",
+   "r31": true,
    "rejudged": true,
    "status": "covered",
    "used_inside": [
@@ -10598,11 +10650,14 @@
     "func:QuartzCore.gradient-text-layer-render",
     "func:QuartzCore.scene-displaylink-cadence"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: on Dozen (t3box1, WSL 2, main 4a876fef, r31; these pass on this host's RADV iPhone, no RADV visionOS run this round): metal-layer-drawable-present: drawable BGRA [0, 0, 0, 0]; Apple PASS each]"
+   ],
    "note": "CAMetalLayer drawables, replicator/transform/shape/emitter layers on screen, presentation() values, transaction completion, tiled layer; watchOS: runtime media clock, timing function control points, CALayer KVC. P11: CAGradientLayer / CATextLayer rendered pixels (Apple and x86Sim PASS, 2026-11-18). r17: UIWindowScene.displayLink (27.0) at 60 Hz (visionOS 30 Hz on both), increasing timestamps, target > timestamp (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P2 Graphics, 3D, AR & games",
    "r15": true,
    "r17": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
@@ -10731,11 +10786,14 @@
     "func:SceneKit.renderer-shadows-particles",
     "func:SceneKit.audio-source-player"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: on Dozen (t3box1, WSL 2, main 4a876fef, r31; these pass on this host's RADV iPhone, no RADV visionOS run this round): animation-player-morpher-skinner: animation after 0.5 s on screen: x 0.0; Apple PASS each]"
+   ],
    "note": "Offscreen pixels, physics contact + hit tests, .scn/usdz load, animation player/morpher/skinner, shader modifier/SCNProgram/technique; watchOS: scene graph here, physics via _SceneKit_SwiftUI. P11: SCNRenderer snapshots: a shadow-casting light darkens the scene, a particle system is visible (Apple and x86Sim PASS, 2026-11-18). r17: SCNAudioSource from a WAV loaded, an SCNAudioPlayer on a node (AVAudioPlayerNode), removed (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P2 Graphics, 3D, AR & games",
    "r15": true,
    "r17": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
@@ -10821,10 +10879,13 @@
     "func:SoundAnalysis.file-analyzer-windows",
     "func:SoundAnalysis.custom-mlmodel-classifier"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: on Dozen (t3box1, WSL 2, main 4a876fef, r31; these pass on this host's RADV iPhone, no RADV visionOS run this round): classify-sound: no classification; custom-mlmodel-classifier: no classification (tone); file-analyzer-windows: analyze true, error Optional(Error Domain=com.apple.SoundAnal...; p28av-classify-window-constraint: classifications 0; Apple PASS each]"
+   ],
    "note": "stream classification (303 classes) + SNAudioFileAnalyzer windows/overlap. r18: an MLSoundClassifier (sine vs noise) in SNClassifySoundRequest(mlModel:): a generated sine is tone, noise is noise (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P7 ML, Apple Intelligence, App Intents/Siri, vision, speech & language",
    "r18": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
@@ -10837,11 +10898,14 @@
     "func:Speech.speech-analyzer-transcribe-file",
     "func:Speech.audio-buffer-request"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: on Dozen (t3box1, WSL 2, main 4a876fef, r31; these pass on this host's RADV iPhone, no RADV visionOS run this round): recognize-synthesized-file: no result in 90 s (task state 0) (alone too); x86Sim shows the speech recognition prompt (left up, over later checks: pr-assets sdkcov-p30/x86-xros-speech-prompt.png) where Apple answers kLSRErrorDomain 300 at once; Apple PASS each]"
+   ],
    "note": "done: recognize-synthesized-file asserts fox transcript or kLSRErrorDomain 300; SpeechAnalyzer reports assets unsupported on iOS/tvOS/visionOS like Apple. r16: the buffer path answers kLSRErrorDomain 300 like the URL request (Apple's iOS simulator: no answer within 60 s; both accepted) (Apple and x86Sim PASS, 2026-11-18). r17: asserts AssetInventory unsupported and SpeechTranscriber unavailable (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P7 ML, Apple Intelligence, App Intents/Siri, vision, speech & language",
    "r16": true,
    "r17": true,
+   "r31": true,
    "rejudged": true,
    "status": "apple-sim-na"
   },
@@ -10850,9 +10914,12 @@
     "func:SpriteKit.scene-physics-actions",
     "func:SpriteKit.skview-shader-emitter-tilemap-atlas"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: on Dozen (t3box1, WSL 2, main 4a876fef, r31; these pass on this host's RADV iPhone, no RADV visionOS run this round): skview-shader-emitter-tilemap-atlas: tile map pixels [0, 255, 0, 255] [0, 255, 0, 255] (64x64); Apple PASS each]"
+   ],
    "note": "SKView frame loop, SKShader pixels, atlas, tile map, emitter samples, scene physics/actions.",
    "package": "P2 Graphics, 3D, AR & games",
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
@@ -10949,8 +11016,11 @@
    "existing_checks": [
     "func:SwiftUICore.color-path-spring-geometry"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: on Dozen (t3box1, WSL 2, main 4a876fef, r31; these pass on this host's RADV iPhone, no RADV visionOS run this round): p27-text-renderer-symbols: timed out after 20 s (alone too); Apple PASS each]"
+   ],
    "package": "P6 UI frameworks depth & platform UI",
+   "r31": true,
    "rejudged": false,
    "status": "covered"
   },
@@ -11077,12 +11147,15 @@
     "func:UIKit.input-extra-window-shown",
     "func:UIKit.scene-lifecycle-round-trip"
    ],
-   "gaps": [],
+   "gaps": [
+    "[b: on Dozen (t3box1, WSL 2, main 4a876fef, r31; these pass on this host's RADV iPhone, no RADV visionOS run this round): page-and-search-controllers: page 1 on screen: [0, 0, 0, 0]; tabbar-uitab-group-search-selection: green tab content at the window centre: [0, 0, 0, 0] (alone too, with the Speech prompt of an earlier rerun still up: screenshot pr-assets sdkcov-p30/x86-xros-speech-prompt.png); Apple PASS each]"
+   ],
    "note": "P6 adds compositional/diffable pixels, navigation callback order, UITab tab bar, page+search controllers, trait/dark-mode pixels, accessibility rotors, sheet detents, UIMenu/edit menu, UITextInput+find, date/color/font pickers, UIUpdateLink + printing; iPad checks SKIP on the iPhone device. r17: a secure field with the password content type keeps its text and refuses copy / cut (a plain field copies) (Apple and x86Sim PASS, 2026-11-18). r17: a UIContextMenuInteraction presented as a long press ends (UIKit's _presentMenuAtLocation:), delegate config / actions / willDisplay / willEnd, menu labels on screen (iOS; visionOS shows the menu outside the app scene, Apple too) (Apple and x86Sim PASS, 2026-11-18). r17: alert / action sheet, scroll view zoom, UIDocument save/open and first-responder text input ported to visionOS r21: a second UIWindow of the app's scene (p6Show) is key and on screen over the app's window, visionOS too (screenshots on both simulators) (Apple and x86Sim PASS, 2026-11-18). r26: opening sdkcovDoc leaves sdkcov's scene foreground-active with no notification (the apps' windows share the space) (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P6 UI frameworks depth & platform UI",
    "r17": true,
    "r21": true,
    "r26": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
@@ -11181,12 +11254,14 @@
     "func:Vision.optical-flow-homographic"
    ],
    "gaps": [
-    "[c] faces/landmarks/body/hand/classify/saliency: Apple sim has no inference context - checks accept the error (done)"
+    "[c] faces/landmarks/body/hand/classify/saliency: Apple sim has no inference context - checks accept the error (done)",
+    "[b: on Dozen (t3box1, WSL 2, main 4a876fef, r31; these pass on this host's RADV iPhone, no RADV visionOS run this round): ocr-rectangles-featureprint: rectangle not found; optical-flow-homographic: optical flow NSOSStatusErrorDomain -108; p27-swift-performall-observations: no result (process dies or hangs) (alone too); p27-vn-request-classes: no result (process dies or hangs) (alone too); p28-swift-detectors: no result (process dies or hangs) (alone too); saliency-faces-poses-classify: no result (process dies or hangs) (alone too); swift-requests-rectangles-contours: no rectangle; translational-registration-horizon: alignment -0.0, 0.0; Apple PASS each]"
    ],
    "note": "rectangles/contours, translational registration recovers the shift, horizon; NN requests complete-or-error like Apple (saliency NSOSStatus -1). P11: identity homography for the test pair (Apple too), optical flow computed (2597 moving px, mean 6.8, 3.8); x86Sim's zero field was CoreImage's stitchable VNCIMultiplicationFilter kernel failing to compile (libComposeFilters not found through the symlinked GPUCompiler Libraries directory), fixed in arm64jit r16 (Apple and x86Sim PASS, 2026-11-18).",
    "package": "P7 ML, Apple Intelligence, App Intents/Siri, vision, speech & language",
    "r15": true,
    "r16": true,
+   "r31": true,
    "rejudged": true,
    "status": "covered"
   },
