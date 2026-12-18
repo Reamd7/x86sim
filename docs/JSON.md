@@ -1686,6 +1686,7 @@ One that waits, as `x86sim limits` shows it
 |---|---|---|---|
 | `expires` | integer | always | when the lease ends (unix seconds) |
 | `id` | string | always |  |
+| `needs` | [string] | optional | the features asked for (--needs), all on |
 | `path` | string | always |  |
 | `phone` | string | always | the phone's name (as x86sim / MCP tools take it) |
 | `reset` | string | always |  |

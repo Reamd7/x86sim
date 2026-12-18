@@ -20,7 +20,8 @@
      "desc": "Off: Siri won't open.",
      "tech": "Campo (the Siri UI angel) and assistantd. Off: the Siri app does nothing.",
      "jobs": ["com.apple.campo", "com.apple.assistantd", "com.apple.corespeechd", "com.apple.sirittsd", "com.apple.siriinferenced",
-              "com.apple.siriknowledged", "com.apple.siriactionsd", "com.apple.assistant_cdmd", "com.apple.assetsubscriptiond"],
+              "com.apple.siriknowledged", "com.apple.siriactionsd", "com.apple.assistant_cdmd", "com.apple.assetsubscriptiond",
+              "com.apple.mobileassetd"],
      "chunks": ["Campo.app"], "cost_mb": 60, "when": "use"},
     {"id": "maps", "title": "Maps", "default": true,
      "desc": "Off: Maps can't show maps or search.",
@@ -76,6 +77,14 @@
      "desc": "MarketplaceKit for apps. Off: AppDistributor answers an error at once.",
      "tech": "managedappdistributiond (MarketplaceKit), on demand. After an app install it exits at once and launchd starts it again every ~10 s (~0.15 s CPU each), as in Apple's simulator: on a pool that installs apps all day that is CPU for nothing. Off: AppDistributor.current fails at once (error Unknown) where Apple's simulator never answers for a simctl-installed app.",
      "jobs": ["com.apple.managedappdistributiond"], "when": "use"},
+    {"id": "safari", "title": "Safari services", "default": true,
+     "desc": "Safari's bookmarks and reading list service for apps (SafariServices). Off: those calls get no answer.",
+     "tech": "webbookmarksd (bookmarks, Reading List, Safari extension state), started once SpringBoard is up, as in Apple's simulator: ~14 MB PSS, 53 MB RSS idle (iOS 27.2). Off: SFSafariExtensionManager.stateOfExtension and SSReadingList never answer.",
+     "jobs": ["com.apple.WebBookmarks.webbookmarksd"], "chunks": ["/webbookmarksd"], "cost_mb": 13, "when": "boot"},
+    {"id": "assets", "title": "Downloadable assets", "default": true,
+     "desc": "Speech voices and other system assets for apps (AVSpeechSynthesizer, accessibility voices). Off: no voices; speech says nothing.",
+     "tech": "mobileassetd (MobileAsset: speech voices, Siri's language assets, other downloadable assets; shared with Siri) and accessibility.axassetsd (the accessibility and speech voices). Both run from the boot: ~47 MB PSS, 110 MB RSS idle (iOS 27.2; with Siri on, mobileassetd stays). Off: AVSpeechSynthesisVoice.speechVoices() is empty and AVSpeechSynthesizer says nothing.",
+     "jobs": ["com.apple.mobileassetd", "com.apple.accessibility.axassetsd"], "chunks": ["/mobileassetd", "/axassetsd"], "cost_mb": 47, "when": "boot"},
     {"id": "bluetooth", "title": "Bluetooth", "default": false,
      "desc": "Bluetooth LE with virtual peripherals for apps (x86sim bluetooth add, which turns this on). Off: no Bluetooth, as in Apple's simulator (CBManager .unsupported).",
      "tech": "host/bluetoothsim (com.x86sim.bluetoothsim, iOS) stands in for bluetoothd's com.apple.server.bluetooth.le.att.xpc: peripherals from JSON files, docs/protocols/BLUETOOTH.md. rapportd, sharingd and locationd connect at boot, so on it runs from the boot (34 MB RSS measured). Off: the service does not exist, as in Apple's simulator.",
@@ -107,7 +116,9 @@
   ],
   "presets": {
     "full": {},
-    "lean": {"wallpaper": false, "spotlight": false, "siri": false, "widgets": false, "homekit": false, "gamecenter": false, "marketplace": false},
-    "minimal": {"wallpaper": false, "spotlight": false, "siri": false, "widgets": false, "homekit": false, "gamecenter": false, "marketplace": false, "maps": false, "photos": false, "files": false, "location": false}
+    "lean": {"wallpaper": false, "spotlight": false, "siri": false, "widgets": false, "homekit": false, "gamecenter": false, "marketplace": false,
+             "safari": false, "assets": false},
+    "minimal": {"wallpaper": false, "spotlight": false, "siri": false, "widgets": false, "homekit": false, "gamecenter": false, "marketplace": false,
+                "safari": false, "assets": false, "maps": false, "photos": false, "files": false, "location": false}
   }
 }

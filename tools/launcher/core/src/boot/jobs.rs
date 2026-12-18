@@ -567,7 +567,9 @@ mod tests {
         std::fs::create_dir_all(&dev).unwrap();
         crate::features::apply_preset(&dev, "lean").unwrap();
         let f = features(&dev);
-        for j in ["com.apple.homed", "com.apple.gamed", "com.apple.managedappdistributiond", "com.apple.PosterBoard", "com.apple.campo"] {
+        // and simslim's idle services (webbookmarksd, mobileassetd, axassetsd: ~140 MB RSS a phone)
+        for j in ["com.apple.homed", "com.apple.gamed", "com.apple.managedappdistributiond", "com.apple.PosterBoard", "com.apple.campo",
+                  "com.apple.WebBookmarks.webbookmarksd", "com.apple.mobileassetd", "com.apple.accessibility.axassetsd"] {
             assert!(f.drop.contains(&j.to_string()), "{j} {:?}", f.drop);
         }
         // assistantd: the keyboard's (dictation availability); searchd: Files' (still on); sharingd, iconservicesagent,
@@ -576,6 +578,13 @@ mod tests {
             assert!(!f.drop.contains(&j.to_string()), "{j}");
         }
         assert_eq!(crate::features::preset_of(&crate::features::load(&dev)).as_deref(), Some("lean"));
+        // pool take --needs: assets back on keeps mobileassetd, which Siri (still off) also lists
+        let needs = vec!["assets".to_string()];
+        assert!(!crate::features::has(&dev, &needs));
+        assert!(crate::features::turn_on(&dev, &needs).unwrap() && !crate::features::turn_on(&dev, &needs).unwrap());
+        assert!(crate::features::has(&dev, &needs) && !features(&dev).drop.iter().any(|j| j == "com.apple.mobileassetd"));
+        assert!(crate::features::check(&["push".into()]).is_err() && crate::features::check(&needs).is_ok());
+        crate::features::apply_preset(&dev, "lean").unwrap();
         // the defaults (full) keep all three
         crate::features::apply_preset(&dev, "full").unwrap();
         assert!(!features(&dev).drop.iter().any(|j| j == "com.apple.homed" || j == "com.apple.gamed" || j == "com.apple.managedappdistributiond"));
