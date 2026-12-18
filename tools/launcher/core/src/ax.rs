@@ -1574,35 +1574,80 @@ pub fn frame_seq(inst: &Instance) -> u64 {
     Ring::new(&screen_ring(inst)).seq()
 }
 
-/// After a change made when the newest frame was `seq0`: waits up to `first` for it to draw anything (a setting can
-/// take a second before its first frame), then until the screen has been still for `quiet`, at most `max` in all
-pub fn settle_since(inst: &Instance, seq0: u64, first: Duration, quiet: Duration, max: Duration) {
-    let t0 = Instant::now();
-    let mut ring = Ring::new(&screen_ring(inst));
-    if ring.seq() == seq0 {
-        ring.wait(seq0, first);
-    }
-    settle(inst, quiet, max.saturating_sub(t0.elapsed()));
+/// How a wait for a still screen ended (settle, settle_since; an action's `settle`)
+#[derive(Debug, Clone, Copy, Serialize, Default, JsonSchema, PartialEq, Eq)]
+pub struct Settled {
+    /// the screen moved during the wait (more than a text caret, the clock or a spinner: ring::Sample)
+    pub moved: bool,
+    /// false: it was still moving when the wait ran out (a video, a game, an endless animation)
+    pub still: bool,
+    /// how long the wait took (an action's: until its screen was read)
+    pub ms: u64,
 }
 
-/// Waits until the screen has been still for `quiet` (no new frame), at most `max`
-pub fn settle(inst: &Instance, quiet: Duration, max: Duration) {
+/// No frame at all for this long before any movement: nothing reacts (a still screen publishes no frames)
+const IDLE: Duration = Duration::from_millis(600);
+
+/// After a change made when the newest frame was `seq0`: waits up to `first` for it to move the screen (a setting can
+/// take a second before its first frame), then until the screen has been still for `quiet`, at most `max` in all
+pub fn settle_since(inst: &Instance, seq0: u64, first: Duration, quiet: Duration, max: Duration) -> Settled {
+    let drew = Ring::new(&screen_ring(inst)).seq() != seq0;
+    still(inst, drew, first, first, quiet, max)
+}
+
+/// Waits until the screen has been still for `quiet`, at most `max`. Still: no movement, whether frames come or not
+/// (a blinking caret, the clock, a spinner keep frames coming: ring::Sample tells them from movement). With no
+/// movement in max(quiet, 600 ms), the screen is taken as still.
+pub fn settle(inst: &Instance, quiet: Duration, max: Duration) -> Settled {
+    let first = quiet.max(IDLE);
+    still(inst, false, first, first, quiet, max)
+}
+
+/// The wait for a still screen. Every new frame's sample is compared with the anchor (the frame movement was last seen
+/// on, else the one at the start), so a slow fade adds up to movement. It ends `quiet` after the last movement; with
+/// none, at `first`, or at `idle` if no frame came at all (`drew`: the screen drew since the change, taken as moving
+/// at the start); at `max` in any case.
+fn still(inst: &Instance, drew: bool, idle: Duration, first: Duration, quiet: Duration, max: Duration) -> Settled {
+    let t0 = Instant::now();
+    let end = t0 + max;
     let mut ring = Ring::new(&screen_ring(inst));
-    let end = Instant::now() + max;
     let mut seq = ring.seq();
-    // the first frame of a reaction can take a moment to come (a slow app under the translator)
-    let mut q = quiet.max(Duration::from_millis(600));
+    let mut anchor = ring.sample();
+    let mut moved_at = drew.then_some(t0);
+    let mut framed = false;
+    let debug = std::env::var_os("X86SIM_AX_DEBUG").is_some();
     loop {
-        let left = end.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return;
+        let now = Instant::now();
+        let done = match moved_at {
+            Some(t) => t + quiet,
+            None => t0 + if framed { first } else { idle.min(first) },
+        };
+        let ms = t0.elapsed().as_millis() as u64;
+        if now >= done || seq == 0 {
+            return Settled { moved: moved_at.is_some(), still: true, ms };
         }
-        let n = ring.wait(seq, q.min(left));
+        if now >= end {
+            return Settled { moved: moved_at.is_some(), still: moved_at.is_none(), ms };
+        }
+        let n = ring.wait(seq, done.min(end) - now);
         if n == seq {
-            return;
+            continue;
         }
         seq = n;
-        q = quiet;
+        framed = true;
+        let s = ring.sample();
+        let change = match (&anchor, &s) {
+            (Some(a), Some(b)) => a.change(b),
+            // no frame to compare (a torn read: frames come fast)
+            _ => 1.0,
+        };
+        if debug {
+            eprintln!("settle: frame {n} at {} ms: {:.3}% of samples changed", t0.elapsed().as_millis(), change * 100.0);
+        }
+        if change > crate::ring::Sample::SHARE {
+            anchor = s;
+            moved_at = Some(Instant::now());
+        }
     }
 }
 
@@ -1768,6 +1813,9 @@ pub struct Outcome {
     pub screen: Option<Snapshot>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
+    /// how the wait for a still screen before `screen` ended (None when the action asked for no screen)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settle: Option<Settled>,
 }
 
 /// What an action answers with: the screen after it (full), only the changes (diff), or nothing (none)
@@ -1788,32 +1836,78 @@ impl After {
     }
 }
 
+/// The screen after an action: once it is still (settle: no movement for 250 ms after it moved, or none within 800 ms),
+/// at most 3 s
 pub fn outcome(inst: &Instance, did: String, before: Option<Snapshot>, after: After) -> Outcome {
+    outcome_within(inst, did, before, after, Duration::from_secs(3))
+}
+
+/// `outcome` waiting at most `cap` for a still screen (an app's first screens after a launch take longer)
+pub fn outcome_within(inst: &Instance, did: String, before: Option<Snapshot>, after: After, cap: Duration) -> Outcome {
     if after == After::None {
         return Outcome { did, ..Default::default() };
     }
     let t0 = Instant::now();
-    settle(inst, Duration::from_millis(350), Duration::from_millis(4000));
+    let mut st = still(inst, false, IDLE, Duration::from_millis(800), Duration::from_millis(250), cap);
     let mut snap = snapshot(inst, SnapOpts::default());
-    // still animating (a transition can pause drawing for longer than the quiet window): again, a few times
-    while matches!(&snap, Ok(s) if s.animating) && t0.elapsed() < Duration::from_secs(6) {
-        settle(inst, Duration::from_millis(200), Duration::from_millis(1500));
+    // an app in the middle of a one-shot animation (simax: a push, a sheet; a transition can pause drawing for longer
+    // than the quiet window): again, until the cap
+    while matches!(&snap, Ok(s) if s.animating) && t0.elapsed() < cap {
+        let s2 = settle(inst, Duration::from_millis(200), cap.saturating_sub(t0.elapsed()).min(Duration::from_millis(1500)));
+        st.moved |= s2.moved;
+        st.still = s2.still;
         snap = snapshot(inst, SnapOpts::default());
     }
+    st.still &= !matches!(&snap, Ok(s) if s.animating);
+    st.ms = t0.elapsed().as_millis() as u64;
+    screen_after(did, before, after, snap, st)
+}
+
+/// Waits until the screen stands still (no movement for 250 ms; a caret, the clock or a spinner are not movement), at
+/// most `max`, and answers how that went and, as an action does (`after`), the screen then
+pub fn wait_still(inst: &Instance, max: Duration, after: After) -> Outcome {
+    let before = last(inst);
+    let st = settle(inst, Duration::from_millis(250), max);
+    let secs = st.ms as f64 / 1000.0;
+    let did = match (st.still, st.moved) {
+        (true, true) => format!("the screen stood still after {secs:.1} s"),
+        (true, false) => format!("the screen was still (nothing moved in {secs:.1} s)"),
+        (false, _) => format!("waited {secs:.1} s for the screen to stand still"),
+    };
+    if after == After::None {
+        return Outcome { did, settle: Some(st), ..Default::default() };
+    }
+    screen_after(did, before, after, snapshot(inst, SnapOpts::default()), st)
+}
+
+/// An action's answer from the screen after it (`after`: full or diff against `before`)
+fn screen_after(did: String, before: Option<Snapshot>, after: After, snap: Result<Snapshot>, st: Settled) -> Outcome {
     match snap {
         Ok(s) => {
             let diff = (after == After::Diff).then(|| before.map(|b| s.diff(&b)).unwrap_or_else(|| s.text()));
-            Outcome { did, screen: Some(s), diff, ..Default::default() }
+            Outcome { did, screen: Some(s), diff, settle: Some(st), ..Default::default() }
         }
-        Err(e) => Outcome { did: format!("{did}; then no snapshot: {e:#}"), ..Default::default() },
+        Err(e) => Outcome { did: format!("{did}; then no snapshot: {e:#}"), settle: Some(st), ..Default::default() },
     }
 }
 
 impl Outcome {
     pub fn text(&self) -> String {
+        self.text_as(false)
+    }
+
+    /// The answer as text; `seen`: the caller has this screen already (an MCP session's last answer had its `rev`),
+    /// so one line says so instead of the screen
+    pub fn text_as(&self, seen: bool) -> String {
         let mut s = self.did.clone();
         s.push('\n');
-        if let Some(d) = &self.diff {
+        if let Some(st) = self.settle.filter(|st| !st.still) {
+            let then = if self.screen.is_some() { "; below is how it was then" } else { "" };
+            s += &format!("The screen was still changing after {:.1} s (a video, a game or an endless animation?){then}.\n", st.ms as f64 / 1000.0);
+        }
+        if seen && self.screen.is_some() {
+            s += "The screen did not change.\n";
+        } else if let Some(d) = &self.diff {
             s += d;
         } else if let Some(sc) = &self.screen {
             s += &sc.text();
@@ -2748,7 +2842,7 @@ pub fn open_url(inst: &Instance, url: &str, after: After) -> Result<Outcome> {
             wait_front_change(inst, before.as_ref().map(|b| b.front.clone()).unwrap_or_default(), Duration::from_secs(5));
         }
     }
-    Ok(outcome(inst, format!("opened {url}"), before, after))
+    Ok(outcome_within(inst, format!("opened {url}"), before, after, Duration::from_secs(5)))
 }
 
 pub fn launch(inst: &Instance, bundle: &str, args: &[String], after: After) -> Result<Outcome> {
@@ -2764,7 +2858,7 @@ pub fn launch_env(inst: &Instance, bundle: &str, args: &[String], env: &[(String
     // the answer says so instead of passing a half-started screen off as the app's
     let shown = after == After::None || wait_front_is(inst, bundle, Duration::from_secs(20));
     let did = if shown { format!("launched {a}") } else { format!("launched {a}; its interface was not showing after 20 s (still starting: wait_for it)") };
-    Ok(outcome(inst, did, before, after))
+    Ok(outcome_within(inst, did, before, after, Duration::from_secs(5)))
 }
 
 pub fn terminate(inst: &Instance, bundle: &str, after: After) -> Result<Outcome> {

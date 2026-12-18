@@ -32,9 +32,21 @@ status bar: 2:23 AM | Cellular: No signal | 100% battery power: Not charging
   is its own `app`, else the top-level one; the same for the others), elements drop `oid`, `key` and `more` (refs stand
   for the first two), frames are in whole points, and `"compact": true` marks it. `schema` and `rev` are the same as in the full JSON.
 - **Actions answer with the result.** `tap`, `long_press`, `type`, `key`, `scroll`, `scroll_to`, `swipe`,
-  `press`, `open_url`, `app_launch` and `app_terminate` wait until the screen has settled (no new frames and no
-  transition still running) and answer with the next snapshot, or only the changes (`after: "diff"`), or nothing
-  (`after: "none"`).
+  `press`, `open_url`, `app_launch` and `app_terminate` wait until the screen has settled and answer with the next
+  snapshot, or only the changes (`after: "diff"`), or nothing (`after: "none"`).
+  - **Settled** means still, not "no new frames": each new frame is compared with the last one that moved, on a sparse
+    grid (every 8th pixel of every 8th row). The screen moves only when more than 0.3% of those samples change by more
+    than 32 levels in a channel. A blinking caret (0.016%), a spinner (~0.075%) or the status bar's clock don't count;
+    a push, a sheet, a scroll, a keyboard or a switch toggling do. A slow fade adds up against that frame, so it
+    counts too.
+  - The wait ends 250 ms after the last movement, or 800 ms after the action if nothing moved (600 ms if no frame came
+    at all). It is capped at 3 s (5 s after `open_url` and `app_launch`). An app that reports a one-shot animation
+    still running (a push, a sheet) is waited for too, up to the same cap.
+  - **Still moving at the cap** (a video, a game, an endless animation): the answer says "The screen was still
+    changing after N s" above the screen as it was then. The JSON (`--json`) has `settle`: `moved`, `still`, `ms`.
+  - **Nothing changed**: when the screen after an action has the same `rev` as the last screen this MCP session
+    answered with on that phone (from `snapshot`, an action, `wait_for`, `wait` or `screenshot marks`), the answer is
+    the action's line and "The screen did not change." instead of the same snapshot again.
 - **Targets**: a ref (`@e3`), an accessibility identifier (`id:com.apple.settings.general`), label text (exact,
   then prefix, then substring, with an alert over the app before the app beneath it), or `x`/`y` in points. An
   element the app has loaded but scrolled out of view is scrolled into view before it is tapped.
@@ -44,7 +56,10 @@ status bar: 2:23 AM | Cellular: No signal | 100% battery power: Not charging
   `action=up` (a game that reads the keyboard's state, such as Unity's `Input.GetAxis`, moves while it is held).
 - **`wait_for`** returns when a target appears (or, with `gone`, disappears). It checks again on every new
   frame rather than polling on a timer. **`wait`** only lets `seconds` pass (a game playing on between inputs, a pause
-  between batch steps); it can be cancelled like other long calls.
+  between batch steps); it can be cancelled like other long calls. **`wait` with `still: true`** (or with no
+  `seconds`) waits instead until the screen stands still (nothing moved for 250 ms, as above), at most `seconds`
+  (default 10). It answers how long that took, or that the screen was still changing; with `after: "full"` or
+  `"diff"` it also answers the screen (default `"none"`). On the command line: `x86sim wait still [S] [--after full]`.
 - **`screenshot`** returns the screen as an image, one pixel per point by default, so its coordinates match the
   snapshot's. `marks=true` outlines every element with its ref, `target` crops to one element (below),
   `region=[x, y, width, height]` (points) to a part of the screen. `format=jpeg` (`quality`, default 80) is about an
@@ -77,6 +92,7 @@ x86sim --phone ram2 tap @e17                 # or: tap "General", tap id:com.app
 x86sim --phone ram2 type "hello@example.com" --submit
 x86sim --phone ram2 scroll-to "Privacy & Security"
 x86sim --phone ram2 wait-for "Wi-Fi" --timeout 10
+x86sim --phone ram2 wait still 5              # until nothing moves (a caret or spinner aside), at most 5 s
 x86sim --phone ram2 screenshot shot.png 3    # device pixels divided by 3: points on a 3x phone
 x86sim --phone ram2 fill Email=me@example.com Password=s3cret --submit-tap "Sign In"
 x86sim --phone ram2 set-value "Volume" 75%

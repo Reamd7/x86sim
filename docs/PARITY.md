@@ -160,6 +160,7 @@ benchmarks. Full table, diagnosis and perf ratios: [tests/web/webcov/COVERAGE.md
 |---|---|---|
 | The screen as text | `x86sim snapshot`, MCP `snapshot`: the app's accessibility elements (UIKit, SwiftUI), web content, SpringBoard alerts, home screen, status bar, with stable refs and diffs | better: simctl has none; XCUITest reads the same tree only inside a test bundle |
 | Act on elements | `tap`, `type`, `key`, `scroll`, `scroll_to`, `swipe`, `long_press`, `press`, `wait_for` by ref, identifier, label or point; each answers with the settled screen | better |
+| Waiting for a still screen | each action, and `wait still` (MCP `wait` with `still`), waits until the pixels stop moving: a caret, the clock or a spinner don't count, a video at the cap is reported as still changing; an action that changed nothing answers "The screen did not change." (MCP) | differs: Apple's simulator has no agent loop. The closest is XCUITest's wait for the app to idle (main run loop and animations) before each step; this watches the frames instead, so it also covers Metal, web and game views |
 | iPad windows | windowed apps placed where they show, the top window's app first, elements under another window `[covered]` | better |
 | Apple TV | the focus in the snapshot; `tap` moves the focus with the remote and selects (as XCUIRemote), `scroll` / `swipe` move it | better |
 | Apple Watch | face, app grid, the text input sheet (type into it); crown | better |
