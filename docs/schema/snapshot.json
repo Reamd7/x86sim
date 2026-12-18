@@ -51,7 +51,7 @@
           ]
         },
         "hit": {
-          "description": "where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a\nForm, whose label a touch does not flip)",
+          "description": "where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a\nForm, whose label a touch does not flip), else the app's accessibilityActivationPoint when it set one (a\nslider's thumb), where VoiceOver and XCUITest touch",
           "items": {
             "format": "double",
             "type": "number"

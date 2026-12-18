@@ -474,7 +474,7 @@ pub fn fill(inst: &Instance, fields: &[FillField], submit: &Submit, after: After
 // ---------------------------------------------------------------------------------------------------------------------
 // drag and set_value
 
-/// A point a target stands for: "x,y" / "x y" in points, or an element's centre (scrolled into view first). Answers
+/// A point a target stands for: "x,y" / "x y" in points, or where a tap on an element goes (scrolled into view first). Answers
 /// the point, the touch space it is in and how to name it.
 fn point_of(inst: &Instance, target: &str) -> Result<((f64, f64), ax::Space, String)> {
     if let Target::Point(x, y) = ax::parse_target(target) {
@@ -488,7 +488,7 @@ fn point_of(inst: &Instance, target: &str) -> Result<((f64, f64), ax::Space, Str
     }
     anyhow::ensure!(!e.covered, "{}", e.covered_why(snap.front.first().map(String::as_str).unwrap_or_default()));
     let sp = snap.space_of(&e);
-    let c = e.center(sp.size);
+    let c = e.tap_point(sp.size);
     Ok((c, sp, e.brief().trim_end().to_string()))
 }
 

@@ -383,6 +383,18 @@ static void emit(Walk* w, id e, int depth, NSString* container) {
 		CGPoint hp;
 		if (switch_point(e, f, w, &hp)) d[@"hit"] = @[ @(round(hp.x * 10) / 10), @(round(hp.y * 10) / 10) ];
 	}
+	// the point the app says a touch goes to (accessibilityActivationPoint: a slider's thumb, a cell's switch), where
+	// VoiceOver and XCUITest touch: given when it is not the frame's centre (UIKit's default) and is on the screen
+	if (!d[@"hit"]) {
+		CGPoint ap = CGPointZero;
+		BOOL has = NO;
+		@try { ap = [e accessibilityActivationPoint]; has = YES; } @catch (id ex) { has = NO; }
+		if (has && !(ap.x == 0 && ap.y == 0)) {
+			CGPoint p = place(w, CGRectMake(ap.x, ap.y, 0, 0)).origin;
+			if ((fabs(p.x - CGRectGetMidX(f)) > 1 || fabs(p.y - CGRectGetMidY(f)) > 1) && CGRectContainsPoint(w->clip, p))
+				d[@"hit"] = @[ @(round(p.x * 10) / 10), @(round(p.y * 10) / 10) ];
+		}
+	}
 	// under an opaque view in front (what a touch at its point reaches instead)
 	if (on && w->occ.count) {
 		CGPoint tp;

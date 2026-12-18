@@ -42,6 +42,9 @@ status bar: 2:23 AM | Cellular: No signal | 100% battery power: Not charging
   that is not modal) stays in the snapshot, marked `[covered]` (`"covered": true`): a touch at its point lands on
   that view, as XCUITest's `isHittable` says. A target matches an element a finger reaches before a covered one, even
   a closer match, and `tap` on a covered one fails, naming what covers it.
+- **The point to touch** is the app's `accessibilityActivationPoint` when it set one away from the centre (a slider's
+  thumb), where VoiceOver and XCUITest touch, the switch of a row-wide switch, else the visible part's centre. The
+  snapshot's `(x,y)` is that point; JSON gives it as `hit` when it is not the centre.
 - **Typing** inserts text into the focused field as the software keyboard does, so any characters work (`clear`
   empties the field first, `submit` presses return). `keys=true` presses hardware keys instead.
 - **Holding a key**: `key` presses a hardware key; `hold_ms` holds it that long, `action=down` holds it until

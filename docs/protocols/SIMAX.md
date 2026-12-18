@@ -86,6 +86,8 @@ false), `selected`, `focused`, `offscreen`, `win` (an index into `windows`), `de
 enclosing container), `class`, `key` and, for web elements, `web`, `href` and `frame_url` (content of an iframe).
 A switch element that is a whole row (a SwiftUI `Toggle` in a `Form`: its label and switch are one element) also has
 `hit` `[x, y]`: the center of its `UISwitch`, where the host's `tap` touches (a touch on the label does not flip it).
+Any other element whose `accessibilityActivationPoint` is not its frame's centre (a slider's thumb) has `hit` there:
+where VoiceOver and XCUITest touch.
 An element under an opaque view in front of it has `covered: true` and `under` (that view's class): a later subview
 of one of its containers that hides it at its touch point (`hit`, else its visible part's centre). Opaque: alpha ≥ 0.99
 down to it, a background whose alpha is ≥ 0.99, no layer mask, at least 40x40 pt (rounded corners count as cut by 30%

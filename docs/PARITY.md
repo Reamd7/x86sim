@@ -162,6 +162,7 @@ benchmarks. Full table, diagnosis and perf ratios: [tests/web/webcov/COVERAGE.md
 | Act on elements | `tap`, `type`, `key`, `scroll`, `scroll_to`, `swipe`, `long_press`, `press`, `wait_for` by ref, identifier, label or point; each answers with the settled screen | better |
 | iPad windows | windowed apps placed where they show, the top window's app first, elements under another window `[covered]` | better |
 | Out of reach | an element under an opaque view in front of it in its app (an overlay, a sheet that is not modal) stays in the snapshot `[covered]`; targets prefer elements a finger reaches, `tap` refuses a covered one | close to XCUITest's `isHittable`: x86Sim decides by the views in front (alpha ≥ 0.99, an opaque background, at least 40x40 pt, not lifted by `zPosition`), XCUITest by a hit test at the element's point, so a transparent view that takes touches covers for XCUITest and not here |
+| Where a tap lands | the app's `accessibilityActivationPoint` when it set one (a slider's thumb), else the visible centre | same as VoiceOver and XCUITest |
 | Apple TV | the focus in the snapshot; `tap` moves the focus with the remote and selects (as XCUIRemote), `scroll` / `swipe` move it | better |
 | Apple Watch | face, app grid, the text input sheet (type into it); crown | better |
 | Vision Pro | windows' elements in their own points; `tap` through accessibility (activate, else a tap made in the app), `scroll` the front app's scroll view; no display points | close: no tap at a display point (windows float in 3D); `sim_pointer` for that |

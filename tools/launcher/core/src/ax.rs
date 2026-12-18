@@ -129,13 +129,14 @@ pub struct El {
     #[serde(skip_serializing_if = "is_false", default)]
     pub empty: bool,
     /// where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a
-    /// Form, whose label a touch does not flip)
+    /// Form, whose label a touch does not flip), else the app's accessibilityActivationPoint when it set one (a
+    /// slider's thumb), where VoiceOver and XCUITest touch
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub hit: Option<[f64; 2]>,
 }
 
 impl El {
-    /// Where a tap goes: the control inside the element when simax named one (`hit`), else the visible centre
+    /// Where a tap goes: simax's `hit` (the switch inside a row, the app's activation point), else the visible centre
     pub fn tap_point(&self, screen: (f64, f64)) -> (f64, f64) {
         self.hit.map(|[x, y]| (x, y)).unwrap_or_else(|| self.center(screen))
     }
@@ -181,7 +182,8 @@ impl El {
                 s += &format!(" [{f}]");
             }
         }
-        let (cx, cy) = self.center(screen);
+        // the point a tap goes to
+        let (cx, cy) = self.tap_point(screen);
         s += &format!(" ({:.0},{:.0})", cx, cy);
         s
     }
@@ -3059,6 +3061,18 @@ mod tests {
         // iPadOS: under another app's window
         under.under = None;
         assert!(under.covered_why("com.apple.mobilesafari").contains("under com.apple.mobilesafari's window"));
+    }
+
+    /// An element whose app set an activation point away from its centre (simax `hit`: a slider's thumb): taps go
+    /// there, and the snapshot's line shows that point
+    #[test]
+    fn taps_go_to_the_activation_point() {
+        let mut slider = el("e4", 1, "4", "adjustable", "Volume", 400.0);
+        slider.frame = [20.0, 400.0, 360.0, 30.0];
+        assert_eq!(slider.tap_point((402.0, 874.0)), (200.0, 415.0));
+        slider.hit = Some([92.0, 415.0]);
+        assert_eq!(slider.tap_point((402.0, 874.0)), (92.0, 415.0));
+        assert!(slider.line((402.0, 874.0)).ends_with("(92,415)"), "{}", slider.line((402.0, 874.0)));
     }
 
     #[test]
