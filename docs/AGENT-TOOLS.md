@@ -54,6 +54,19 @@ status bar: 2:23 AM | Cellular: No signal | 100% battery power: Not charging
   before the app beneath it, the status bar last), or `x`/`y` in points. An element with no label is named only by its
   identifier, never by its value (the status bar's Wi-Fi icon, value "3 of 3 Wi-Fi bars", is not `Wi-Fi`). An element
   the app has loaded but scrolled out of view is scrolled into view before it is tapped.
+- **Out of reach**: an element a touch at its point does not reach (an overlay in front of it in its app, a sheet
+  that is not modal) stays in the snapshot, marked `[covered]` (`"covered": true`): UIKit's hit test at its point
+  finds another view, as XCUITest's `isHittable` says. A target matches an element a finger reaches before a covered
+  one, even a closer match, and `tap` on a covered one fails, naming the view the touch would land on. A list's row
+  under its pinned section header is covered by the header, and a row scrolled past the list's edge is touched in
+  its part inside the list (wholly past it, it is off screen). `scroll_to` has the app scroll a covered one into view
+  (a row: to the list's middle) and otherwise fails the same way.
+- **The point to touch** is the app's `accessibilityActivationPoint` when it set one away from the centre (a slider's
+  thumb), where VoiceOver and XCUITest touch, the switch of a row-wide switch, else the visible part's centre. The
+  snapshot's `(x,y)` is that point; JSON gives it as `hit` when it is not the centre.
+- **Apps the system zooms**: an app laid out for an older, smaller screen (built with an older SDK: 393x852 points on
+  an iPhone 17 Pro; without a launch screen: 320x480, letterboxed) is zoomed to fit the display. Its frames and points
+  are the display's, as Apple's accessibility gives them, so they match `screenshot` and `tap`.
 - **Typing** inserts text into the focused field as the software keyboard does, so any characters work (`clear`
   empties the field first, `submit` presses return). `keys=true` presses hardware keys instead.
 - **Holding a key**: `key` presses a hardware key; `hold_ms` holds it that long, `action=down` holds it until
@@ -116,7 +129,10 @@ Settings, about 15 ms on the home screen, and 25-35 ms for a long web page (abou
 **First snapshot.** A phone's first snapshot turns accessibility on, and SpringBoard then loads about 140
 accessibility bundles before its icons have labels. That snapshot waits for them and comes complete in about
 0.7-1.0 s on an iPhone 17 Pro. Later ones are warm, also after the phone has idled for minutes, and so is the first
-snapshot of an app launched afterwards (about 0.1 s: it loads the bundles at launch). In Apple's simulator, turning
+snapshot of an app launched afterwards (about 0.1 s: it loads the bundles at launch). `x86sim wait home` and the
+pool's waits (`phone_take`, `pool up`) return only once SpringBoard names its icons, so on a phone they call ready the
+first `tap "Safari"` finds its icon at once (right after the home screen it did not in 5 of 6 boots: a fresh
+boot's SpringBoard took longer than the first snapshot waits for its bundles). In Apple's simulator, turning
 accessibility on in a fresh Settings takes about 0.4 s natively before its labels are there. `tests/ax/axfirst_e2e.py`
 measures all of this on a phone of your own.
 

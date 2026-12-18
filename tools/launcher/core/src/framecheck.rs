@@ -121,9 +121,10 @@ impl Source {
         check(self.stats(), kind, reference, is_tvos(&self.device))
     }
 
-    /// `wait home|app <secs>`: polls every 2 s until the check passes, then the device's input for `home` and one answer
-    /// of its app list (for the rest of the time, at least 30 s: they come up around home). The verdict and the line
-    /// to print.
+    /// `wait home|app <secs>`: polls every 2 s until the check passes, then the device's input for `home`, one answer
+    /// of its app list, and for `home` SpringBoard's accessibility naming its icons (health::icons_answer: a tap on an
+    /// icon by name works at once) (for the rest of the time, at least 30 s: they come up around home). The verdict
+    /// and the line to print.
     pub fn wait(&self, kind: &str, secs: f64, reference: Option<&Value>) -> (bool, String) {
         if self.ring.is_none() && !self.device.join("sim.env").is_file() {
             return (false, format!("no device {} (x86sim device list)", self.device.display()));
@@ -141,6 +142,9 @@ impl Source {
                 }
                 if !crate::health::apps_answer(&inst, left()) {
                     return (false, format!("{info}; its app list did not answer"));
+                }
+                if kind == "home" && !crate::health::icons_answer(&inst, left()) {
+                    return (false, format!("{info}; SpringBoard's accessibility did not name its icons"));
                 }
             }
             if ok || Instant::now() > end {

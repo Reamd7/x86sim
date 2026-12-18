@@ -12,7 +12,8 @@
 //   info                         pid, bundle id, application state, screen, visible windows (cheap: no walk)
 //   tree   [all]                 the visible accessibility elements (all: also off-screen ones in scroll views)
 //   type   text [clear] [submit] insertText: into the first responder (UIKeyInput), as the software keyboard does
-//   scroll oid                   scroll the element's scroll views until it is on screen (accessibilityScrollToVisible)
+//   scroll oid                   scroll the element's scroll views until it is on screen (a row: its list scrolls it to
+//                                the middle; else accessibilityScrollToVisible)
 //   activate oid                 accessibilityActivate (an element a touch cannot reach)
 //   ax     [on]                  load UIKit's accessibility bundles in this process (on by default at the first tree)
 //   tree full                    the inspector's view (Accessibility Inspector): per element also "more" (language,
@@ -211,6 +212,11 @@ typedef struct {
 	NSMutableSet* holds;
 	NSMutableDictionary* nth;    // per cell key + role: how many elements of that role the cell gave so far
 	NSMutableArray* pixels;      // views that draw their own pixels (simax_pixels.m): the host reads them with OCR
+	UIView* view;                // the view nearest the element being walked (itself, or the view that gave it)
+	UIView* cells_of;            // the list whose visible cells `cells` holds (cell_rects), for its rows' elements
+	NSArray* cells;
+	NSArray* hwins;              // per window (index = win): @[UIWindow, placed -> window coordinates] for the hit test
+	int hits;                    // hit tests left in this walk
 } Walk;
 
 NSString* simax_pixel_kind(UIView* v);
@@ -238,13 +244,61 @@ static UIView* view_of(id e) {
 	return nil;
 }
 
-static NSString* cell_key(id e) {
-	UIView* cell = nil;
-	BOOL table = NO;
-	for (UIView* p = view_of(e); p; p = p.superview) {
-		if (is(p, @"UITableViewCell")) { cell = p; table = YES; break; }
-		if (is(p, @"UICollectionViewCell")) { cell = p; break; }
+// The table / collection view cell `v` is or is inside, else nil
+static UIView* cell_of(UIView* v, BOOL* table) {
+	for (UIView* p = v; p; p = p.superview) {
+		if (is(p, @"UITableViewCell")) { if (table) *table = YES; return p; }
+		if (is(p, @"UICollectionViewCell")) { if (table) *table = NO; return p; }
 	}
+	return nil;
+}
+
+// A list's visible cells with their rects (screen, unplaced): @[rect, cell]; nil for a view that is no table /
+// collection view
+static NSArray* cell_rects(UIView* list) {
+	if (!is(list, @"UITableView") && !is(list, @"UICollectionView")) return nil;
+	NSArray* cells = nil;
+	@try { cells = [list valueForKey:@"visibleCells"]; } @catch (id ex) { cells = nil; }
+	NSMutableArray* out = [NSMutableArray arrayWithCapacity:cells.count];
+	for (UIView* c in cells)
+		if ([c isKindOfClass:[UIView class]]) [out addObject:@[ [NSValue valueWithCGRect:to_screen(c, c.bounds)], c ]];
+	return out;
+}
+
+// The cell of `cells` (cell_rects) whose rect is nearly an element's frame `f` (screen, unplaced): the cell a row's
+// element stands for. A row's element is no view (UIKit's UITableViewCellAccessibilityElement); its list gives it to
+// the walk, and its frame is its cell's. A section header's element is not taken for the row under it: its rect is
+// only part of the row's.
+static UIView* cell_at(NSArray* cells, CGRect f) {
+	double af = f.size.width * f.size.height;
+	if (!(af > 0)) return nil;
+	for (NSArray* c in cells) {
+		CGRect r = [c[0] CGRectValue], i = CGRectIntersection(f, r);
+		if (CGRectIsNull(i)) continue;
+		double ai = i.size.width * i.size.height;
+		if (ai / (af + r.size.width * r.size.height - ai) > 0.8) return c[1];
+	}
+	return nil;
+}
+
+// An element's own view (`raw`: its frame, screen, unplaced; `near`: the nearest view the walk took it from): the
+// element itself when it is a view; a row's element, the cell it stands for (a pinned section header, the cell's
+// sibling, then counts as in front of it); otherwise `near`
+static UIView* own_view(Walk* w, id e, CGRect raw, UIView* near) {
+	if ([e isKindOfClass:[UIView class]]) return e;
+	if (!near || cell_of(near, NULL)) return near;
+	if (w->cells_of != near) {
+		w->cells_of = near;
+		w->cells = cell_rects(near);
+	}
+	return cell_at(w->cells, raw) ?: near;
+}
+
+// `own`: the element's own view when known (own_view), else nil (its containers are asked)
+static NSString* cell_key(id e, UIView* own) {
+	BOOL table = NO;
+	UIView* cell = own ? cell_of(own, &table) : nil;
+	if (!cell && own != e) cell = cell_of(view_of(e), &table);
 	if (!cell) return nil;
 	UIView* list = cell.superview;
 	while (list && !is(list, table ? @"UITableView" : @"UICollectionView")) list = list.superview;
@@ -315,10 +369,64 @@ static BOOL switch_point(id e, CGRect f, Walk* w, CGPoint* pt) {
 	return NO;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// What a finger reaches, decided as XCUITest's isHittable does: UIKit's own hit test at the element's touch point. The
+// app's windows that hold the point are asked front to back (window level, then order) from the top down to the
+// element's own window; a window whose hitTest:withEvent: says nil lets the touch through (a passthrough window). The
+// element is reached when the view hit is its own view, inside it, or one of its ancestors (nothing in front took the
+// touch: a label takes none itself). Anything else took it: an overlay, also a half-transparent one or one drawn behind
+// by zPosition (hit testing goes by subview order), a sheet that is not modal, a pinned header over a row. UIKit skips
+// a view that is hidden, nearly transparent (alpha < 0.01) or takes no touches (userInteractionEnabled NO), and all it
+// holds. An element that is no view (a table cell's element, a SwiftUI node, web content) counts as the view that gave
+// it to the walk (the web view for DOM items), so a view in front inside that same view is not seen. Windows of other
+// processes (another app's sheet) are not asked. Only cheap UIKit calls, on the main thread, a bounded number each walk.
+//
+// placed (the display as the agent sees it) -> the window's coordinates
+static CGPoint mid(CGRect r) { return CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r)); }
+static CGAffineTransform from_placed(Walk* w, UIWindow* win) {
+	CGPoint o = mid(place(w, to_screen(win, CGRectMake(-1, -1, 2, 2))));
+	CGPoint x = mid(place(w, to_screen(win, CGRectMake(99, -1, 2, 2))));
+	CGPoint y = mid(place(w, to_screen(win, CGRectMake(-1, 99, 2, 2))));
+	CGAffineTransform t = { (x.x - o.x) / 100, (x.y - o.y) / 100, (y.x - o.x) / 100, (y.y - o.y) / 100, o.x, o.y };
+	return CGAffineTransformInvert(t);
+}
+
+// Whether a point `q` (window `x`'s coordinates) is where `own` shows below its ancestor `top`: inside its bounds (an
+// empty one is not checked: a container placed nowhere still holds what it gives) and those of every view up to `top`
+// that clips
+static BOOL shows_at(UIView* own, UIView* top, UIWindow* x, CGPoint q) {
+	for (UIView* v = own; v && v != top; v = v.superview) {
+		if (v == own ? CGRectIsEmpty(v.bounds) : !v.clipsToBounds) continue;
+		if (!CGRectContainsPoint(v.bounds, [v convertPoint:q fromView:x])) return NO;
+	}
+	return YES;
+}
+
+// The class of the view a touch at `p` (placed) lands on instead of `own` (in window `win`), else nil
+static NSString* hit_by(NSArray* hw, int win, CGPoint p, UIView* own) {
+	if (!own || win < 0 || win >= (int)hw.count) return nil;
+	for (int i = (int)hw.count - 1; i >= win; i--) {
+		UIWindow* x = hw[i][0];
+		CGPoint q = CGPointApplyAffineTransform(p, [hw[i][1] CGAffineTransformValue]);
+		if (!CGRectContainsPoint(x.bounds, q)) continue;
+		UIView* h = nil;
+		@try { h = [x hitTest:q withEvent:nil]; } @catch (id ex) { return nil; }
+		if (!h) continue;
+		if (h == own || [h isDescendantOfView:own]) return nil;
+		// an ancestor took it: nothing in front did (a label takes no touches, the row behind it does), when the point
+		// is where the element's view shows. Elsewhere (above a table's top edge, on the view behind the table) the
+		// touch goes past it
+		if ([own isDescendantOfView:h] && shows_at(own, h, x, q)) return nil;
+		return NSStringFromClass([h class]);
+	}
+	return nil;
+}
+
 static void emit(Walk* w, id e, int depth, NSString* container) {
 	CGRect f = CGRectZero;
 	@try { f = [e accessibilityFrame]; } @catch (id ex) { return; }
 	if (CGRectIsNull(f) || CGRectIsInfinite(f)) return;
+	CGRect raw = f;
 	f = place(w, f);
 	BOOL on = CGRectIntersectsRect(f, w->clip) && f.size.width > 0.5 && f.size.height > 0.5;
 	if (!on && !w->all) return;
@@ -353,6 +461,37 @@ static void emit(Walk* w, id e, int depth, NSString* container) {
 	if ([role isEqualToString:@"switch"] && !is(e, @"UISwitch")) {
 		CGPoint hp;
 		if (switch_point(e, f, w, &hp)) d[@"hit"] = @[ @(round(hp.x * 10) / 10), @(round(hp.y * 10) / 10) ];
+	}
+	// the point the app says a touch goes to (accessibilityActivationPoint: a slider's thumb, a cell's switch), where
+	// VoiceOver and XCUITest touch: given when it is not the frame's centre (UIKit's default) and is on the screen
+	if (!d[@"hit"]) {
+		CGPoint ap = CGPointZero;
+		BOOL has = NO;
+		@try { ap = [e accessibilityActivationPoint]; has = YES; } @catch (id ex) { has = NO; }
+		if (has && !(ap.x == 0 && ap.y == 0)) {
+			CGPoint p = place(w, CGRectMake(ap.x, ap.y, 0, 0)).origin;
+			if ((fabs(p.x - CGRectGetMidX(f)) > 1 || fabs(p.y - CGRectGetMidY(f)) > 1) && CGRectContainsPoint(w->clip, p))
+				d[@"hit"] = @[ @(round(p.x * 10) / 10), @(round(p.y * 10) / 10) ];
+		}
+	}
+	// the centre of what shows, when a scroll view around it cuts it (a row half scrolled past its list's edge): the
+	// host takes the centre of the frame's part on the screen otherwise
+	CGRect vis = CGRectIntersection(f, w->clip), scr = CGRectIntersection(f, w->screen);
+	if (!d[@"hit"] && on && !CGRectIsNull(vis) && !CGRectIsNull(scr) && (fabs(mid(vis).x - mid(scr).x) > 1 || fabs(mid(vis).y - mid(scr).y) > 1))
+		d[@"hit"] = @[ @(round(mid(vis).x * 10) / 10), @(round(mid(vis).y * 10) / 10) ];
+	// what a touch at its point (hit, else its visible part's centre) lands on, when that is not the element (its own
+	// view, a view inside it, or an ancestor where it shows)
+	UIView* own = own_view(w, e, raw, w->view);
+	if (on && w->hwins && w->hits > 0) {
+		CGPoint tp = d[@"hit"] ? CGPointMake([d[@"hit"][0] doubleValue], [d[@"hit"][1] doubleValue]) : mid(vis);
+		if (!CGRectIsNull(vis) && CGRectContainsPoint(w->clip, tp)) {
+			w->hits--;
+			NSString* by = hit_by(w->hwins, w->win, tp, own);
+			if (by) {
+				d[@"covered"] = @YES;
+				d[@"under"] = by;
+			}
+		}
 	}
 	d[@"oid"] = hex(e);
 	d[@"role"] = role;
@@ -389,7 +528,7 @@ static void emit(Walk* w, id e, int depth, NSString* container) {
 	if (container) d[@"in"] = container;
 	d[@"class"] = NSStringFromClass([e class]);
 	if (w->full) more_of(w, e, t, d);
-	NSString* ck = cell_key(e);
+	NSString* ck = cell_key(e, own);
 	if (ck) {
 		NSString* k = [ck stringByAppendingFormat:@"/%@", role];
 		int n = [w->nth[k] intValue];
@@ -448,7 +587,18 @@ static void walk(Walk* w, id o, int depth, NSString* container) {
 	// reader runs when the view gave no elements of its own (no accessibility plugin)
 	NSUInteger n0 = w->out.count;
 	int eng = [o isKindOfClass:[UIView class]] && !view_hidden(o) && ![w->seen containsObject:[NSValue valueWithPointer:(__bridge void*)o]] ? simax_engine_view(o) : 0;
+	// what a scroll view holds shows only inside its bounds (when it clips): a row half scrolled past a list's edge
+	// shows, and is touched, in its part inside the list
+	UIView* up = w->view;
+	CGRect clip = w->clip;
+	if ([o isKindOfClass:[UIView class]]) {
+		w->view = o;
+		if ([o isKindOfClass:[UIScrollView class]] && [(UIView*)o clipsToBounds])
+			w->clip = CGRectIntersection(clip, place(w, to_screen(o, [(UIView*)o bounds])));
+	}
 	walk_in(w, o, depth, container);
+	w->view = up;
+	w->clip = clip;
 	if (eng == 1 || (eng == 2 && w->out.count == n0)) emit_engine(w, o, n0, depth, container);
 }
 
@@ -465,7 +615,7 @@ static void walk_in(Walk* w, id o, int depth, NSString* container) {
 		if ([v isKindOfClass:[WKWebView class]]) {
 			CGRect f = place(w, to_screen(v, v.bounds));
 			if (CGRectIntersectsRect(f, w->clip)) [w->webviews addObject:@{ @"view": v, @"win": @(w->win), @"depth": @(depth),
-				@"off": [NSValue valueWithCGPoint:w->off], @"clip": [NSValue valueWithCGRect:w->clip] }];
+				@"off": [NSValue valueWithCGPoint:w->off], @"clip": [NSValue valueWithCGRect:w->clip], @"hw": w->hwins ?: @[] }];
 			return;   // its content comes from the DOM walk (the AX tree of a web page lives in another process)
 		}
 #endif
@@ -627,7 +777,7 @@ static NSArray* web_compose(WKWebView* v, NSArray* nodes, NSArray* results, BOOL
 	off[0] = CGPointZero;
 	clip[0] = all ? CGRectInfinite : CGRectMake(0, 0, [page[@"vw"] doubleValue], [page[@"vh"] doubleValue]);
 	placed[0] = YES;
-	int count = 0;
+	int count = 0, hits = 600;
 	for (NSUInteger i = 0; i < n; i++) {
 		NSDictionary* res = [results[i] isKindOfClass:[NSDictionary class]] ? results[i] : nil;
 		int p = [nodes[i][@"parent"] intValue];
@@ -679,15 +829,28 @@ static NSArray* web_compose(WKWebView* v, NSArray* nodes, NSArray* results, BOOL
 			d[@"web"] = @YES;
 			if (i > 0) d[@"frame_url"] = res[@"url"] ?: @"";
 			if (!on) d[@"offscreen"] = @YES;
+			// a view of the app in front of the web view (an overlay over a page) takes a touch at its visible centre
+			CGRect fv = CGRectIntersection(f, vis);
+			NSString* by = on && !CGRectIsNull(fv) && hits-- > 0 ? hit_by(wv[@"hw"], win, mid(fv), v) : nil;
+			if (by) {
+				d[@"covered"] = @YES;
+				d[@"under"] = by;
+			}
 			[out addObject:d];
 		}
 	}
 	free(off);
 	free(clip);
 	free(placed);
-	[out addObject:@{ @"role": @"webview", @"oid": hex(v), @"label": page[@"title"] ?: @"", @"value": page[@"url"] ?: @"",
+	NSMutableDictionary* meta = [@{ @"role": @"webview", @"oid": hex(v), @"label": page[@"title"] ?: @"", @"value": page[@"url"] ?: @"",
 		@"frame": @[ @(vis.origin.x), @(vis.origin.y), @(vis.size.width), @(vis.size.height) ], @"win": @(win), @"depth": @(depth),
-		@"web": @YES, @"meta": @YES }];
+		@"web": @YES, @"meta": @YES } mutableCopy];
+	NSString* by = CGRectIsNull(vis) ? nil : hit_by(wv[@"hw"], win, mid(vis), v);
+	if (by) {
+		meta[@"covered"] = @YES;
+		meta[@"under"] = by;
+	}
+	[out addObject:meta];
 	return out;
 }
 
@@ -1405,6 +1568,7 @@ static void tree(NSDictionary* req, void (^reply)(NSDictionary*)) {
 	w.focus = first_responder();
 	w.budget = 20000;
 	w.pixels = [NSMutableArray array];
+	w.hits = 1500;
 	if ([req[@"full"] boolValue]) {
 		w.full = YES;
 		w.path = [NSMutableArray array];
@@ -1415,15 +1579,23 @@ static void tree(NSDictionary* req, void (^reply)(NSDictionary*)) {
 	w.focus_item = focused_item(wins);
 	w.focus_frame = focus_frame_of(w.focus_item);
 	// front to back: a modal window on top (an alert) hides the windows below it from VoiceOver too, but they are still
-	// on screen; the host decides (it knows every process's windows)
-	for (int i = 0; i < (int)wins.count; i++) {
-		w.win = i;
-		w.screen = window_screen(wins[i]);
-		w.off = window_origin(wins[i]);
-		w.rot = window_rot(wins[i], w.screen.size, &w.portrait);
-		w.clip = CGRectIntersection(w.screen, place(&w, to_screen(wins[i], [wins[i] bounds])));
-		walk(&w, wins[i], 0, nil);
-	}
+	// on screen; the host decides (it knows every process's windows). First the way back from the display to each
+	// window, for the hit test (an element's window and those in front of it)
+	NSMutableArray* hw = [NSMutableArray array];
+	for (int pass = 0; pass < 2; pass++)
+		for (int i = 0; i < (int)wins.count; i++) {
+			w.win = i;
+			w.screen = window_screen(wins[i]);
+			w.off = window_origin(wins[i]);
+			w.rot = window_rot(wins[i], w.screen.size, &w.portrait);
+			if (!pass) {
+				[hw addObject:@[ wins[i], [NSValue valueWithCGAffineTransform:from_placed(&w, wins[i])] ]];
+				continue;
+			}
+			w.hwins = hw;
+			w.clip = CGRectIntersection(w.screen, place(&w, to_screen(wins[i], [wins[i] bounds])));
+			walk(&w, wins[i], 0, nil);
+		}
 	if (w.focus) d[@"focus"] = hex(w.focus);
 	if (w.pixels.count) d[@"pixels"] = w.pixels;
 	if (w.focus_item) {
@@ -1884,8 +2056,29 @@ static void handle(NSDictionary* req, void (^reply)(NSDictionary*)) {
 			}
 		}
 		else {
+			// a row: its list scrolls it to the middle. UIKit's scroll-to-visible counts a partly shown cell as visible
+			// and leaves it half under the list's edge or a pinned section header
+			UIView* near = view_of(e);
+			UIView* cell = [e isKindOfClass:[UIView class]] ? cell_of(e, NULL) : (cell_of(near, NULL) ?: cell_at(cell_rects(near), [e accessibilityFrame]));
+			UIView* list = cell.superview;
+			while (list && !is(list, @"UITableView") && !is(list, @"UICollectionView")) list = list.superview;
+			NSIndexPath* ip = nil;
+			@try {
+				if (is(list, @"UITableView")) {
+					ip = ((id(*)(id, SEL, id))objc_msgSend)(list, NSSelectorFromString(@"indexPathForCell:"), cell);
+					// UITableViewScrollPositionMiddle
+					if (ip) ((void (*)(id, SEL, id, NSInteger, BOOL))objc_msgSend)(list, NSSelectorFromString(@"scrollToRowAtIndexPath:atScrollPosition:animated:"), ip, 2, NO);
+				} else if (list) {
+					ip = ((id(*)(id, SEL, id))objc_msgSend)(list, NSSelectorFromString(@"indexPathForCell:"), cell);
+					// UICollectionViewScrollPositionCenteredVertically | CenteredHorizontally
+					if (ip) ((void (*)(id, SEL, id, NSUInteger, BOOL))objc_msgSend)(list, NSSelectorFromString(@"scrollToItemAtIndexPath:atScrollPosition:animated:"), ip, 2 | 16, NO);
+				}
+			} @catch (id ex) {
+				ip = nil;
+			}
+			ok = ip != nil;
 			SEL s = NSSelectorFromString(@"accessibilityScrollToVisible");
-			if ([e respondsToSelector:s]) ok = ((BOOL(*)(id, SEL))objc_msgSend)(e, s);
+			if (!ok && [e respondsToSelector:s]) ok = ((BOOL(*)(id, SEL))objc_msgSend)(e, s);
 			if (!ok && [e isKindOfClass:[UIView class]]) {
 				// the nearest scroll view brings the view's frame into its bounds
 				UIView* v = e;

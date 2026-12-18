@@ -116,14 +116,14 @@ One element on screen. Frames are in screen points (UIKit's, of the current inte
 |---|---|---|---|
 | `app` | string | always | the app (bundle id) whose process draws it |
 | `container` | string | optional |  |
-| `covered` | boolean | optional | under another app's window (iPadOS windowed apps / Stage Manager): not visible, a touch there hits that window |
+| `covered` | boolean | optional | out of a finger's reach (XCUITest: not hittable): UIKit's hit test at its point finds another view of its app in front of it (an overlay, a sheet that is not modal), or it is under another app's window (iPadOS windowed apps / Stage Manager). A touch at its point lands on what covers it |
 | `empty` | boolean | optional | a table / collection view on screen that shows no cell (yet): its rows are usually still loading |
 | `enabled` | boolean | optional |  |
 | `focused` | boolean | optional |  |
 | `frame` | [number × 4] | always | x, y, width, height |
 | `frame_url` | string | optional | web content of an iframe: the frame's URL |
 | `hint` | string | optional |  |
-| `hit` | [number × 2] | optional | where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a Form, whose label a touch does not flip) |
+| `hit` | [number × 2] | optional | where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a Form, whose label a touch does not flip), else the app's accessibilityActivationPoint when it set one (a slider's thumb), where VoiceOver and XCUITest touch, else the centre of the part that shows when a list around it cuts it (a row half scrolled past the list's edge) |
 | `href` | string | optional |  |
 | `id` | string | optional |  |
 | `key` | string | optional | what stays the same while the object behind it may not (simax): a table / collection cell's index path ("<list>:<section>.<row>/<role><n>"), a DOM node's identity ("dom:<document tag>.<n>"); refs follow it |
@@ -180,14 +180,14 @@ One element on screen. Frames are in screen points (UIKit's, of the current inte
 |---|---|---|---|
 | `app` | string | always | the app (bundle id) whose process draws it |
 | `container` | string | optional |  |
-| `covered` | boolean | optional | under another app's window (iPadOS windowed apps / Stage Manager): not visible, a touch there hits that window |
+| `covered` | boolean | optional | out of a finger's reach (XCUITest: not hittable): UIKit's hit test at its point finds another view of its app in front of it (an overlay, a sheet that is not modal), or it is under another app's window (iPadOS windowed apps / Stage Manager). A touch at its point lands on what covers it |
 | `empty` | boolean | optional | a table / collection view on screen that shows no cell (yet): its rows are usually still loading |
 | `enabled` | boolean | optional |  |
 | `focused` | boolean | optional |  |
 | `frame` | [number × 4] | always | x, y, width, height |
 | `frame_url` | string | optional | web content of an iframe: the frame's URL |
 | `hint` | string | optional |  |
-| `hit` | [number × 2] | optional | where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a Form, whose label a touch does not flip) |
+| `hit` | [number × 2] | optional | where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a Form, whose label a touch does not flip), else the app's accessibilityActivationPoint when it set one (a slider's thumb), where VoiceOver and XCUITest touch, else the centre of the part that shows when a list around it cuts it (a row half scrolled past the list's edge) |
 | `href` | string | optional |  |
 | `id` | string | optional |  |
 | `key` | string | optional | what stays the same while the object behind it may not (simax): a table / collection cell's index path ("<list>:<section>.<row>/<role><n>"), a DOM node's identity ("dom:<document tag>.<n>"); refs follow it |
@@ -276,14 +276,14 @@ One element on screen. Frames are in screen points (UIKit's, of the current inte
 |---|---|---|---|
 | `app` | string | always | the app (bundle id) whose process draws it |
 | `container` | string | optional |  |
-| `covered` | boolean | optional | under another app's window (iPadOS windowed apps / Stage Manager): not visible, a touch there hits that window |
+| `covered` | boolean | optional | out of a finger's reach (XCUITest: not hittable): UIKit's hit test at its point finds another view of its app in front of it (an overlay, a sheet that is not modal), or it is under another app's window (iPadOS windowed apps / Stage Manager). A touch at its point lands on what covers it |
 | `empty` | boolean | optional | a table / collection view on screen that shows no cell (yet): its rows are usually still loading |
 | `enabled` | boolean | optional |  |
 | `focused` | boolean | optional |  |
 | `frame` | [number × 4] | always | x, y, width, height |
 | `frame_url` | string | optional | web content of an iframe: the frame's URL |
 | `hint` | string | optional |  |
-| `hit` | [number × 2] | optional | where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a Form, whose label a touch does not flip) |
+| `hit` | [number × 2] | optional | where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a Form, whose label a touch does not flip), else the app's accessibilityActivationPoint when it set one (a slider's thumb), where VoiceOver and XCUITest touch, else the centre of the part that shows when a list around it cuts it (a row half scrolled past the list's edge) |
 | `href` | string | optional |  |
 | `id` | string | optional |  |
 | `key` | string | optional | what stays the same while the object behind it may not (simax): a table / collection cell's index path ("<list>:<section>.<row>/<role><n>"), a DOM node's identity ("dom:<document tag>.<n>"); refs follow it |
@@ -315,14 +315,14 @@ One element on screen. Frames are in screen points (UIKit's, of the current inte
 | `actions` | [string] | always | the accessibility actions it takes (ax-action) |
 | `app` | string | always | the app (bundle id) whose process draws it |
 | `container` | string | optional |  |
-| `covered` | boolean | optional | under another app's window (iPadOS windowed apps / Stage Manager): not visible, a touch there hits that window |
+| `covered` | boolean | optional | out of a finger's reach (XCUITest: not hittable): UIKit's hit test at its point finds another view of its app in front of it (an overlay, a sheet that is not modal), or it is under another app's window (iPadOS windowed apps / Stage Manager). A touch at its point lands on what covers it |
 | `empty` | boolean | optional | a table / collection view on screen that shows no cell (yet): its rows are usually still loading |
 | `enabled` | boolean | optional |  |
 | `focused` | boolean | optional |  |
 | `frame` | [number × 4] | always | x, y, width, height |
 | `frame_url` | string | optional | web content of an iframe: the frame's URL |
 | `hint` | string | optional |  |
-| `hit` | [number × 2] | optional | where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a Form, whose label a touch does not flip) |
+| `hit` | [number × 2] | optional | where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a Form, whose label a touch does not flip), else the app's accessibilityActivationPoint when it set one (a slider's thumb), where VoiceOver and XCUITest touch, else the centre of the part that shows when a list around it cuts it (a row half scrolled past the list's edge) |
 | `href` | string | optional |  |
 | `id` | string | optional |  |
 | `key` | string | optional | what stays the same while the object behind it may not (simax): a table / collection cell's index path ("<list>:<section>.<row>/<role><n>"), a DOM node's identity ("dom:<document tag>.<n>"); refs follow it |

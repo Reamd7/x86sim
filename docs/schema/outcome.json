@@ -14,7 +14,7 @@
           ]
         },
         "covered": {
-          "description": "under another app's window (iPadOS windowed apps / Stage Manager): not visible, a touch there hits that window",
+          "description": "out of a finger's reach (XCUITest: not hittable): UIKit's hit test at its point finds another view of its app\nin front of it (an overlay, a sheet that is not modal), or it is under another app's window (iPadOS windowed\napps / Stage Manager). A touch at its point lands on what covers it",
           "type": "boolean"
         },
         "empty": {
@@ -51,7 +51,7 @@
           ]
         },
         "hit": {
-          "description": "where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a\nForm, whose label a touch does not flip)",
+          "description": "where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a\nForm, whose label a touch does not flip), else the app's accessibilityActivationPoint when it set one (a\nslider's thumb), where VoiceOver and XCUITest touch, else the centre of the part that shows when a list around\nit cuts it (a row half scrolled past the list's edge)",
           "items": {
             "format": "double",
             "type": "number"

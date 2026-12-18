@@ -25,11 +25,17 @@ pub const FIRST_FOCUS_WAIT: Duration = Duration::from_secs(8);
 /// The first responder of one process (simax `focus`), when it has one
 pub fn focus_of(inst: &Instance, pid: u32) -> Option<Value> {
     let v = ax::ask_pid(inst, pid, &json!({"op": "focus"}), Duration::from_millis(1500)).ok()?;
-    (v["focused"].as_bool() == Some(true)).then(|| with_pid(v, pid))
+    (v["focused"].as_bool() == Some(true)).then(|| with_pid(inst, v, pid))
 }
 
-fn with_pid(mut v: Value, pid: u32) -> Value {
+/// simax's `focus` answer of a process, with its pid and its frame in the snapshot's points (a zoomed app's: ax::Zoom)
+fn with_pid(inst: &Instance, mut v: Value, pid: u32) -> Value {
     v["pid"] = json!(pid);
+    if v["frame"].is_array() {
+        if let Some(z) = ax::zoom_of(inst, pid) {
+            z.json_rect(&mut v["frame"]);
+        }
+    }
     v
 }
 
@@ -40,7 +46,7 @@ pub fn focus_any(inst: &Instance) -> Option<Value> {
         let pid = ax::pid_of_sock(&ep.sock);
         if let Ok(Some(v)) = ax::ask(&ep.sock, &json!({"op": "focus"}), Duration::from_millis(1500)) {
             if v["focused"].as_bool() == Some(true) && v["text_input"].as_bool() == Some(true) {
-                found.push(with_pid(v, pid));
+                found.push(with_pid(inst, v, pid));
             }
         }
     }
@@ -474,7 +480,7 @@ pub fn fill(inst: &Instance, fields: &[FillField], submit: &Submit, after: After
 // ---------------------------------------------------------------------------------------------------------------------
 // drag and set_value
 
-/// A point a target stands for: "x,y" / "x y" in points, or an element's centre (scrolled into view first). Answers
+/// A point a target stands for: "x,y" / "x y" in points, or where a tap on an element goes (scrolled into view first). Answers
 /// the point, the touch space it is in and how to name it.
 fn point_of(inst: &Instance, target: &str) -> Result<((f64, f64), ax::Space, String)> {
     if let Target::Point(x, y) = ax::parse_target(target) {
@@ -486,9 +492,9 @@ fn point_of(inst: &Instance, target: &str) -> Result<((f64, f64), ax::Space, Str
         snap = ax::snapshot(inst, SnapOpts::default())?;
         e = snap.get(&e.r).cloned().ok_or_else(|| anyhow::anyhow!("{target:?} scrolled into view, then not found"))?;
     }
-    anyhow::ensure!(!e.covered, "@{} is under another app's window", e.r);
+    anyhow::ensure!(!e.covered, "{}", e.covered_why(snap.front.first().map(String::as_str).unwrap_or_default()));
     let sp = snap.space_of(&e);
-    let c = e.center(sp.size);
+    let c = e.tap_point(sp.size);
     Ok((c, sp, e.brief().trim_end().to_string()))
 }
 

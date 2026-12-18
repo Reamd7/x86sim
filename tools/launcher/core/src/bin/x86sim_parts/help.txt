@@ -5,8 +5,8 @@ Devices
                        can a phone run on this machine, what is missing: processor, kernel, memory, disk, Vulkan and
                        the GPU a phone gets, Darling (no-root mode or setuid), systemd user manager, runtimes and their
                        pre-translated image, each device (booted, SpringBoard answering); exit 1 when something fails
-  wait [home|app] [s]  wait for the home screen (or an app page) on the framebuffer, then for its input (home) and
-                       one answer of its app list
+  wait [home|app] [s]  wait for the home screen (or an app page) on the framebuffer, then for its input (home),
+                       one answer of its app list and SpringBoard's accessibility naming its icons (home)
   wait still [S] [--after full|diff]
                        until the screen stands still (nothing moved for 250 ms; a blinking caret, the clock or a
                        spinner are not movement), at most S seconds (default 10); says how long it took or that it was
