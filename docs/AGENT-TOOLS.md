@@ -38,6 +38,10 @@ status bar: 2:23 AM | Cellular: No signal | 100% battery power: Not charging
 - **Targets**: a ref (`@e3`), an accessibility identifier (`id:com.apple.settings.general`), label text (exact,
   then prefix, then substring, with an alert over the app before the app beneath it), or `x`/`y` in points. An
   element the app has loaded but scrolled out of view is scrolled into view before it is tapped.
+- **Out of reach**: an element under an opaque view in front of it in its app (an in-screen search overlay, a sheet
+  that is not modal) stays in the snapshot, marked `[covered]` (`"covered": true`): a touch at its point lands on
+  that view, as XCUITest's `isHittable` says. A target matches an element a finger reaches before a covered one, even
+  a closer match, and `tap` on a covered one fails, naming what covers it.
 - **Typing** inserts text into the focused field as the software keyboard does, so any characters work (`clear`
   empties the field first, `submit` presses return). `keys=true` presses hardware keys instead.
 - **Holding a key**: `key` presses a hardware key; `hold_ms` holds it that long, `action=down` holds it until

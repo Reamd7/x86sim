@@ -486,7 +486,7 @@ fn point_of(inst: &Instance, target: &str) -> Result<((f64, f64), ax::Space, Str
         snap = ax::snapshot(inst, SnapOpts::default())?;
         e = snap.get(&e.r).cloned().ok_or_else(|| anyhow::anyhow!("{target:?} scrolled into view, then not found"))?;
     }
-    anyhow::ensure!(!e.covered, "@{} is under another app's window", e.r);
+    anyhow::ensure!(!e.covered, "{}", e.covered_why(snap.front.first().map(String::as_str).unwrap_or_default()));
     let sp = snap.space_of(&e);
     let c = e.center(sp.size);
     Ok((c, sp, e.brief().trim_end().to_string()))

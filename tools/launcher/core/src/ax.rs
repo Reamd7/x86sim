@@ -84,9 +84,14 @@ pub struct El {
     pub focused: bool,
     #[serde(skip_serializing_if = "is_false", default)]
     pub offscreen: bool,
-    /// under another app's window (iPadOS windowed apps / Stage Manager): not visible, a touch there hits that window
+    /// out of a finger's reach (XCUITest: not hittable): under an opaque view in front of it in its own app (an
+    /// overlay, a sheet that is not modal), or under another app's window (iPadOS windowed apps / Stage Manager). A
+    /// touch at its point lands on what covers it
     #[serde(skip_serializing_if = "is_false", default)]
     pub covered: bool,
+    /// the opaque view of its own app it is under (class name; simax `under`)
+    #[serde(skip)]
+    pub under: Option<String>,
     #[serde(skip_serializing_if = "is_false", default)]
     pub web: bool,
     /// the app (bundle id) whose process draws it
@@ -184,6 +189,14 @@ impl El {
     /// `@e3 button "General"`: how actions name the element they acted on
     pub fn brief(&self) -> String {
         format!("@{} {} {}", self.r, self.role, self.label.as_deref().map(quote).unwrap_or_default())
+    }
+
+    /// Why a touch cannot reach it (it is `covered`), and what to do: `front` is the app in front
+    pub fn covered_why(&self, front: &str) -> String {
+        match &self.under {
+            Some(v) => format!("@{} is covered by an opaque view in front of it ({v}): a touch there lands on that view; close or move what covers it first", self.r),
+            None => format!("@{} is under {front}'s window: bring {} to the front first (tap a part of its window that shows, or its icon in the dock)", self.r, self.app),
+        }
     }
 }
 
@@ -1100,7 +1113,8 @@ fn snapshot_once(inst: &Instance, opt: SnapOpts) -> Result<Snapshot> {
                 selected: e["selected"].as_bool().unwrap_or(false),
                 focused: e["focused"].as_bool().unwrap_or(false),
                 offscreen: e["offscreen"].as_bool().unwrap_or(false),
-                covered: false,
+                covered: e["covered"].as_bool().unwrap_or(false),
+                under: s(&e["under"]),
                 web: e["web"].as_bool().unwrap_or(false),
                 app: bundle.clone(),
                 pid,
@@ -1417,7 +1431,9 @@ pub fn find_all_q<'a>(snap: &'a Snapshot, target: &Target, worst: u8) -> Vec<&'a
     let front_rank = |app: &str| snap.front.iter().position(|f| f == app).unwrap_or(usize::MAX);
     // among the good matches (the label, an id or value), controls before plain text: a stray "Siri" text is not the
     // Siri icon
-    v.sort_by_key(|(q, exact_case, e)| (!*exact_case, e.offscreen || e.covered, *q >= 2, !actionable(&e.role), layer_rank(&e.layer), *q, front_rank(&e.app), e.role == "webview"));
+    // an element a touch cannot reach (covered) comes after every one it can, also after a looser match: behind an
+    // overlay that shows its own "Cancel", the screen's "Cancel" under it is not what a tap means
+    v.sort_by_key(|(q, exact_case, e)| (e.covered, !*exact_case, e.offscreen, *q >= 2, !actionable(&e.role), layer_rank(&e.layer), *q, front_rank(&e.app), e.role == "webview"));
     v.into_iter().map(|x| x.2).collect()
 }
 
@@ -1848,9 +1864,8 @@ pub fn tap(inst: &Instance, target: &str, hold_ms: u64, after: After) -> Result<
                 snap = s2;
             }
             if e.covered {
-                // iPadOS: under another app's window; a touch there would hit that window
-                let front = snap.front.first().cloned().unwrap_or_default();
-                bail!("@{} is under {front}'s window: bring {} to the front first (tap a part of its window that shows, or its icon in the dock)", e.r, e.app);
+                // under an opaque view of its app, or (iPadOS) under another app's window: a touch would hit that
+                bail!("{}", e.covered_why(snap.front.first().map(String::as_str).unwrap_or_default()));
             }
             let sp = snap.space_of(&e);
             let (x, y) = e.tap_point(sp.size);
@@ -3024,6 +3039,26 @@ mod tests {
         assert!(KeyAction::parse(Some("down"), Some(500)).is_err());
         assert!(KeyAction::parse(Some("press"), Some(60_000)).unwrap_err().to_string().contains("action=down"));
         assert!(KeyAction::parse(Some("hold"), None).is_err());
+    }
+
+    /// An element under an opaque view of its app (simax `covered`, `under`): the one a touch reaches is chosen, even
+    /// when the covered one matches more closely, and acting on the covered one says why not
+    #[test]
+    fn covered_elements_come_last() {
+        let mut under = el("e1", 1, "1", "button", "Cancel", 100.0);
+        under.covered = true;
+        under.under = Some("SearchOverlayView".into());
+        let over = el("e2", 1, "2", "button", "Cancel search", 100.0);
+        let snap = Snapshot { elements: vec![under.clone(), over], ..Default::default() };
+        assert_eq!(find(&snap, "Cancel").unwrap().r, "e2");
+        // with nothing else to match, the covered one is still found (tap then says why it cannot touch it)
+        let alone = Snapshot { elements: vec![under.clone()], ..Default::default() };
+        assert_eq!(find(&alone, "Cancel").unwrap().r, "e1");
+        assert!(under.covered_why("a").contains("covered by an opaque view in front of it (SearchOverlayView)"));
+        assert!(under.line((402.0, 874.0)).contains("[covered]"));
+        // iPadOS: under another app's window
+        under.under = None;
+        assert!(under.covered_why("com.apple.mobilesafari").contains("under com.apple.mobilesafari's window"));
     }
 
     #[test]

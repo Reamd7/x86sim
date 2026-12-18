@@ -211,6 +211,7 @@ typedef struct {
 	NSMutableSet* holds;
 	NSMutableDictionary* nth;    // per cell key + role: how many elements of that role the cell gave so far
 	NSMutableArray* pixels;      // views that draw their own pixels (simax_pixels.m): the host reads them with OCR
+	NSMutableArray* occ;         // opaque views in front of the subtree being walked: @[rect (placed), class name]
 } Walk;
 
 NSString* simax_pixel_kind(UIView* v);
@@ -315,6 +316,34 @@ static BOOL switch_point(id e, CGRect f, Walk* w, CGPoint* pt) {
 	return NO;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// What a finger reaches. Subviews draw back to front: a later sibling that is opaque hides what its earlier siblings
+// show under it (an in-screen search overlay, a sheet that is not modal). Their elements stay in the tree, as they do
+// for VoiceOver, and are marked covered: a touch at their point lands on the view in front (XCUITest: not hittable).
+// Opaque: alpha >= 0.99 all the way down to it, an opaque background (layer.backgroundColor alpha >= 0.99, no mask),
+// at least 40 x 40 pt. A plain container is looked into (a sheet's shadow view holding its opaque content), three
+// levels at most; a view it holds that is opaque counts in its place.
+static void opaque_rects(Walk* w, UIView* v, int depth, NSMutableArray* out) {
+	if (depth > 3 || out.count >= 8 || v.hidden || v.alpha < 0.99 || v.layer.mask) return;
+	CGRect r = place(w, to_screen(v, v.bounds));
+	if (r.size.width < 40 || r.size.height < 40) return;
+	CGColorRef bg = v.layer.backgroundColor;
+	if (bg && CGColorGetAlpha(bg) >= 0.99) {
+		// rounded corners: the square inside the arcs' reach still covers
+		CGFloat cr = MIN(v.layer.cornerRadius, MIN(r.size.width, r.size.height) / 2);
+		[out addObject:@[ [NSValue valueWithCGRect:CGRectInset(r, cr * 0.3, cr * 0.3)], NSStringFromClass([v class]) ]];
+		return;
+	}
+	for (UIView* s in v.subviews) opaque_rects(w, s, depth + 1, out);
+}
+
+// The opaque view in front that `p` (placed) falls on, else nil
+static NSString* covering(Walk* w, CGPoint p) {
+	for (NSArray* o in w->occ)
+		if (CGRectContainsPoint([o[0] CGRectValue], p)) return o[1];
+	return nil;
+}
+
 static void emit(Walk* w, id e, int depth, NSString* container) {
 	CGRect f = CGRectZero;
 	@try { f = [e accessibilityFrame]; } @catch (id ex) { return; }
@@ -353,6 +382,20 @@ static void emit(Walk* w, id e, int depth, NSString* container) {
 	if ([role isEqualToString:@"switch"] && !is(e, @"UISwitch")) {
 		CGPoint hp;
 		if (switch_point(e, f, w, &hp)) d[@"hit"] = @[ @(round(hp.x * 10) / 10), @(round(hp.y * 10) / 10) ];
+	}
+	// under an opaque view in front (what a touch at its point reaches instead)
+	if (on && w->occ.count) {
+		CGPoint tp;
+		if (d[@"hit"]) tp = CGPointMake([d[@"hit"][0] doubleValue], [d[@"hit"][1] doubleValue]);
+		else {
+			CGRect vis = CGRectIntersection(f, w->clip);
+			tp = CGRectIsNull(vis) ? CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f)) : CGPointMake(CGRectGetMidX(vis), CGRectGetMidY(vis));
+		}
+		NSString* by = covering(w, tp);
+		if (by) {
+			d[@"covered"] = @YES;
+			d[@"under"] = by;
+		}
 	}
 	d[@"oid"] = hex(e);
 	d[@"role"] = role;
@@ -465,7 +508,7 @@ static void walk_in(Walk* w, id o, int depth, NSString* container) {
 		if ([v isKindOfClass:[WKWebView class]]) {
 			CGRect f = place(w, to_screen(v, v.bounds));
 			if (CGRectIntersectsRect(f, w->clip)) [w->webviews addObject:@{ @"view": v, @"win": @(w->win), @"depth": @(depth),
-				@"off": [NSValue valueWithCGPoint:w->off], @"clip": [NSValue valueWithCGRect:w->clip] }];
+				@"off": [NSValue valueWithCGPoint:w->off], @"clip": [NSValue valueWithCGRect:w->clip], @"occ": [w->occ copy] ?: @[] }];
 			return;   // its content comes from the DOM walk (the AX tree of a web page lives in another process)
 		}
 #endif
@@ -525,7 +568,38 @@ static void walk_in(Walk* w, id o, int depth, NSString* container) {
 		}
 	}
 	if (step) [w->path addObject:step];
-	for (id c in kids) walk(w, c, depth + 1, here);
+	// the opaque ones among the subviews (back to front), each hiding its earlier siblings beneath it: unless an
+	// earlier one is lifted above it (layer.zPosition: a collection view's zIndex). Cut to this view when it clips.
+	NSArray* subs = [o isKindOfClass:[UIView class]] ? [(UIView*)o subviews] : nil;
+	NSMutableArray* opq = nil;   // @[index, z, rects]
+	if (w->occ && subs.count > 1 && subs.count <= 400) {
+		CGRect cut = ((UIView*)o).clipsToBounds ? place(w, to_screen(o, [(UIView*)o bounds])) : CGRectInfinite;
+		for (NSUInteger j = 1; j < subs.count; j++) {
+			NSMutableArray* rs = [NSMutableArray array];
+			opaque_rects(w, subs[j], 0, rs);
+			NSMutableArray* kept = [NSMutableArray array];
+			for (NSArray* r in rs) {
+				CGRect x = CGRectIntersection([r[0] CGRectValue], cut);
+				if (!CGRectIsNull(x) && x.size.width >= 40 && x.size.height >= 40) [kept addObject:@[ [NSValue valueWithCGRect:x], r[1] ]];
+			}
+			if (!kept.count) continue;
+			if (!opq) opq = [NSMutableArray array];
+			[opq addObject:@[ @(j), @([(UIView*)subs[j] layer].zPosition), kept ]];
+		}
+	}
+	for (id c in kids) {
+		NSUInteger base = w->occ.count;
+		if (opq) {
+			NSUInteger i = [subs indexOfObjectIdenticalTo:c];
+			if (i != NSNotFound) {
+				CGFloat z = [(UIView*)c layer].zPosition;
+				for (NSArray* q in opq)
+					if ([q[0] unsignedIntegerValue] > i && [q[1] doubleValue] >= z) [w->occ addObjectsFromArray:q[2]];
+			}
+		}
+		walk(w, c, depth + 1, here);
+		if (w->occ.count > base) [w->occ removeObjectsInRange:NSMakeRange(base, w->occ.count - base)];
+	}
 	if (step) [w->path removeLastObject];
 	if (!leaf && [o isKindOfClass:[UIView class]] && simax_list_without_cells(o)) emit_empty_list(w, o, depth, container);
 }
@@ -679,6 +753,14 @@ static NSArray* web_compose(WKWebView* v, NSArray* nodes, NSArray* results, BOOL
 			d[@"web"] = @YES;
 			if (i > 0) d[@"frame_url"] = res[@"url"] ?: @"";
 			if (!on) d[@"offscreen"] = @YES;
+			// under an opaque view in front of the web view (an overlay over a page)
+			CGRect fv = CGRectIntersection(f, vis);
+			for (NSArray* o in on ? wv[@"occ"] : nil)
+				if (!CGRectIsNull(fv) && CGRectContainsPoint([o[0] CGRectValue], CGPointMake(CGRectGetMidX(fv), CGRectGetMidY(fv)))) {
+					d[@"covered"] = @YES;
+					d[@"under"] = o[1];
+					break;
+				}
 			[out addObject:d];
 		}
 	}
@@ -1405,6 +1487,7 @@ static void tree(NSDictionary* req, void (^reply)(NSDictionary*)) {
 	w.focus = first_responder();
 	w.budget = 20000;
 	w.pixels = [NSMutableArray array];
+	w.occ = [NSMutableArray array];
 	if ([req[@"full"] boolValue]) {
 		w.full = YES;
 		w.path = [NSMutableArray array];

@@ -14,7 +14,7 @@
           ]
         },
         "covered": {
-          "description": "under another app's window (iPadOS windowed apps / Stage Manager): not visible, a touch there hits that window",
+          "description": "out of a finger's reach (XCUITest: not hittable): under an opaque view in front of it in its own app (an\noverlay, a sheet that is not modal), or under another app's window (iPadOS windowed apps / Stage Manager). A\ntouch at its point lands on what covers it",
           "type": "boolean"
         },
         "empty": {
