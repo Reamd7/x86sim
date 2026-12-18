@@ -27,6 +27,10 @@ X86SIM_ROOT=${X86SIM_ROOT:-$(cd "$(dirname "$0")/../../.." && pwd)}
 # SDKCOV_APPS: where the built .app goes (default $X86SIM_SCRATCH/apps); a private one lets parallel work (e.g. a git
 # worktree per agent) build without replacing each other's app. run.sh / ref-mac.sh / inputs.sh read the same variable.
 A=$X86SIM_ROOT/tests/apps; S=$A/sdkcov; OUT=${SDKCOV_APPS:-$X86SIM_SCRATCH/apps}; mkdir -p "$OUT"
+# the work files (generated plists, the build dir, the compilers' temp files) in one dir under $X86SIM_SCRATCH, not
+# /tmp (RAM), removed however the build ends (a failed compile used to leave its /tmp/sdkcov* dirs behind)
+mkdir -p "$X86SIM_SCRATCH"; T=$(mktemp -d "$X86SIM_SCRATCH/sdkcov-build.XXXXXX"); trap 'rm -rf "$T"' EXIT; trap 'exit 1' HUP INT TERM
+export TMPDIR=$T/tmp; mkdir -p "$TMPDIR"
 # a bundle's Info.plist: plist_bundle FILE BUNDLE-ID EXECUTABLE PACKAGE-TYPE EXTRA-KEYS (the platform keys from the loop)
 plist_bundle() {
 	cat > "$1" <<PL
@@ -126,7 +130,7 @@ for p in ${*:-ios tvos watchos xros}; do
 	[ -f "$S/manifest-$p.json" ] || { echo "sdkcov build: no manifest-$p.json (gen-manifest.py $p)" >&2; exit 1; }
 	echo "== sdkcov $p" >&2
 	# the generated plists (app, extensions, extension point, entitlements) go to the build in gen/
-	G=$(mktemp -d /tmp/sdkcov-gen.XXXXXX); mkdir -p "$G/gen"
+	G=$T/gen-$p; mkdir -p "$G/gen"
 	plist_bundle "$G/gen/app.plist" $BID sdkcov APPL "<key>UILaunchScreen</key><dict/>
 <key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key>$multi</dict>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
@@ -235,7 +239,7 @@ PY
 PL
 			;;
 	esac; done
-	tar cf - -C "$A" common.swift sdkcov -C "$G" gen | mac "set -e; W=\$(mktemp -d /tmp/sdkcov.XXXXXX); cd \$W; tar xf -
+	tar cf - -C "$A" common.swift sdkcov -C "$G" gen | mac "set -e; W='$T/build-$p'; mkdir -p \"\$W\"; cd \"\$W\"; tar xf -
 		APP=sdkcov-$p.app; mkdir -p \$APP
 		nice xcrun -sdk $sdk clang -target $tgt -fobjc-arc -O0 -c sdkcov/objc/SDKCovCatch.m -o catch.o
 		nice xcrun -sdk $sdk swiftc -target $tgt -Onone -parse-as-library -module-name sdkcov -import-objc-header sdkcov/objc/SDKCovCatch.h catch.o \
@@ -301,7 +305,7 @@ PL
 				codesign -f -s - --entitlements sdkcov/sign.entitlements \$X >&2 ;;
 		esac; done
 		codesign -f -s - --entitlements sdkcov/sign.entitlements \$APP >&2
-		tar cf - \$APP \$(ls -d sdkcovDoc-$p.app 2>/dev/null); cd /; rm -rf \$W" | (cd "$OUT" && rm -rf "sdkcov-$p.app" "sdkcovDoc-$p.app" && tar xf -)
+		tar cf - \$APP \$(ls -d sdkcovDoc-$p.app 2>/dev/null); cd /; rm -rf \"\$W\"" | (cd "$OUT" && rm -rf "sdkcov-$p.app" "sdkcovDoc-$p.app" && tar xf -)
 	rm -rf "$G"
 	ls -d "$OUT/sdkcov-$p.app"
 done
