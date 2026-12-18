@@ -1,7 +1,10 @@
 //! Dependency managers and project generators, built here from source with the Linux Swift toolchain: Carthage (a
 //! Cartfile; with tools/dev/carthage/patches for macOS-only APIs), XcodeGen (project.yml), Tuist's ProjectDescription
 //! (Project.swift; the project is written by XcodeGen). Each lives in $XDG_DATA_HOME/omarchy-apple-dev/NAME/NAME-<version>
-//! with `current` pointing at it.
+//! with `current` pointing at it. Carthage and XcodeGen link the Swift runtime statically: that dir is shared by every
+//! dev home, and a binary that linked the toolchain's runtime stopped running once that toolchain (a temporary
+//! X86SIM_DEV_HOME's, a replaced swift-frontend view) was gone. ProjectDescription is a library the manifest's own
+//! compile links, so it stays dynamic.
 use super::super::status::Piece;
 use super::super::{assets, data_dir, pins, stream, tempdir, which};
 use crate::dev::sh;
@@ -18,9 +21,9 @@ struct Tool {
 }
 
 const TOOLS: &[Tool] = &[
-    Tool { id: "carthage", title: "Carthage", marker: "carthage", needed_for: "apps with a Cartfile need it; built here from source, about 12 MB" },
+    Tool { id: "carthage", title: "Carthage", marker: "carthage", needed_for: "apps with a Cartfile need it; built here from source, about 85 MB" },
     // the default build settings too: without them a project.yml target gets no PRODUCT_NAME (see add_setting_presets)
-    Tool { id: "xcodegen", title: "XcodeGen", marker: XCODEGEN_PRESETS_MARKER, needed_for: "apps with a project.yml need it; built here from source, about 30 MB" },
+    Tool { id: "xcodegen", title: "XcodeGen", marker: XCODEGEN_PRESETS_MARKER, needed_for: "apps with a project.yml need it; built here from source, about 95 MB" },
     Tool { id: "tuist", title: "Tuist", marker: "lib/libProjectDescription.so", needed_for: "apps with a Tuist Project.swift need it (and XcodeGen); about 10 MB" },
 ];
 
@@ -185,7 +188,7 @@ pub fn install(id: &str, say: &mut dyn FnMut(&str)) -> Result<i32> {
                     sh(git(&s.join(".build/checkouts").join(dep)).arg("apply").arg(patches.join(format!("{dep}.patch"))))?;
                 }
                 say("== carthage: build");
-                let bin = swift_build(&s, &["--product", "carthage"], say)?;
+                let bin = swift_build(&s, &["--static-swift-stdlib", "--product", "carthage"], say)?;
                 std::fs::create_dir_all(&out)?;
                 std::fs::copy(bin.join("carthage"), out.join("carthage"))?;
             }
@@ -193,7 +196,7 @@ pub fn install(id: &str, say: &mut dyn FnMut(&str)) -> Result<i32> {
                 let s = src.0.join("XcodeGen");
                 clone(id, &s, say)?;
                 say("== xcodegen: build");
-                let bin = swift_build(&s, &["--product", "xcodegen"], say)?;
+                let bin = swift_build(&s, &["--static-swift-stdlib", "--product", "xcodegen"], say)?;
                 std::fs::create_dir_all(&out)?;
                 std::fs::copy(bin.join("xcodegen"), out.join("xcodegen"))?;
                 // not its resource bundle: SwiftPM names it .resources here, and XcodeGen looks for .bundle only
