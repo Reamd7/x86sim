@@ -173,6 +173,7 @@ benchmarks. Full table, diagnosis and perf ratios: [tests/web/webcov/COVERAGE.md
 | Device pool with leases | `x86sim pool`, MCP `phone_take` / `phone_release` | better |
 | Build-install-launch in one call | `x86sim dev run`, MCP `dev_run` | close to `xcodebuild` + `simctl` |
 | Watch or drive a device from a browser, share it | `x86sim serve`, MCP `share_*`, Tailscale / cloudflared | better: Apple has no browser streaming |
+| Viewers made for serve-sim (T3 Code's Device panel) | `x86sim serve` answers serve-sim's helper routes (`/vendor/serve-sim/helper/<device>/stream.avcc`, `stream.mjpeg`, `config`, `health`, the `helper/ws` input socket) from the hub's own stream and input ([USAGE.md](USAGE.md#the-device-screen-locally-and-shared)) | better: Apple's Simulator has no such server; serve-sim, a separate Mac tool, adds it there. Duo controls, `ax`, `foreground` and WebRTC are not served |
 
 Element snapshots and actions are verified on iPhone, iPad (windowed apps, landscape, keyboard, pointer), Apple TV,
 Apple Watch and Vision Pro (2026-11-24). XCTestDemo (`tests/apps/XCTestDemo/run.sh`) gives Apple's results (unit,

@@ -284,7 +284,7 @@ fn result(s: &mut TcpStream, r: anyhow::Result<Value>, code: u16) {
 }
 
 /// The device `id`, or a 404 sent
-fn device(s: &mut TcpStream, id: &str) -> Option<Instance> {
+pub(super) fn device(s: &mut TcpStream, id: &str) -> Option<Instance> {
     let i = instance::find(id);
     if i.is_none() {
         error(s, 404, "no such device");
@@ -932,6 +932,10 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
     if super::inspect::wants(&p) {
         return super::inspect::handle(s, req, g);
     }
+    // serve-sim's helper routes for viewers made for it (servesim.rs): GET only
+    if let ["vendor", "serve-sim", rest @ ..] = p.trim_matches('/').split('/').collect::<Vec<_>>().as_slice() {
+        return super::servesim::handle(s, &req, &g, rest, |id| srv.visible(&g, id));
+    }
     // a page elsewhere can't post here: state changes need our header (a cross-origin request with it is preflighted
     // and refused) or a WebSocket from our own origin
     if req.method == "POST" && !req.headers.contains_key("x-x86sim") {
@@ -1566,7 +1570,7 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
 }
 
 /// Input from a browser to the phone (the launcher viewer's rules: touches upright, turned to the panel; the edge rule)
-struct Input {
+pub(super) struct Input {
     inst: Instance,
     hid: Hid,
     orient: u32,
@@ -1578,7 +1582,7 @@ struct Input {
 const BUTTONS: [&str; 14] = ["home", "lock", "side", "volup", "voldown", "siri", "action", "wallet", "playpause", "tv", "select", "menu", "back", "mute"];
 
 impl Input {
-    fn new(inst: &Instance) -> Input {
+    pub(super) fn new(inst: &Instance) -> Input {
         let mut i = Input { inst: inst.clone(), hid: Hid::new(&inst.sock), orient: 0, size: inst.screen, down_buttons: vec![], down_keys: vec![] };
         i.aim();
         i
@@ -1609,7 +1613,7 @@ impl Input {
     }
 
     /// lets go of anything held when the viewer goes away (a closed tab must not leave a button pressed)
-    fn release(&mut self) {
+    pub(super) fn release(&mut self) {
         for b in std::mem::take(&mut self.down_buttons) {
             self.hid.button(&b, false);
         }
@@ -1618,7 +1622,7 @@ impl Input {
         }
     }
 
-    fn handle(&mut self, v: &Value) -> Result<(), String> {
+    pub(super) fn handle(&mut self, v: &Value) -> Result<(), String> {
         let f = |k: &str| v[k].as_f64().unwrap_or(0.0) as f32;
         let phase = |v: &Value| -> Result<&'static str, String> {
             match v["p"].as_str() {
@@ -1724,6 +1728,8 @@ impl Input {
                 self.hid.send(&line);
             }
             "rotate" => self.hid.rotate(v["dir"].as_str() == Some("left")),
+            // a device orientation by name (hid::ORIENTATIONS; servesim.rs)
+            "orientation" => self.hid.orientation(hid::orientation_name(v["o"].as_str().unwrap_or("")).ok_or("unknown orientation")?),
             "shake" => self.hid.shake(),
             "hinge" => {
                 self.inst.inner.as_ref().ok_or("this device has one screen")?;
