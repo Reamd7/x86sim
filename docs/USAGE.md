@@ -489,6 +489,10 @@ login: no token. Behind a named cloudflared tunnel you can put [Cloudflare Acces
 Access's signed token on each request against your team's keys. Either way a request a web page on another site makes
 from your browser is refused. Elsewhere, a page without a token asks for the owner token.
 
+Tools made for Apple's simulators that talk to Expo's device hub (T3 Code's Device panel) can use the hub as their
+device hub: it answers that hub's routes for the iPhones and iPads (list, start / stop, H.264 stream, input) with a
+token as `Authorization: Bearer`. See [protocols/DEVICE-HUB.md](protocols/DEVICE-HUB.md).
+
 AI agents on other machines get the MCP tools at `/mcp` of the same addresses, with the owner token or an agent link
 (`x86sim serve link --agent`) as `Authorization: Bearer`, or by signing in with OAuth (claude.ai, ChatGPT): see [MCP over HTTP](AGENT-TOOLS.md#from-another-machine-mcp-over-http).
 

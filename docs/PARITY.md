@@ -115,7 +115,7 @@ The `appinfo` to `darwinup` rows: checked against Xcode 27.2's `xcrun simctl` (i
 
 | `xcrun simctl` | x86Sim | Rating |
 |---|---|---|
-| `list` | `x86sim aot sim status`, `x86sim device list`, MCP `phones_list` / `sim_devices` | same |
+| `list` | `x86sim aot sim status`, `x86sim device list`, MCP `phones_list` / `sim_devices`; `xcrun simctl list [devices\|runtimes] [-j]` (x86Sim's `xcrun`) lists the devices with Apple's keys: UDID, state (Booted, Booting, Shutdown), `deviceTypeIdentifier`, `dataPath` (the device's `data/`) and `logPath`, and keeps a `device.plist` (Apple's keys, `lastUsedAt`) beside `data/` as CoreSimulator does in `Devices/<UDID>/` | same; not `dataPathSize` / `logPathSize`, and `list runtimes` has no `supportedDeviceTypes` |
 | `create` | `x86sim device create --model M [NAME]`, MCP `sim_add_device` | same |
 | `boot`, `shutdown` | `x86sim start\|stop\|restart NAME`, MCP `sim_start` / `sim_stop` / `sim_restart` | same (start returns at once: wait with `x86sim wait home`) |
 | `delete` | `x86sim device delete NAME [--stop]`, MCP `sim_delete`, the hub | same |
@@ -174,6 +174,7 @@ benchmarks. Full table, diagnosis and perf ratios: [tests/web/webcov/COVERAGE.md
 | Device pool with leases | `x86sim pool`, MCP `phone_take` / `phone_release` | better |
 | Build-install-launch in one call | `x86sim dev run`, MCP `dev_run` | close to `xcodebuild` + `simctl` |
 | Watch or drive a device from a browser, share it | `x86sim serve`, MCP `share_*`, Tailscale / cloudflared | better: Apple has no browser streaming |
+| Mac-only tools that show and drive Apple's simulators (T3 Code's Device panel through Expo's device hub) | the hub answers Expo's device hub's routes for the phones: the list, the H.264 stream (the hub's own, rewrapped as avcC + length-prefixed samples), the input socket; `xcrun simctl list` and `device.plist` as Apple's ([protocols/DEVICE-HUB.md](protocols/DEVICE-HUB.md)) | better: these tools offer iOS on macOS only; x86Sim's phones work in them from Linux, once the tool takes the hub as its device hub (T3 Code does not yet) |
 
 Element snapshots and actions are verified on iPhone, iPad (windowed apps, landscape, keyboard, pointer), Apple TV,
 Apple Watch and Vision Pro (2026-11-24). XCTestDemo (`tests/apps/XCTestDemo/run.sh`) gives Apple's results (unit,

@@ -485,14 +485,49 @@ fn dotnet(args: &[String], l: &dyn Look) -> Do {
 
 // ------------------------------------------------------------------------------------------------ simctl
 
+/// A device as Apple's simctl lists it (its keys, Xcode 27.2; not dataPathSize / logPathSize)
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SimDevice {
-    name: String,
+    /// the device's data folder; its parent holds device.plist (simdevice::sync_device_plist), as on a Mac
+    data_path: String,
+    log_path: String,
     udid: String,
-    state: &'static str,
     is_available: bool,
     device_type_identifier: String,
+    state: &'static str,
+    name: String,
+}
+
+/// A listed device: its simctl_rows row, UDID (the folder when it has none), state, data and log folders
+struct Listed {
+    row: [String; 5],
+    udid: String,
+    state: crate::simdevice::State,
+    data: String,
+    logs: String,
+}
+
+/// Each row's device, its state now; its device.plist brought up to date
+fn listed(rows: Vec<[String; 5]>) -> Vec<Listed> {
+    let scan = crate::simdevice::Scan::now();
+    rows.into_iter()
+        .map(|row| {
+            let inst = crate::instance::by_id(&row[1]);
+            let state = inst.as_ref().map_or(crate::simdevice::State::Shutdown, |i| scan.state(&i.dir));
+            if let Some(i) = &inst {
+                let _ = crate::simdevice::sync_device_plist(i, state);
+            }
+            let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()).display().to_string();
+            Listed {
+                udid: inst.as_ref().map(|i| i.udid.clone()).filter(|u| !u.is_empty()).unwrap_or_else(|| row[1].clone()),
+                data: inst.as_ref().map(|i| abs(&i.dir.join("data"))).unwrap_or_default(),
+                logs: inst.as_ref().map(|i| abs(&i.log_dir)).unwrap_or_default(),
+                state,
+                row,
+            }
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -525,8 +560,9 @@ fn simctl_rows(devices: Vec<[String; 6]>) -> Vec<[String; 5]> {
         .collect()
 }
 
-/// `xcrun simctl list [devices|runtimes] [-j]`: x86Sim's devices as simulators (all "Booted": xcodebuild test boots
-/// what it needs), each named as the device; boot / shutdown / bootstatus answer done
+/// `xcrun simctl list [devices|runtimes] [-j]`: x86Sim's devices as simulators, each named as the device, with its
+/// UDID, state (Booted, Booting, Shutdown), data and log folders and Apple's device type identifier; boot / shutdown /
+/// bootstatus answer done (xcodebuild boots a destination for a run)
 fn simctl(args: &[String]) -> Result<i32> {
     let j = args.iter().any(|a| a == "-j" || a == "--json");
     let args: Vec<&str> = args.iter().map(String::as_str).filter(|a| !matches!(*a, "-j" | "--json")).collect();
@@ -540,6 +576,7 @@ fn simctl(args: &[String]) -> Result<i32> {
     let what = args.get(1).copied().unwrap_or("");
     let ps = simctl_rows(crate::devices::list());
     let mut runtimes: Vec<(String, String)> = ps.iter().map(|p| (p[3].clone(), p[4].clone())).collect();
+    let ds = if matches!(what, "" | "devices") { listed(ps) } else { vec![] };
     runtimes.sort();
     runtimes.dedup();
     if j {
@@ -549,10 +586,18 @@ fn simctl(args: &[String]) -> Result<i32> {
                 runtimes
                     .iter()
                     .map(|(o, v)| {
-                        let devs = ps
+                        let devs = ds
                             .iter()
-                            .filter(|p| (&p[3], &p[4]) == (o, v))
-                            .map(|p| SimDevice { name: p[0].clone(), udid: p[1].clone(), state: "Booted", is_available: true, device_type_identifier: p[2].clone() })
+                            .filter(|d| (&d.row[3], &d.row[4]) == (o, v))
+                            .map(|d| SimDevice {
+                                data_path: d.data.clone(),
+                                log_path: d.logs.clone(),
+                                udid: d.udid.clone(),
+                                is_available: true,
+                                device_type_identifier: crate::simdevice::device_type_id(&d.row[2]),
+                                state: d.state.name(),
+                                name: d.row[0].clone(),
+                            })
                             .collect();
                         (runtime_id(o, v), devs)
                     })
@@ -569,8 +614,8 @@ fn simctl(args: &[String]) -> Result<i32> {
         println!("== Devices ==");
         for (o, v) in &runtimes {
             println!("-- {o} {v} --");
-            for p in ps.iter().filter(|p| (&p[3], &p[4]) == (o, v)) {
-                println!("    {} ({}) (Booted)", p[0], p[1]);
+            for d in ds.iter().filter(|d| (&d.row[3], &d.row[4]) == (o, v)) {
+                println!("    {} ({}) ({})", d.row[0], d.udid, d.state.name());
             }
         }
     }
