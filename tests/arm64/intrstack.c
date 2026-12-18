@@ -10,13 +10,20 @@
 // only, its messages come late) and a suspender that suspends and resumes the clients and the receiver in a tight
 // loop. Every reply and message is checked (exit 1); a thread that stops making progress is a failure (exit 4); a
 // server that died shows as an abort or as the time limit of tests/arm64/run.sh.
-// Usage: intrstack.sim [seconds=15] [pairs=6] [clients=2]. Prints "intrstack: N calls, M messages, K suspensions"
+// With "world" as 4th argument, a stopper per pair also stops the whole pair now and then, as a stop-the-world
+// collector does: the server thread first, then the clients and the receiver (their states read), then resumes them
+// all. A client whose send had just been woken by the server's receive when a suspension came goes on to wait for the
+// reply; neither suspension may wait for that reply (the server that sends it may be suspended already), as XNU's
+// thread_suspend doesn't wait for a thread blocked in the kernel. Before darlingserver matched that, the stopper
+// waited in thread_suspend for ever and the pair stood still (exit 4).
+// Usage: intrstack.sim [seconds=15] [pairs=6] [clients=2] [world]. Prints "intrstack: N calls, M messages, K suspensions"
 // and exits 0 when nothing went wrong. Built on Linux (build/mac-build-arm64-tests.sh); run: tests/arm64/run.sh
 #include <mach/mach.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -34,13 +41,15 @@ typedef struct {
 	mach_port_t service;            // the server's port: queue limit 1
 	mach_port_t inbox;              // the receiver's port
 	mach_port_t threads[MAXC + 1];  // the clients' and the receiver's
+	mach_port_t server_thread;
 	_Atomic int ready;
 	_Atomic unsigned long progress[MAXC + 1];
 } pair_t;
 
 static pair_t pairs[MAXP];
 static _Atomic int stop, failed;
-static _Atomic unsigned long calls, messages, suspensions;
+static int world;
+static _Atomic unsigned long calls, messages, suspensions, stops;
 
 static double now(void) {
 	struct timespec ts;
@@ -54,6 +63,10 @@ static unsigned rnd(unsigned* s) {
 }
 
 static void fail(const char* what, int pair, int who, kern_return_t kr) {
+	// once the test is over, threads end (and a suspension of one finds it gone)
+	if (atomic_load(&stop)) {
+		return;
+	}
 	if (!atomic_exchange(&failed, 1)) {
 		fprintf(stderr, "intrstack: pair %d thread %d: %s: 0x%x (%s)\n", pair, who, what, kr, mach_error_string(kr));
 	}
@@ -79,6 +92,8 @@ static mach_port_t new_port(int qlimit) {
 static void* server(void* arg) {
 	pair_t* p = arg;
 	unsigned seed = 7 + p->index;
+	p->server_thread = mach_thread_self();
+	atomic_fetch_add(&p->ready, 1);
 	while (!atomic_load(&stop)) {
 		usleep(rnd(&seed) % 300);  // the queue stays full a while: the second client waits in its send
 		msg_t m = { 0 };
@@ -182,7 +197,7 @@ static void* suspender(void* arg) {
 	pair_t* p = arg;
 	unsigned seed = 99 + p->index;
 	int n = p->clients + 1;
-	while (atomic_load(&p->ready) < n) {
+	while (atomic_load(&p->ready) < n + 1) {
 		usleep(1000);
 	}
 	while (!atomic_load(&stop)) {
@@ -210,12 +225,55 @@ static void* suspender(void* arg) {
 	return NULL;
 }
 
+// "world": stops the whole pair now and then, the server thread first, as a stop-the-world collector does, while the
+// suspender goes on with its own suspensions
+static void* stopper(void* arg) {
+	pair_t* p = arg;
+	unsigned seed = 31 + p->index;
+	int n = p->clients + 1;
+	while (atomic_load(&p->ready) < n + 1) {
+		usleep(1000);
+	}
+	while (!atomic_load(&stop)) {
+		// the server first: from here on a client's reply can't come
+		kern_return_t kr = thread_suspend(p->server_thread);
+		int i = 0;
+		for (; i < n && kr == KERN_SUCCESS; i++) {
+			kr = thread_suspend(p->threads[i]);
+			arm_thread_state64_t st;
+			mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
+			if (kr == KERN_SUCCESS) {
+				kr = thread_get_state(p->threads[i], ARM_THREAD_STATE64, (thread_state_t) &st, &cnt);
+			}
+		}
+		if (kr != KERN_SUCCESS) {
+			fail("stopper: thread_suspend / thread_get_state", p->index, i - 1, kr);
+			break;
+		}
+		while (--i >= 0 && kr == KERN_SUCCESS) {
+			kr = thread_resume(p->threads[i]);
+		}
+		if (kr == KERN_SUCCESS) {
+			kr = thread_resume(p->server_thread);
+		}
+		if (kr != KERN_SUCCESS) {
+			fail("stopper: thread_resume", p->index, -3, kr);
+			break;
+		}
+		atomic_fetch_add(&suspensions, n + 1);
+		atomic_fetch_add(&stops, 1);
+		usleep(rnd(&seed) % 2000);
+	}
+	return NULL;
+}
+
 int main(int argc, char** argv) {
 	int seconds = argc > 1 ? atoi(argv[1]) : 15;
 	int npairs = argc > 2 ? atoi(argv[2]) : 6;
 	int nclients = argc > 3 ? atoi(argv[3]) : 2;
+	world = argc > 4 && !strcmp(argv[4], "world");
 	if (npairs < 1 || npairs > MAXP || nclients < 1 || nclients > MAXC) {
-		fprintf(stderr, "usage: intrstack.sim [seconds] [pairs<=%d] [clients<=%d]\n", MAXP, MAXC);
+		fprintf(stderr, "usage: intrstack.sim [seconds] [pairs<=%d] [clients<=%d] [world]\n", MAXP, MAXC);
 		return 2;
 	}
 	static role_t roles[MAXP][MAXC + 1];
@@ -232,6 +290,9 @@ int main(int argc, char** argv) {
 			pthread_create(&th, NULL, c < nclients ? client : receiver, &roles[i][c]);
 		}
 		pthread_create(&th, NULL, suspender, p);
+		if (world) {
+			pthread_create(&th, NULL, stopper, p);
+		}
 	}
 	// every thread has to move on: a call whose return was lost (or a resume) leaves its thread waiting forever
 	unsigned long last[MAXP][MAXC + 1] = { 0 };
@@ -261,8 +322,8 @@ int main(int argc, char** argv) {
 	}
 	atomic_store(&stop, 1);
 	// the threads aren't joined: a client can be waiting for a reply that its stopped server never sends
-	printf("intrstack: %lu calls, %lu messages, %lu suspensions in %.1f s\n", atomic_load(&calls),
-		atomic_load(&messages), atomic_load(&suspensions), now() - start);
+	printf("intrstack: %lu calls, %lu messages, %lu suspensions, %lu stops in %.1f s\n", atomic_load(&calls),
+		atomic_load(&messages), atomic_load(&suspensions), atomic_load(&stops), now() - start);
 	fflush(stdout);
 	_exit(atomic_load(&failed));
 }
