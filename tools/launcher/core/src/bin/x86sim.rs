@@ -201,7 +201,7 @@ fn leading(c: &str, a: &[String]) -> bool {
         "nfc" => not(&["on", "off", "tap", "log", "clear"]),
         "test" | "xctest" => n >= 2 && not(&["fetch-platform"]) && !f.ends_with(".xctestrun"),
         "start" | "stop" | "restart" | "pause" | "resume" => not(&[]),
-        "wait" => not(&["home", "app"]) && f.parse::<f64>().is_err(),
+        "wait" => not(&["home", "app", "still"]) && f.parse::<f64>().is_err(),
         "screenshot" | "shot" => not(&[]) && !f.to_lowercase().ends_with(".png") && f.parse::<u32>().is_err(),
         "env" => not(&["show", "help"]),
         c if SIMCTL.contains(&c) => n >= 2 || c == "listapps",
@@ -292,6 +292,7 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
             Ok(Done::Code(0))
         }
         "update" => ctl(update::main, a),
+        "wait" if a.first().is_some_and(|f| f == "still") => Ok(Done::Exit(ax::main(with("wait-still", a[1..].to_vec())))),
         "wait" => ctl(ctl::framecheck::main, vec!["wait".into(), a.first().cloned().unwrap_or("home".into()), a.get(1).cloned().unwrap_or("300".into())]),
         "device" => ctl(ctl::device::main, a),
         "runtime" => ctl(ctl::runtime::main, a),

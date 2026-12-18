@@ -142,7 +142,7 @@ fn tools() -> Value {
         // agents: the screen as text and actions on its elements (x86sim_core::ax, host/simax)
         {"name": "snapshot", "description": "The device's screen as text: the accessibility elements of the app(s) in front, SpringBoard (alerts, home screen icons, status bar, Control Center) and web pages (DOM: links, buttons, fields, headings, text). One line per element: @ref role \"label\" value= id= [states] (center x,y in points). Refs stay the same for the same element across snapshots, so act on them (tap ref=@e3). diff=true: only what changed since the last snapshot. all=true: also elements scrolled out of view. json=true: full records (frames, app, layer, window); compact=true: the same, smaller (the most common app / pid / window / layer once at the top, kept only on elements with another one; no oid / key / more; frames in whole points). Text drawn as pixels (Metal / OpenGL / SpriteKit / SceneKit views, games, a web page's canvas) is read by OCR when such a view covers a quarter of the screen and has no elements: role text, tagged [ocr] (json: ocr: true); tap / wait_for find it by its text. ocr=true reads the whole screen and adds any text no element says (images with text, custom-drawn controls).",
          "inputSchema": {"type": "object", "properties": {"phone": phone, "diff": {"type": "boolean"}, "all": {"type": "boolean"}, "json": {"type": "boolean"}, "compact": {"type": "boolean"}, "ocr": {"type": "boolean"}}}},
-        {"name": "tap", "description": "Tap an element and answer with the screen after it settled. target: a ref from the snapshot (@e3), id:<accessibility identifier>, or label text (exact, then prefix, then substring; alerts over the app win); or x and y in points. An element scrolled out of view is scrolled in first. hold_ms >= 500 is a long press.",
+        {"name": "tap", "description": "Tap an element and answer with the screen after it settled. target: a ref from the snapshot (@e3), id:<accessibility identifier>, or label text (a label or identifier exactly, then a label's prefix, then a part of it; alerts over the app win, the status bar comes last; an element with no label only by its identifier); or x and y in points. An element scrolled out of view is scrolled in first. hold_ms >= 500 is a long press.",
          "inputSchema": {"type": "object", "properties": {"phone": phone, "target": {"type": "string"}, "x": {"type": "number"}, "y": {"type": "number"}, "hold_ms": {"type": "integer"}, "after": after}}},
         {"name": "long_press", "description": "Touch and hold an element (target as tap) or a point, ms (default 800): context menus, icon editing.",
          "inputSchema": {"type": "object", "properties": {"phone": phone, "target": {"type": "string"}, "x": {"type": "number"}, "y": {"type": "number"}, "ms": {"type": "integer"}, "after": after}}},
@@ -329,8 +329,22 @@ fn parts_of(a: Answer) -> Vec<Value> {
     }
 }
 
-fn ax_answer(o: ax::Outcome) -> Answer {
-    Answer::Text(o.text(), None)
+fn ax_answer(inst: &instance::Instance, o: ax::Outcome) -> Answer {
+    Answer::Text(outcome_text(inst, &o), None)
+}
+
+/// The `rev` of the screen this session last answered with, per device
+static LAST_REV: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, String>>> = std::sync::LazyLock::new(Default::default);
+
+/// Records `snap` as the screen this session last answered with on `inst`; true when its `rev` was that already
+fn seen(inst: &instance::Instance, snap: &ax::Snapshot) -> bool {
+    !snap.rev.is_empty() && LAST_REV.lock().unwrap_or_else(|e| e.into_inner()).insert(inst.dir.clone(), snap.rev.clone()).as_deref() == Some(&snap.rev)
+}
+
+/// An action's answer for this session: the screen after it, or one line when it is the screen this session last
+/// answered with on that device (the same `rev`)
+pub(crate) fn outcome_text(inst: &instance::Instance, o: &ax::Outcome) -> String {
+    o.text_as(o.screen.as_ref().is_some_and(|s| seen(inst, s)))
 }
 
 /// app_launch's env: an object of strings (a number or bool is taken as its text)
@@ -569,7 +583,7 @@ fn call_json(name: &str, a: &Value) -> anyhow::Result<Answer> {
         "app_launch" => {
             let args: Vec<String> = a["args"].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
             let env = launch_env(&a["env"])?;
-            return Ok(ax_answer(ax::launch_env(&inst, a["bundle_id"].as_str().unwrap_or(""), &args, &env, after)?));
+            return Ok(ax_answer(&inst, ax::launch_env(&inst, a["bundle_id"].as_str().unwrap_or(""), &args, &env, after)?));
         }
         "app_list" => json!({"phone": inst.name, "answer": apps::list(&inst)?}),
         "sim_restart" => json!({"phone": inst.name, "restarting": true, "pid": sim::restart(&device)?}),
@@ -731,6 +745,7 @@ fn call_json(name: &str, a: &Value) -> anyhow::Result<Answer> {
         "snapshot" => {
             let prev = ax::last(&inst);
             let snap = ax::snapshot(&inst, ax::SnapOpts { all: a["all"].as_bool().unwrap_or(false), ocr: a["ocr"].as_bool().unwrap_or(false), ..Default::default() })?;
+            seen(&inst, &snap);
             let text = match (a["diff"].as_bool().unwrap_or(false), prev) {
                 (true, Some(p)) => snap.diff(&p),
                 _ => snap.text(),
@@ -750,31 +765,31 @@ fn call_json(name: &str, a: &Value) -> anyhow::Result<Answer> {
                 (None, Some(x), Some(y)) => format!("{x} {y}"),
                 _ => anyhow::bail!("target (a ref, id:..., or text) or x and y required"),
             };
-            return Ok(ax_answer(ax::tap(&inst, &target, hold, after)?));
+            return Ok(ax_answer(&inst, ax::tap(&inst, &target, hold, after)?));
         }
         "type" => {
             // a target is tapped, then the text waits for it to have the focus (x86sim_core::axact)
             let o = x86sim_core::axact::type_into(&inst, a["target"].as_str(), a["text"].as_str().unwrap_or(""), a["clear"].as_bool().unwrap_or(false), a["submit"].as_bool().unwrap_or(false), a["keys"].as_bool().unwrap_or(false), after)?;
-            return Ok(ax_answer(o));
+            return Ok(ax_answer(&inst, o));
         }
         "key" => {
             let act = ax::KeyAction::parse(a["action"].as_str(), a["hold_ms"].as_u64())?;
-            return Ok(ax_answer(ax::key(&inst, a["key"].as_str().unwrap_or(""), act, after)?));
+            return Ok(ax_answer(&inst, ax::key(&inst, a["key"].as_str().unwrap_or(""), act, after)?));
         }
         "scroll" => {
             let o = ax::scroll(&inst, a["direction"].as_str().unwrap_or("down"), a["amount"].as_f64().unwrap_or(0.5), a["target"].as_str(), after)?;
-            return Ok(ax_answer(o));
+            return Ok(ax_answer(&inst, o));
         }
         "scroll_to" => {
             let o = ax::scroll_to(&inst, a["target"].as_str().unwrap_or(""), a["direction"].as_str().unwrap_or("down"), a["max_steps"].as_u64().unwrap_or(10) as u32, after)?;
-            return Ok(ax_answer(o));
+            return Ok(ax_answer(&inst, o));
         }
         "swipe" => {
             let o = match (a["x1"].as_f64(), a["y1"].as_f64(), a["x2"].as_f64(), a["y2"].as_f64()) {
                 (Some(x1), Some(y1), Some(x2), Some(y2)) => ax::swipe(&inst, (x1, y1), (x2, y2), a["ms"].as_u64().unwrap_or(250), after)?,
                 _ => ax::swipe_dir(&inst, a["direction"].as_str().unwrap_or("up"), after)?,
             };
-            return Ok(ax_answer(o));
+            return Ok(ax_answer(&inst, o));
         }
         "pinch" => {
             let r1 = a["radius"].as_f64().unwrap_or(60.0);
@@ -786,16 +801,20 @@ fn call_json(name: &str, a: &Value) -> anyhow::Result<Answer> {
             };
             let at = a["x"].as_f64().zip(a["y"].as_f64());
             let o = ax::pinch(&inst, a["target"].as_str(), at, (r1, r2), a["rotate"].as_f64().unwrap_or(0.0), a["ms"].as_u64().unwrap_or(500).min(10_000), after)?;
-            return Ok(ax_answer(o));
+            return Ok(ax_answer(&inst, o));
         }
         "wait_for" => {
             let t = std::time::Duration::from_secs_f64(a["timeout"].as_f64().unwrap_or(20.0).clamp(0.1, 600.0));
-            return Ok(ax_answer(ax::wait_for(&inst, a["target"].as_str().unwrap_or(""), a["gone"].as_bool().unwrap_or(false), t)?));
+            let o = ax::wait_for(&inst, a["target"].as_str().unwrap_or(""), a["gone"].as_bool().unwrap_or(false), t)?;
+            if let Some(s) = &o.screen {
+                seen(&inst, s);
+            }
+            return Ok(Answer::Text(o.text(), None));
         }
-        "sim_keyboard" => return Ok(ax_answer(ax::keyboard(&inst, a["keyboard"].as_str().unwrap_or("status"), a["action"].as_str().unwrap_or("toggle"), after)?)),
-        "press" => return Ok(ax_answer(ax::press(&inst, a["button"].as_str().unwrap_or("home"), a["ms"].as_u64().unwrap_or(100), after)?)),
-        "open_url" => return Ok(ax_answer(ax::open_url(&inst, a["url"].as_str().unwrap_or(""), after)?)),
-        "app_terminate" => return Ok(ax_answer(ax::terminate(&inst, a["bundle_id"].as_str().unwrap_or(""), after)?)),
+        "sim_keyboard" => return Ok(ax_answer(&inst, ax::keyboard(&inst, a["keyboard"].as_str().unwrap_or("status"), a["action"].as_str().unwrap_or("toggle"), after)?)),
+        "press" => return Ok(ax_answer(&inst, ax::press(&inst, a["button"].as_str().unwrap_or("home"), a["ms"].as_u64().unwrap_or(100), after)?)),
+        "open_url" => return Ok(ax_answer(&inst, ax::open_url(&inst, a["url"].as_str().unwrap_or(""), after)?)),
+        "app_terminate" => return Ok(ax_answer(&inst, ax::terminate(&inst, a["bundle_id"].as_str().unwrap_or(""), after)?)),
         "screenshot" => {
             let div = a["scale"].as_u64().map(|s| s as u32).unwrap_or(inst.scale.round().max(1.0) as u32);
             let jpeg = match a["format"].as_str().unwrap_or("png") {
@@ -858,6 +877,7 @@ fn call_json(name: &str, a: &Value) -> anyhow::Result<Answer> {
             }
             if let Some(m) = marks {
                 let (png, w, h, n, snap) = x86sim_core::marks::marked(&inst, m, div, a["ocr"].as_bool().unwrap_or(false))?;
+                seen(&inst, &snap);
                 return save(&png, format!("{} screen, {w}x{h} px, {n} marks{note}\n{}", inst.name, snap.text()));
             }
             let region = match a["region"].as_array() {

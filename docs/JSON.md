@@ -170,6 +170,7 @@ What an action (tap, type, scroll ...) answers: `--json` on the command line
 | `diff` | string | optional |  |
 | `schema` | 1 | always | the layout version of this JSON |
 | `screen` | Snapshot | optional | the screen after it settled (None when the action asked for none) |
+| `settle` | Settled | optional | how the wait for a still screen before `screen` ended (None when the action asked for no screen) |
 
 `El`
 
@@ -218,6 +219,16 @@ What OCR did for a snapshot
 | `ms` | integer | always | how long reading the frame took (also when the answer came from the cache of that frame) |
 | `screen` | boolean | optional | the whole screen was read (snapshot ocr=true), else only views with no elements |
 | `views` | [string] | optional | the views read: class and frame |
+
+`Settled`
+
+How a wait for a still screen ended (settle, settle_since; an action's `settle`)
+
+| field | type | present | meaning |
+|---|---|---|---|
+| `moved` | boolean | always | the screen moved during the wait (more than a text caret, the clock or a spinner: ring::Sample) |
+| `ms` | integer | always | how long the wait took (an action's: until its screen was read) |
+| `still` | boolean | always | false: it was still moving when the wait ran out (a video, a game, an endless animation) |
 
 `Snapshot`
 
