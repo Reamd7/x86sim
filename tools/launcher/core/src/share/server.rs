@@ -275,6 +275,46 @@ pub(super) fn error(s: &mut TcpStream, code: u16, e: impl std::fmt::Display) {
     json_resp(s, code, &json!({"error": e.to_string()}));
 }
 
+/// The hub's Start: a device started here is the hub's (its lease runs while its screen is watched, hub tick)
+pub(super) fn start_phone(inst: &Instance) -> anyhow::Result<Value> {
+    let off = !crate::limits::running_devices().contains_key(&crate::devlife::realpath(&inst.dir).display().to_string());
+    crate::sim::start_as(&inst.dir, 0, &crate::queue::Who::hub()).and_then(|pid| {
+        if off {
+            crate::queue::started(&inst.dir, crate::queue::Who::hub())?;
+        }
+        Ok(json!({"starting": true, "pid": pid}))
+    })
+}
+
+/// The hub's Stop: a stop waits for the phone to go down, so it runs on its own and this answers at once
+pub(super) fn stop_phone(inst: &Instance) -> Value {
+    let dir = inst.dir.clone();
+    std::thread::spawn(move || {
+        let _ = crate::sim::stop(&dir);
+    });
+    json!({"stopping": true})
+}
+
+/// A stream's width (rounded to 16), quality and frame rate from a request's `w`, `q`, `fps`
+pub(super) fn stream_params(q: &HashMap<String, String>) -> (u32, u8, u32) {
+    let width = q.get("w").and_then(|v| v.parse::<u32>().ok()).unwrap_or(720).clamp(160, 2048) / 16 * 16;
+    let quality = q.get("q").and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).min(2);
+    let fps = q.get("fps").and_then(|v| v.parse::<u32>().ok()).unwrap_or(30).clamp(5, 60);
+    (width, quality, fps)
+}
+
+/// Answers a WebSocket handshake (the first subprotocol the client offers, if any): false when it was no handshake
+/// (a 400 sent) or the socket broke
+pub(super) fn upgrade(s: &mut TcpStream, req: &Req) -> bool {
+    let Some(key) = req.headers.get("sec-websocket-key") else {
+        error(s, 400, "not a websocket");
+        return false;
+    };
+    let proto = req.headers.get("sec-websocket-protocol").and_then(|p| p.split(',').next()).map(|p| format!("Sec-WebSocket-Protocol: {}\r\n", p.trim())).unwrap_or_default();
+    let resp = format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n{proto}\r\n", ws::accept_key(key));
+    s.write_all(resp.as_bytes()).is_ok()
+}
+
 /// `{"error": …}` with `code` when `r` failed
 fn result(s: &mut TcpStream, r: anyhow::Result<Value>, code: u16) {
     match r {
@@ -284,7 +324,7 @@ fn result(s: &mut TcpStream, r: anyhow::Result<Value>, code: u16) {
 }
 
 /// The device `id`, or a 404 sent
-fn device(s: &mut TcpStream, id: &str) -> Option<Instance> {
+pub(super) fn device(s: &mut TcpStream, id: &str) -> Option<Instance> {
     let i = instance::find(id);
     if i.is_none() {
         error(s, 404, "no such device");
@@ -795,7 +835,7 @@ impl Server {
     }
 
     /// A link for one device also shows its partner in its phone's active pair (a watch beside its iPhone)
-    fn visible(&self, g: &Grant, id: &str) -> bool {
+    pub(super) fn visible(&self, g: &Grant, id: &str) -> bool {
         g.phone.as_deref().is_none_or(|p| p == id || self.partner(p).as_deref() == Some(id))
     }
 
@@ -894,6 +934,8 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
             return respond(&mut s, 200, "text/html; charset=utf-8", &extra, web_file("/index.html").map(|f| f.1).unwrap_or_default());
         }
         "/favicon.ico" => return respond(&mut s, 204, "image/x-icon", &[], b""),
+        // a device hub's readiness (devicehub.rs): the server answers, nothing more
+        "/readyz" => return respond(&mut s, 200, "text/plain", &[], b"ok"),
         _ => {}
     }
     // the page's other files (no data in them: the token check comes with the API / socket); the big ones gzip-
@@ -931,6 +973,15 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
     // Web Inspector (inspect.rs): its pages, frontend files and sockets, control role only
     if super::inspect::wants(&p) {
         return super::inspect::handle(s, req, g);
+    }
+    // Expo's device hub's routes for the phones (devicehub.rs: T3 Code's Device panel); a bearer token stands for our
+    // header on a POST there
+    if super::devicehub::wants(&p) {
+        return super::devicehub::handle(srv, s, req, g);
+    }
+    // serve-sim's helper routes for viewers made for it (servesim.rs): GET only
+    if let ["vendor", "serve-sim", rest @ ..] = p.trim_matches('/').split('/').collect::<Vec<_>>().as_slice() {
+        return super::servesim::handle(s, &req, &g, rest, |id| srv.visible(&g, id));
     }
     // a page elsewhere can't post here: state changes need our header (a cross-origin request with it is preflighted
     // and refused) or a WebSocket from our own origin
@@ -1141,24 +1192,8 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
         ("POST", ["api", "phones", id, act]) if control && srv.visible(&g, id) => {
             let Some(inst) = device(&mut s, id) else { return };
             let r = match *act {
-                // a device started here is the hub's: its lease runs while its screen is watched (hub tick)
-                "start" => {
-                    let off = !crate::limits::running_devices().contains_key(&crate::devlife::realpath(&inst.dir).display().to_string());
-                    crate::sim::start_as(&inst.dir, 0, &crate::queue::Who::hub()).and_then(|pid| {
-                        if off {
-                            crate::queue::started(&inst.dir, crate::queue::Who::hub())?;
-                        }
-                        Ok(json!({"starting": true, "pid": pid}))
-                    })
-                }
-                "stop" => {
-                    // a stop waits for the phone to go down: answer at once
-                    let dir = inst.dir.clone();
-                    std::thread::spawn(move || {
-                        let _ = crate::sim::stop(&dir);
-                    });
-                    Ok(json!({"stopping": true}))
-                }
+                "start" => start_phone(&inst),
+                "stop" => Ok(stop_phone(&inst)),
                 "pause" => crate::pause::pause(&inst).map(|_| json!({"paused": true})),
                 "resume" => crate::pause::resume(&inst).map(|_| json!({"paused": false})),
                 _ => Err(anyhow::anyhow!("unknown action")),
@@ -1297,9 +1332,7 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
             if !socket_origin_ok(&req) {
                 return error(&mut s, 403, "cross-origin socket");
             }
-            let Some(key) = req.headers.get("sec-websocket-key") else { return error(&mut s, 400, "not a websocket") };
-            let resp = format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n", ws::accept_key(key));
-            if s.write_all(resp.as_bytes()).is_err() {
+            if !upgrade(&mut s, &req) {
                 return;
             }
             session(srv, s, inst, g, &req.query);
@@ -1404,9 +1437,7 @@ fn device_limits(inst: &instance::Instance, owner: bool) -> Value {
 /// One viewer's socket: video out (from the shared stream), input in (control role only), phone state changes out
 fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMap<String, String>) {
     let codec = if q.get("codec").map(String::as_str) == Some("jpeg") { Codec::Jpeg } else { Codec::H264 };
-    let width = q.get("w").and_then(|v| v.parse::<u32>().ok()).unwrap_or(720).clamp(160, 2048) / 16 * 16;
-    let quality = q.get("q").and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).min(2);
-    let fps = q.get("fps").and_then(|v| v.parse::<u32>().ok()).unwrap_or(30).clamp(5, 60);
+    let (width, quality, fps) = stream_params(q);
     // a two-screen phone drawn in 3D (duo3d.js): both screens, the inner one as kind 1 / 2, the outer one as
     // video::OUTER + 1 / 2, each at its own width (`w`, `w2`). Only with Apple's model (devicemodel.rs): without it
     // the page draws the phone flat, the screen shown (the hello's model3d tells it)
@@ -1565,8 +1596,9 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
     let _ = writer.join();
 }
 
-/// Input from a browser to the phone (the launcher viewer's rules: touches upright, turned to the panel; the edge rule)
-struct Input {
+/// Input from a browser to the phone (the launcher viewer's rules: touches upright, turned to the panel; the edge rule);
+/// also the input sockets of the device hub (devicehub.rs) and serve-sim (servesim.rs)
+pub(super) struct Input {
     inst: Instance,
     hid: Hid,
     orient: u32,
@@ -1578,7 +1610,7 @@ struct Input {
 const BUTTONS: [&str; 14] = ["home", "lock", "side", "volup", "voldown", "siri", "action", "wallet", "playpause", "tv", "select", "menu", "back", "mute"];
 
 impl Input {
-    fn new(inst: &Instance) -> Input {
+    pub(super) fn new(inst: &Instance) -> Input {
         let mut i = Input { inst: inst.clone(), hid: Hid::new(&inst.sock), orient: 0, size: inst.screen, down_buttons: vec![], down_keys: vec![] };
         i.aim();
         i
@@ -1609,7 +1641,7 @@ impl Input {
     }
 
     /// lets go of anything held when the viewer goes away (a closed tab must not leave a button pressed)
-    fn release(&mut self) {
+    pub(super) fn release(&mut self) {
         for b in std::mem::take(&mut self.down_buttons) {
             self.hid.button(&b, false);
         }
@@ -1618,7 +1650,7 @@ impl Input {
         }
     }
 
-    fn handle(&mut self, v: &Value) -> Result<(), String> {
+    pub(super) fn handle(&mut self, v: &Value) -> Result<(), String> {
         let f = |k: &str| v[k].as_f64().unwrap_or(0.0) as f32;
         let phase = |v: &Value| -> Result<&'static str, String> {
             match v["p"].as_str() {
@@ -1724,6 +1756,11 @@ impl Input {
                 self.hid.send(&line);
             }
             "rotate" => self.hid.rotate(v["dir"].as_str() == Some("left")),
+            // a device orientation by name (hid::ORIENTATIONS), as Device > Orientation sets it; servesim.rs
+            "orientation" => {
+                let o = hid::orientation_name(v["o"].as_str().unwrap_or("")).ok_or("o: portrait, portraitUpsideDown, landscapeLeft, landscapeRight, faceUp or faceDown")?;
+                self.hid.orientation(o);
+            }
             "shake" => self.hid.shake(),
             "hinge" => {
                 self.inst.inner.as_ref().ok_or("this device has one screen")?;
@@ -1822,6 +1859,40 @@ mod tests {
         let mut out = String::new();
         c.read_to_string(&mut out).unwrap();
         out.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0)
+    }
+
+    /// Expo's device hub's routes (devicehub.rs): behind the tokens; a POST there takes a bearer token instead of our
+    /// header, never a token in the URL alone
+    #[test]
+    fn device_hub_routes() {
+        let (srv, port) = test_server();
+        let (main, view) = (srv.state().control_token, srv.state().view_token);
+        // as a tunnel's request (never the local owner), without our X-X86sim header
+        let raw = |method: &str, path: &str, token: Option<&str>, body: &str| -> (u16, String) {
+            let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
+            write!(c, "{method} {path} HTTP/1.1\r\nHost: box.tail.ts.net\r\nX-Forwarded-For: 100.64.0.9\r\n{auth}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            let mut out = String::new();
+            c.read_to_string(&mut out).unwrap();
+            let (head, b) = out.split_once("\r\n\r\n").unwrap_or((&out, ""));
+            (head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0), b.to_string())
+        };
+        let json = |b: &str| serde_json::from_str::<Value>(b).unwrap_or(Value::Null);
+        assert_eq!(raw("GET", "/readyz", None, ""), (200, "ok".to_string()));
+        assert_eq!(raw("GET", "/api/devices", None, "").0, 401);
+        let (code, b) = raw("GET", "/api/devices", Some(&view), "");
+        assert_eq!(code, 200);
+        let v = json(&b);
+        assert!(v["simulators"].is_array() && v["emulators"] == json!([]), "{v}");
+        let (code, b) = raw("POST", "/vendor/serve-sim/grid/api/start", Some(&main), r#"{"udid":"00000000-0000-0000-0000-000000000000"}"#);
+        assert_eq!((code, json(&b)["ok"].clone()), (200, json!(false)), "{b}");
+        // starting a phone is a control link's
+        let (code, b) = raw("POST", "/api/devices/boot", Some(&view), r#"{"platform":"ios","id":"x"}"#);
+        assert_eq!(code, 200);
+        assert!(json(&b)["error"].as_str().is_some_and(|e| e.contains("watch")), "{b}");
+        assert_eq!(raw("POST", &format!("/vendor/serve-sim/grid/api/start?t={main}"), None, r#"{"udid":"x"}"#).0, 403);
+        assert_eq!(raw("GET", "/vendor/serve-sim/helper/nope/stream.avcc", Some(&main), "").0, 404);
+        assert_eq!(raw("GET", "/vendor/serve-sim/helper/ws?device=nope", Some(&main), "").0, 404);
     }
 
     #[test]

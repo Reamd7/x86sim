@@ -2,7 +2,7 @@
 //! a leading device name, $X86SIM_DEVICE, else the configured one), take cli/lib/config.sh's settings into the
 //! environment, and run in this process: the ctl tools, the agent commands (ax), pool, dev, account, devapp, the test
 //! engine (core xctest/), the hub (serve). `x86sim ctl|aot|mcp` are the tools that were programs of their own; they
-//! run as those did. make and repos.sh are exec'd.
+//! run as those did. make is exec'd (`build`, but for `build arm64jit`).
 #![recursion_limit = "512"]
 #[path = "ax_parts/mod.rs"]
 mod ax;
@@ -200,8 +200,8 @@ fn leading(c: &str, a: &[String]) -> bool {
         "arkit" => not(&["on", "off"]),
         "nfc" => not(&["on", "off", "tap", "log", "clear"]),
         "test" | "xctest" => n >= 2 && not(&["fetch-platform"]) && !f.ends_with(".xctestrun"),
-        "start" | "stop" | "restart" | "pause" | "resume" => not(&[]),
-        "wait" => not(&["home", "app"]) && f.parse::<f64>().is_err(),
+        "start" | "stop" | "restart" | "pause" | "resume" | "recover" => not(&[]),
+        "wait" => not(&["home", "app", "still"]) && f.parse::<f64>().is_err(),
         "screenshot" | "shot" => not(&[]) && !f.to_lowercase().ends_with(".png") && f.parse::<u32>().is_err(),
         "env" => not(&["show", "help"]),
         c if SIMCTL.contains(&c) => n >= 2 || c == "listapps",
@@ -292,6 +292,7 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
             Ok(Done::Code(0))
         }
         "update" => ctl(update::main, a),
+        "wait" if a.first().is_some_and(|f| f == "still") => Ok(Done::Exit(ax::main(with("wait-still", a[1..].to_vec())))),
         "wait" => ctl(ctl::framecheck::main, vec!["wait".into(), a.first().cloned().unwrap_or("home".into()), a.get(1).cloned().unwrap_or("300".into())]),
         "device" => ctl(ctl::device::main, a),
         "runtime" => ctl(ctl::runtime::main, a),
@@ -361,7 +362,7 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
             Some("set" | "device" | "check" | "gate" | "release" | "status" | "park" | "unpark" | "keep" | "front" | "cancel") => ctl(ctl::limits::main, a),
             _ => ctl(ctl::limits::main, with("status", a)),
         },
-        "start" | "stop" | "restart" | "pause" | "resume" => sim(c, &a, picked),
+        "start" | "stop" | "restart" | "pause" | "resume" | "recover" => sim(c, &a, picked),
         "pool" => Ok(Done::Exit(pool::main(a))),
         c if SETTINGS.contains(&c) => {
             // erase / clone destroy or copy a whole device: only one named here, never the configured default
@@ -389,6 +390,10 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
         "pair" | "unpair" | "pair_activate" | "pair_set" => ctl(ctl::pairs::main, with(c, a)),
         "list" if a.first().is_some_and(|w| w == "pairs") => ctl(ctl::pairs::main, with("list", a[1..].to_vec())),
         "list" => bail!(exit::fail(2, "x86sim list: only \"list pairs\" (devices: x86sim device list)")),
+        "build" if a.first().is_some_and(|w| w == "arm64jit") => {
+            x86sim_core::arm64jit::install()?;
+            Ok(Done::Code(0))
+        }
         "build" => exec({
             let mut m = Command::new("make");
             m.arg("-C").arg(aot::repo_root()).args(a);
@@ -397,11 +402,8 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
         "dev" => Ok(Done::Exit(dev::main(a))),
         "account" => Ok(Done::Exit(account::main(a))),
         "devapp" => Ok(Done::Exit(devapp::main(a))),
-        "repos" | "upstream-sync" => exec({
-            let mut r = Command::new(aot::repo_root().join("cli/libexec/repos.sh"));
-            r.args(if c == "upstream-sync" { with(c, a) } else { a });
-            r
-        }),
+        "repos" => Ok(Done::Code(x86sim_core::repos::main(&a))),
+        "upstream-sync" => Ok(Done::Code(x86sim_core::repos::main(&with(c, a)))),
         _ => {
             eprint!("x86sim: unknown command {c}\n{HELP}");
             Ok(Done::Code(2))
@@ -422,14 +424,20 @@ fn name_process(tool: &str) {
     unsafe { libc::prctl(libc::PR_SET_NAME, name.as_ptr()) };
 }
 
-/// start [--wait S] / stop / restart / pause / resume the device (core sim.rs, pause.rs; a boot obeys the host limits)
+/// start [--wait S] / stop / restart / pause / resume / recover [--service S] [--wait S] the device (core sim.rs,
+/// pause.rs, recover.rs; a boot obeys the host limits)
 fn sim(c: &str, a: &[String], picked: bool) -> Result<Done> {
     let dev = devlife::configured_device();
-    let mut wait = 0;
+    let mut wait = if c == "recover" { 120 } else { 0 };
+    let mut service = None;
     let mut it = a.iter();
     while let Some(x) = it.next() {
         match x.as_str() {
-            "--wait" if c == "start" => wait = it.next().and_then(|s| s.parse().ok()).context("--wait SECONDS")?,
+            "--wait" if c == "start" || c == "recover" => wait = it.next().and_then(|s| s.parse().ok()).context("--wait SECONDS")?,
+            "--service" if c == "recover" => {
+                let s = it.next().context("--service auto|backboardd|springboard")?;
+                service = if s == "auto" { None } else { Some(x86sim_core::recover::Service::parse(s).with_context(|| format!("--service auto|backboardd|springboard, not {s:?}"))?) };
+            }
             // a leading NAME that is a device was taken already (`leading`); stop also reaches a phone that runs on from
             // a folder that is no device (a half-made pool clone: nothing else could stop it, #293)
             x if !x.starts_with('-') && !picked => {
@@ -461,6 +469,18 @@ fn sim(c: &str, a: &[String], picked: bool) -> Result<Done> {
         "resume" => {
             let inst = instance::load(&dev);
             println!("{}", if x86sim_core::pause::resume(&inst)? { "resumed" } else { "not paused" });
+        }
+        "recover" => {
+            let r = x86sim_core::recover::recover(&instance::load(&dev), service, std::time::Duration::from_secs(wait.clamp(10, 900)))?;
+            match &r.restarted {
+                Some(job) => println!(
+                    "{job} restarted ({}; {}): back in {:.1} s",
+                    r.why,
+                    if r.via.as_deref() == Some("pid") { "ended by its pid: its launchctl did not answer" } else { "launchctl kickstart -k" },
+                    r.back_in_ms as f64 / 1000.0
+                ),
+                None => println!("{}: {}", r.phone, r.why),
+            }
         }
         _ => println!("restarting (pid {})", x86sim_core::sim::restart(&dev)?),
     }

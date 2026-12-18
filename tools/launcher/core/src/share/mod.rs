@@ -8,6 +8,7 @@ pub mod audio;
 /// the Accessibility Inspector's routes (/api/phones/<id>/ax/...)
 pub mod axapi;
 pub mod device;
+pub mod devicehub;
 pub mod hub;
 /// the owner signed in by a tunnel (Cloudflare Access; Tailscale is server.rs tailnet_owner)
 pub mod identity;
@@ -17,6 +18,7 @@ pub mod inspect;
 pub mod mcphttp;
 pub mod netapi;
 pub mod server;
+pub mod servesim;
 pub mod tunnel;
 pub mod video;
 pub mod ws;

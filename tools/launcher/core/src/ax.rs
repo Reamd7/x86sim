@@ -84,9 +84,14 @@ pub struct El {
     pub focused: bool,
     #[serde(skip_serializing_if = "is_false", default)]
     pub offscreen: bool,
-    /// under another app's window (iPadOS windowed apps / Stage Manager): not visible, a touch there hits that window
+    /// out of a finger's reach (XCUITest: not hittable): UIKit's hit test at its point finds another view of its app
+    /// in front of it (an overlay, a sheet that is not modal), or it is under another app's window (iPadOS windowed
+    /// apps / Stage Manager). A touch at its point lands on what covers it
     #[serde(skip_serializing_if = "is_false", default)]
     pub covered: bool,
+    /// the view of its own app a touch at its point lands on (class name; simax `under`)
+    #[serde(skip)]
+    pub under: Option<String>,
     #[serde(skip_serializing_if = "is_false", default)]
     pub web: bool,
     /// the app (bundle id) whose process draws it
@@ -124,13 +129,15 @@ pub struct El {
     #[serde(skip_serializing_if = "is_false", default)]
     pub empty: bool,
     /// where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a
-    /// Form, whose label a touch does not flip)
+    /// Form, whose label a touch does not flip), else the app's accessibilityActivationPoint when it set one (a
+    /// slider's thumb), where VoiceOver and XCUITest touch, else the centre of the part that shows when a list around
+    /// it cuts it (a row half scrolled past the list's edge)
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub hit: Option<[f64; 2]>,
 }
 
 impl El {
-    /// Where a tap goes: the control inside the element when simax named one (`hit`), else the visible centre
+    /// Where a tap goes: simax's `hit` (the switch inside a row, the app's activation point), else the visible centre
     pub fn tap_point(&self, screen: (f64, f64)) -> (f64, f64) {
         self.hit.map(|[x, y]| (x, y)).unwrap_or_else(|| self.center(screen))
     }
@@ -176,7 +183,8 @@ impl El {
                 s += &format!(" [{f}]");
             }
         }
-        let (cx, cy) = self.center(screen);
+        // the point a tap goes to
+        let (cx, cy) = self.tap_point(screen);
         s += &format!(" ({:.0},{:.0})", cx, cy);
         s
     }
@@ -184,6 +192,14 @@ impl El {
     /// `@e3 button "General"`: how actions name the element they acted on
     pub fn brief(&self) -> String {
         format!("@{} {} {}", self.r, self.role, self.label.as_deref().map(quote).unwrap_or_default())
+    }
+
+    /// Why a touch cannot reach it (it is `covered`), and what to do: `front` is the app in front
+    pub fn covered_why(&self, front: &str) -> String {
+        match &self.under {
+            Some(v) => format!("@{} is covered by a view in front of it ({v}): a touch there lands on that view; close or move what covers it first", self.r),
+            None => format!("@{} is under {front}'s window: bring {} to the front first (tap a part of its window that shows, or its icon in the dock)", self.r, self.app),
+        }
     }
 }
 
@@ -224,6 +240,10 @@ pub struct Snapshot {
     /// processes on screen that did not answer in time (busy main thread)
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub busy: Vec<String>,
+    /// the apps among them that answered "busy" (their main thread is at work; not SpringBoard or a wallpaper):
+    /// an action's answer asks again while there are any (outcome)
+    #[serde(skip)]
+    pub busy_apps: Vec<String>,
     /// the front app's interface orientation as a turn of the panel (0 portrait, 90, 180, 270): `screen` and points
     /// given to tap / swipe are in it
     #[serde(skip_serializing_if = "is_zero", default)]
@@ -663,7 +683,9 @@ fn save_refs(inst: &Instance, st: &RefState) {
 /// Gives each element of `cur` the ref it had in `prev` when it is the same element:
 /// 1. the same key in the same process (simax's `key`: a DOM node's identity, a cell's index path; a cell's element
 ///    also needs its label, identifier or object to be the same, else the rows moved), or the same object (pid + oid)
-///    still with the same role and label or id;
+///    still with the same role and label or id. A web view is such an object (its oid is the WKWebView, while a DOM
+///    item's oid without a key is only its place in the walk), and stays the same element while it shows the same
+///    page (title and URL: an untitled page has no label to be found by);
 /// 2. else the only previous element of the same app with the same role and id, else the nearest one with the same
 ///    role and label (recreated cells, a relaunched app). Two keyed elements of one process with different keys are
 ///    different elements: they never trade refs on a label they share ("by", "|" on every row of a web page) unless
@@ -674,17 +696,20 @@ fn assign_refs(cur: &mut [El], prev: &[El], next: &mut u32) {
     let mut used: HashSet<String> = HashSet::new();
     let key_obj = |e: &El| format!("{}|{}", e.pid, e.oid);
     let key_key = |e: &El| e.key.as_ref().map(|k| format!("{}|{}|{}", e.pid, e.role, k));
-    let by_obj: HashMap<String, &El> = prev.iter().filter(|e| !e.web).map(|e| (key_obj(e), e)).collect();
+    // an object of its own: a native view's element, or a web view (not the DOM items read through it)
+    let own_object = |e: &El| !e.web || e.role == "webview";
+    let by_obj: HashMap<String, &El> = prev.iter().filter(|e| own_object(e)).map(|e| (key_obj(e), e)).collect();
     let by_key: HashMap<String, &El> = prev.iter().filter_map(|e| key_key(e).map(|k| (k, e))).collect();
     let mut pending = Vec::new();
     for (i, e) in cur.iter_mut().enumerate() {
-        let same_content = |p: &El| p.label == e.label || (p.id.is_some() && p.id == e.id);
+        // a web view's content is its page: another URL is another page, also when neither has a title
+        let same_content = |p: &El| (p.label == e.label || (p.id.is_some() && p.id == e.id)) && (e.role != "webview" || p.value == e.value);
         let hit = match key_key(e).and_then(|k| by_key.get(&k).copied()) {
             // a DOM node is itself whatever it says now; a cell's row only while it shows the same thing
             Some(p) if p.web == e.web && (e.web || same_content(p) || p.oid == e.oid) => Some(p),
             Some(_) => None,
             None => match by_obj.get(&key_obj(e)) {
-                Some(p) if !e.web && p.role == e.role && same_content(p) && (p.key.is_none() || e.key.is_none() || p.key == e.key) => Some(*p),
+                Some(p) if own_object(e) && p.web == e.web && p.role == e.role && same_content(p) && (p.key.is_none() || e.key.is_none() || p.key == e.key) => Some(*p),
                 _ => None,
             },
         };
@@ -711,6 +736,8 @@ fn assign_refs(cur: &mut [El], prev: &[El], next: &mut u32) {
         let free: Vec<&El> = prev
             .iter()
             .filter(|p| !used.contains(&p.r) && p.app == e.app && p.role == e.role && p.web == e.web)
+            // a web view that shows another page (another URL under the same title) is not the one it was
+            .filter(|p| e.role != "webview" || p.value == e.value)
             .filter(|p| p.key.is_none() || e.key.is_none() || p.pid != e.pid || (count(prev, p) == 1 && count(cur, e) == 1))
             .collect();
         let r = e.id.as_ref().and_then(|id| unique(free.iter().copied().filter(|p| p.id.as_ref() == Some(id)).collect())).or_else(|| {
@@ -878,22 +905,26 @@ struct Geometry {
     /// the panel's turn as mounted (an inner screen's nativeRotation) and its framebuffer size in points
     native: u32,
     fb: (f64, f64),
+    /// the panel in use, upright, in points
+    panel: (f64, f64),
 }
 
 impl Geometry {
     fn of(inst: &Instance) -> Geometry {
         let sc = inst.scale.max(1.0) as f64;
+        let panel = panel(inst).1;
         match &inst.inner {
-            Some(d) if inst.inner_active() => Geometry { display: Some(format!("x86Sim-display-{}", d.id)), native: d.rotation, fb: (d.size.0 as f64 / sc, d.size.1 as f64 / sc) },
-            Some(_) => Geometry { display: Some("x86Sim-main-display".into()), native: 0, fb: panel(inst).1 },
-            None => Geometry { display: None, native: 0, fb: panel(inst).1 },
+            Some(d) if inst.inner_active() => Geometry { display: Some(format!("x86Sim-display-{}", d.id)), native: d.rotation, fb: (d.size.0 as f64 / sc, d.size.1 as f64 / sc), panel },
+            Some(_) => Geometry { display: Some("x86Sim-main-display".into()), native: 0, fb: panel, panel },
+            None => Geometry { display: None, native: 0, fb: panel, panel },
         }
     }
 
-    /// The space of a window (or of a process's primary window: the same keys at the top of its answer), None when it
-    /// is on another display than the one in use. Its turn comes from where the screen's coordinate space puts the
-    /// unit x vector in the screen's fixed space (`fixed`), else from the interface orientation (older readers).
-    fn space(&self, w: &Value) -> Option<Space> {
+    /// The space of a window (or of a process's primary window: the same keys at the top of its answer) in its own
+    /// points, None when it is on another display than the one in use. Its turn comes from where the screen's
+    /// coordinate space puts the unit x vector in the screen's fixed space (`fixed`), else from the interface
+    /// orientation (older readers).
+    fn own_space(&self, w: &Value) -> Option<Space> {
         if let (Some(want), Some(d)) = (&self.display, w["display"].as_str()) {
             if want != d {
                 return None;
@@ -921,6 +952,98 @@ impl Geometry {
         };
         Some(Space { size, rot })
     }
+
+    /// The space a process's (or window's) points are shown in: its own, or the panel's when the system zooms it
+    /// (zoom)
+    fn space(&self, w: &Value) -> Option<Space> {
+        let own = self.own_space(w)?;
+        Some(match Zoom::fit(own, self.panel) {
+            Some(_) if !placed_on_display(w) => Space { size: Space { size: self.panel, rot: 0 }.turned(own.rot).size, rot: own.rot },
+            _ => own,
+        })
+    }
+
+    /// How a process laid out for a smaller screen than the panel is shown on it (`zoom` of its answer), None when
+    /// its points are the panel's
+    fn zoom(&self, v: &Value) -> Option<Zoom> {
+        if placed_on_display(v) {
+            return None;
+        }
+        Zoom::fit(self.own_space(v)?, self.panel)
+    }
+}
+
+/// A process whose windows simax already placed on the display by their scene's frame (`origin`: an iPadOS windowed
+/// app, an iPhone app on an iPad): its points are the display's
+fn placed_on_display(v: &Value) -> bool {
+    v.get("origin").is_some() || v["windows"].as_array().is_some_and(|ws| ws.iter().any(|w| w.get("origin").is_some()))
+}
+
+/// An app laid out for a smaller screen than the panel, which the system zooms to fit and centres: an app built with
+/// an older SDK than the model (393x852 points on a 402x874 iPhone 17 Pro), or one without a launch screen (320x480,
+/// letterboxed). Its points times `k`, moved by `dx`, `dy`, are the panel's (in the same interface orientation).
+/// Apple's accessibility answers in the display's points for such an app (what VoiceOver outlines and XCUITest
+/// taps), so the snapshot does too, and taps, screenshots and frames agree.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Zoom {
+    pub k: f64,
+    pub dx: f64,
+    pub dy: f64,
+}
+
+impl Zoom {
+    /// The zoom that fits `own` (a process's space) into `panel` (upright, points), None when it fills it (or is
+    /// larger: not a zoomed app)
+    pub fn fit(own: Space, panel: (f64, f64)) -> Option<Zoom> {
+        let full = Space { size: panel, rot: 0 }.turned(own.rot).size;
+        let (w, h) = own.size;
+        if w < 1.0 || h < 1.0 || full.0 < 1.0 || w > full.0 + 0.5 || h > full.1 + 0.5 || (w >= full.0 - 0.5 && h >= full.1 - 0.5) {
+            return None;
+        }
+        let k = (full.0 / w).min(full.1 / h);
+        Some(Zoom { k, dx: (full.0 - w * k) / 2.0, dy: (full.1 - h * k) / 2.0 })
+    }
+
+    pub fn point(&self, x: f64, y: f64) -> (f64, f64) {
+        (x * self.k + self.dx, y * self.k + self.dy)
+    }
+
+    pub fn rect(&self, f: [f64; 4]) -> [f64; 4] {
+        let (x, y) = self.point(f[0], f[1]);
+        [x, y, f[2] * self.k, f[3] * self.k]
+    }
+
+    /// A frame in a JSON answer (`[x, y, w, h]`), in place
+    pub fn json_rect(&self, v: &mut Value) {
+        if v.as_array().is_some_and(|a| a.len() == 4) {
+            *v = json!(self.rect(rect4(v)));
+        }
+    }
+}
+
+/// A zoomed process's `tree` answer in the panel's points: its elements' frames and touch points, the views that draw
+/// pixels, the hidden controls (inspector), the focused item, its windows
+fn zoom_answer(v: &mut Value, z: Zoom) {
+    for key in ["elements", "pixels", "hidden", "windows"] {
+        for e in v[key].as_array_mut().into_iter().flatten() {
+            z.json_rect(&mut e["frame"]);
+            if let Some([x, y]) = e["hit"].as_array().filter(|a| a.len() == 2).map(|a| [a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)]) {
+                e["hit"] = json!(z.point(x, y));
+            }
+            if let Some([x, y]) = e["more"]["activation"].as_array().filter(|a| a.len() == 2).map(|a| [a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)]) {
+                e["more"]["activation"] = json!(z.point(x, y));
+            }
+        }
+    }
+    if v["focus_item"].is_object() {
+        z.json_rect(&mut v["focus_item"]["frame"]);
+    }
+}
+
+/// The zoom of one process of the phone (its `info`), None when it shows in the panel's own points (or does not answer)
+pub(crate) fn zoom_of(inst: &Instance, pid: u32) -> Option<Zoom> {
+    let v = ask_pid(inst, pid, &json!({"op": "info"}), Duration::from_millis(1500)).ok()?;
+    Geometry::of(inst).zoom(&v)
 }
 
 /// Where a screen's coordinate space puts the unit x vector in its fixed space, as the turn of the picture (hid's
@@ -968,7 +1091,17 @@ fn s(v: &Value) -> Option<String> {
     v.as_str().filter(|s| !s.is_empty()).map(String::from)
 }
 
+/// The app an answer says is busy: simax's "busy: the main thread did not answer in time" from an app's process (its
+/// listener runs, its main thread is still at work). SpringBoard and wallpapers are not the app an action waits for;
+/// a process that gave no answer at all may be suspended, and has its own rule (RefState::stuck)
+fn busy_app(v: &Value) -> Option<String> {
+    let bundle = v["bundle"].as_str().filter(|b| !b.is_empty())?;
+    (v["error"].as_str()?.starts_with("busy") && !is_shell(bundle)).then(|| bundle.to_string())
+}
+
 pub fn snapshot(inst: &Instance, opt: SnapOpts) -> Result<Snapshot> {
+    // its backboardd or SpringBoard being restarted (crate::recover): read once they are back
+    crate::recover::wait_done(inst);
     let mut s = snapshot_once(inst, opt)?;
     if s.ax_fresh {
         // a process just turned accessibility on for this request and answered before its accessibility bundles were
@@ -1033,6 +1166,7 @@ fn snapshot_once(inst: &Instance, opt: SnapOpts) -> Result<Snapshot> {
         let bundle = v["bundle"].as_str().unwrap_or("").to_string();
         if let Some(e) = v["error"].as_str() {
             snap.busy.push(format!("{bundle} (pid {}: {e})", v["pid"].as_u64().unwrap_or(0)));
+            snap.busy_apps.extend(busy_app(&v));
             continue;
         }
         if let Some(n) = v["web_pending"].as_u64() {
@@ -1047,6 +1181,13 @@ fn snapshot_once(inst: &Instance, opt: SnapOpts) -> Result<Snapshot> {
         let state = v["state"].as_str().unwrap_or("");
         if state != "active" && state != "inactive" {
             continue;
+        }
+        let state = state.to_string();
+        let state = state.as_str();
+        // an app the system zooms (laid out for a smaller screen): its frames in the panel's points
+        let mut v = v;
+        if let Some(z) = geo.zoom(&v) {
+            zoom_answer(&mut v, z);
         }
         let proc_space = geo.space(&v);
         let pid = v["pid"].as_u64().unwrap_or(0) as u32;
@@ -1100,7 +1241,8 @@ fn snapshot_once(inst: &Instance, opt: SnapOpts) -> Result<Snapshot> {
                 selected: e["selected"].as_bool().unwrap_or(false),
                 focused: e["focused"].as_bool().unwrap_or(false),
                 offscreen: e["offscreen"].as_bool().unwrap_or(false),
-                covered: false,
+                covered: e["covered"].as_bool().unwrap_or(false),
+                under: s(&e["under"]),
                 web: e["web"].as_bool().unwrap_or(false),
                 app: bundle.clone(),
                 pid,
@@ -1256,7 +1398,8 @@ pub fn last(inst: &Instance) -> Option<Snapshot> {
 // Finding elements
 
 /// What an agent names: `@e3` / `e3` (a ref), `id:xyz` (an accessibility identifier), `x,y` / `x y` (a point), or
-/// text (a label: exact, then prefix, then substring, case-insensitive; also matches values and identifiers), or
+/// text (a label or an identifier exactly, then a label's prefix, then substring, case-insensitive; a labelled
+/// element's value too; an element with no label only by its identifier: find_all_q), or
 /// `<role>:text` (`icon:Siri`, `button:"Save"`, `control:Siri`): text matched only by elements of that role
 pub enum Target {
     Ref(String),
@@ -1370,7 +1513,12 @@ pub fn find_all<'a>(snap: &'a Snapshot, target: &Target) -> Vec<&'a El> {
     find_all_q(snap, target, u8::MAX)
 }
 
-/// find_all, text matches no worse than `worst` (0 exact label, 1 exact id / value, 2 label prefix, 3 substring)
+/// find_all, text matches no worse than `worst` (0 exact label, 1 exact id / value, 2 label prefix, 3 substring).
+///
+/// Text names an element by its label or its identifier, exactly first, as XCUITest's queries do. An element with no
+/// label is named only by its identifier, exactly: its value is a state, not a name (the status bar's Wi-Fi icon says
+/// "SSID, 3 of 3 Wi-Fi bars" and has no label: `Wi-Fi` is not it). The status bar and SpringBoard's window chrome come
+/// after everything else on screen.
 pub fn find_all_q<'a>(snap: &'a Snapshot, target: &Target, worst: u8) -> Vec<&'a El> {
     let mut v: Vec<(u8, bool, &El)> = Vec::new();
     // the label exactly as written, case and all: "Sign Up" is the button scrolled out of view, not the title "Sign
@@ -1390,11 +1538,15 @@ pub fn find_all_q<'a>(snap: &'a Snapshot, target: &Target, worst: u8) -> Vec<&'a
                 let l = fold(e.label.as_deref().unwrap_or(""));
                 let val = fold(e.value.as_deref().unwrap_or(""));
                 let id = fold(e.id.as_deref().unwrap_or(""));
-                if l == t {
+                if !l.is_empty() && l == t {
                     Some(0)
-                } else if id == t || val == t {
+                } else if !id.is_empty() && id == t {
                     Some(1)
-                } else if !l.is_empty() && holds_at(&l, t, true) {
+                } else if l.is_empty() {
+                    None
+                } else if val == t {
+                    Some(1)
+                } else if holds_at(&l, t, true) {
                     Some(2)
                 } else if holds_at(&l, t, false) {
                     Some(3)
@@ -1415,9 +1567,13 @@ pub fn find_all_q<'a>(snap: &'a Snapshot, target: &Target, worst: u8) -> Vec<&'a
     }
     // the front-most app's element wins a tie (iPadOS: two windows with a Back button each)
     let front_rank = |app: &str| snap.front.iter().position(|f| f == app).unwrap_or(usize::MAX);
+    // chrome last: the status bar and the windows' controls are not what an app's word names
+    let chrome = |e: &El| matches!(e.layer.as_str(), "status" | "window");
     // among the good matches (the label, an id or value), controls before plain text: a stray "Siri" text is not the
     // Siri icon
-    v.sort_by_key(|(q, exact_case, e)| (!*exact_case, e.offscreen || e.covered, *q >= 2, !actionable(&e.role), layer_rank(&e.layer), *q, front_rank(&e.app), e.role == "webview"));
+    // an element a touch cannot reach (covered) comes after every one it can, also after a looser match: behind an
+    // overlay that shows its own "Cancel", the screen's "Cancel" under it is not what a tap means
+    v.sort_by_key(|(q, exact_case, e)| (e.covered, chrome(e), !*exact_case, e.offscreen, *q >= 2, !actionable(&e.role), layer_rank(&e.layer), *q, front_rank(&e.app), e.role == "webview"));
     v.into_iter().map(|x| x.2).collect()
 }
 
@@ -1574,35 +1730,80 @@ pub fn frame_seq(inst: &Instance) -> u64 {
     Ring::new(&screen_ring(inst)).seq()
 }
 
-/// After a change made when the newest frame was `seq0`: waits up to `first` for it to draw anything (a setting can
-/// take a second before its first frame), then until the screen has been still for `quiet`, at most `max` in all
-pub fn settle_since(inst: &Instance, seq0: u64, first: Duration, quiet: Duration, max: Duration) {
-    let t0 = Instant::now();
-    let mut ring = Ring::new(&screen_ring(inst));
-    if ring.seq() == seq0 {
-        ring.wait(seq0, first);
-    }
-    settle(inst, quiet, max.saturating_sub(t0.elapsed()));
+/// How a wait for a still screen ended (settle, settle_since; an action's `settle`)
+#[derive(Debug, Clone, Copy, Serialize, Default, JsonSchema, PartialEq, Eq)]
+pub struct Settled {
+    /// the screen moved during the wait (more than a text caret, the clock or a spinner: ring::Sample)
+    pub moved: bool,
+    /// false: it was still moving when the wait ran out (a video, a game, an endless animation)
+    pub still: bool,
+    /// how long the wait took (an action's: until its screen was read)
+    pub ms: u64,
 }
 
-/// Waits until the screen has been still for `quiet` (no new frame), at most `max`
-pub fn settle(inst: &Instance, quiet: Duration, max: Duration) {
+/// No frame at all for this long before any movement: nothing reacts (a still screen publishes no frames)
+const IDLE: Duration = Duration::from_millis(600);
+
+/// After a change made when the newest frame was `seq0`: waits up to `first` for it to move the screen (a setting can
+/// take a second before its first frame), then until the screen has been still for `quiet`, at most `max` in all
+pub fn settle_since(inst: &Instance, seq0: u64, first: Duration, quiet: Duration, max: Duration) -> Settled {
+    let drew = Ring::new(&screen_ring(inst)).seq() != seq0;
+    still(inst, drew, first, first, quiet, max)
+}
+
+/// Waits until the screen has been still for `quiet`, at most `max`. Still: no movement, whether frames come or not
+/// (a blinking caret, the clock, a spinner keep frames coming: ring::Sample tells them from movement). With no
+/// movement in max(quiet, 600 ms), the screen is taken as still.
+pub fn settle(inst: &Instance, quiet: Duration, max: Duration) -> Settled {
+    let first = quiet.max(IDLE);
+    still(inst, false, first, first, quiet, max)
+}
+
+/// The wait for a still screen. Every new frame's sample is compared with the anchor (the frame movement was last seen
+/// on, else the one at the start), so a slow fade adds up to movement. It ends `quiet` after the last movement; with
+/// none, at `first`, or at `idle` if no frame came at all (`drew`: the screen drew since the change, taken as moving
+/// at the start); at `max` in any case.
+fn still(inst: &Instance, drew: bool, idle: Duration, first: Duration, quiet: Duration, max: Duration) -> Settled {
+    let t0 = Instant::now();
+    let end = t0 + max;
     let mut ring = Ring::new(&screen_ring(inst));
-    let end = Instant::now() + max;
     let mut seq = ring.seq();
-    // the first frame of a reaction can take a moment to come (a slow app under the translator)
-    let mut q = quiet.max(Duration::from_millis(600));
+    let mut anchor = ring.sample();
+    let mut moved_at = drew.then_some(t0);
+    let mut framed = false;
+    let debug = std::env::var_os("X86SIM_AX_DEBUG").is_some();
     loop {
-        let left = end.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return;
+        let now = Instant::now();
+        let done = match moved_at {
+            Some(t) => t + quiet,
+            None => t0 + if framed { first } else { idle.min(first) },
+        };
+        let ms = t0.elapsed().as_millis() as u64;
+        if now >= done || seq == 0 {
+            return Settled { moved: moved_at.is_some(), still: true, ms };
         }
-        let n = ring.wait(seq, q.min(left));
+        if now >= end {
+            return Settled { moved: moved_at.is_some(), still: moved_at.is_none(), ms };
+        }
+        let n = ring.wait(seq, done.min(end) - now);
         if n == seq {
-            return;
+            continue;
         }
         seq = n;
-        q = quiet;
+        framed = true;
+        let s = ring.sample();
+        let change = match (&anchor, &s) {
+            (Some(a), Some(b)) => a.change(b),
+            // no frame to compare (a torn read: frames come fast)
+            _ => 1.0,
+        };
+        if debug {
+            eprintln!("settle: frame {n} at {} ms: {:.3}% of samples changed", t0.elapsed().as_millis(), change * 100.0);
+        }
+        if change > crate::ring::Sample::SHARE {
+            anchor = s;
+            moved_at = Some(Instant::now());
+        }
     }
 }
 
@@ -1768,6 +1969,9 @@ pub struct Outcome {
     pub screen: Option<Snapshot>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
+    /// how the wait for a still screen before `screen` ended (None when the action asked for no screen)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settle: Option<Settled>,
 }
 
 /// What an action answers with: the screen after it (full), only the changes (diff), or nothing (none)
@@ -1788,32 +1992,85 @@ impl After {
     }
 }
 
+/// The screen after an action: once it is still (settle: no movement for 250 ms after it moved, or none within 800 ms),
+/// at most 3 s
 pub fn outcome(inst: &Instance, did: String, before: Option<Snapshot>, after: After) -> Outcome {
+    outcome_within(inst, did, before, after, Duration::from_secs(3))
+}
+
+/// `outcome` waiting at most `cap` for a still screen (an app's first screens after a launch take longer)
+pub fn outcome_within(inst: &Instance, did: String, before: Option<Snapshot>, after: After, cap: Duration) -> Outcome {
     if after == After::None {
         return Outcome { did, ..Default::default() };
     }
     let t0 = Instant::now();
-    settle(inst, Duration::from_millis(350), Duration::from_millis(4000));
+    let mut st = still(inst, false, IDLE, Duration::from_millis(800), Duration::from_millis(250), cap);
     let mut snap = snapshot(inst, SnapOpts::default());
-    // still animating (a transition can pause drawing for longer than the quiet window): again, a few times
-    while matches!(&snap, Ok(s) if s.animating) && t0.elapsed() < Duration::from_secs(6) {
-        settle(inst, Duration::from_millis(200), Duration::from_millis(1500));
-        snap = snapshot(inst, SnapOpts::default());
+    // an app in the middle of a one-shot animation (simax: a push, a sheet; a transition can pause drawing for longer
+    // than the quiet window), or an app that answered busy (its main thread still at work on what the action started,
+    // drawing nothing meanwhile): again, until the cap; after a busy answer the ask waits at most what is left
+    while matches!(&snap, Ok(s) if s.animating || !s.busy_apps.is_empty()) && t0.elapsed() < cap {
+        let busy = matches!(&snap, Ok(s) if !s.busy_apps.is_empty());
+        let s2 = settle(inst, Duration::from_millis(200), cap.saturating_sub(t0.elapsed()).min(Duration::from_millis(1500)));
+        st.moved |= s2.moved;
+        st.still = s2.still;
+        let left = cap.saturating_sub(t0.elapsed()).max(Duration::from_secs(1));
+        snap = snapshot(inst, SnapOpts { timeout_ms: if busy { left.as_millis() as u64 } else { 0 }, ..Default::default() });
     }
+    st.still &= !matches!(&snap, Ok(s) if s.animating);
+    st.ms = t0.elapsed().as_millis() as u64;
+    screen_after(did, before, after, snap, st)
+}
+
+/// Waits until the screen stands still (no movement for 250 ms; a caret, the clock or a spinner are not movement), at
+/// most `max`, and answers how that went and, as an action does (`after`), the screen then
+pub fn wait_still(inst: &Instance, max: Duration, after: After) -> Outcome {
+    let before = last(inst);
+    let st = settle(inst, Duration::from_millis(250), max);
+    let secs = st.ms as f64 / 1000.0;
+    let did = match (st.still, st.moved) {
+        (true, true) => format!("the screen stood still after {secs:.1} s"),
+        (true, false) => format!("the screen was still (nothing moved in {secs:.1} s)"),
+        (false, _) => format!("waited {secs:.1} s for the screen to stand still"),
+    };
+    if after == After::None {
+        return Outcome { did, settle: Some(st), ..Default::default() };
+    }
+    screen_after(did, before, after, snapshot(inst, SnapOpts::default()), st)
+}
+
+/// An action's answer from the screen after it (`after`: full or diff against `before`)
+fn screen_after(did: String, before: Option<Snapshot>, after: After, snap: Result<Snapshot>, st: Settled) -> Outcome {
     match snap {
         Ok(s) => {
+            let mut did = did;
+            if !s.busy_apps.is_empty() {
+                did += &format!("; {} still busy after {:.1} s: this screen may not show the result yet (snapshot again)", s.busy_apps.join(", "), st.ms as f64 / 1000.0);
+            }
             let diff = (after == After::Diff).then(|| before.map(|b| s.diff(&b)).unwrap_or_else(|| s.text()));
-            Outcome { did, screen: Some(s), diff, ..Default::default() }
+            Outcome { did, screen: Some(s), diff, settle: Some(st), ..Default::default() }
         }
-        Err(e) => Outcome { did: format!("{did}; then no snapshot: {e:#}"), ..Default::default() },
+        Err(e) => Outcome { did: format!("{did}; then no snapshot: {e:#}"), settle: Some(st), ..Default::default() },
     }
 }
 
 impl Outcome {
     pub fn text(&self) -> String {
+        self.text_as(false)
+    }
+
+    /// The answer as text; `seen`: the caller has this screen already (an MCP session's last answer had its `rev`),
+    /// so one line says so instead of the screen
+    pub fn text_as(&self, seen: bool) -> String {
         let mut s = self.did.clone();
         s.push('\n');
-        if let Some(d) = &self.diff {
+        if let Some(st) = self.settle.filter(|st| !st.still) {
+            let then = if self.screen.is_some() { "; below is how it was then" } else { "" };
+            s += &format!("The screen was still changing after {:.1} s (a video, a game or an endless animation?){then}.\n", st.ms as f64 / 1000.0);
+        }
+        if seen && self.screen.is_some() {
+            s += "The screen did not change.\n";
+        } else if let Some(d) = &self.diff {
             s += d;
         } else if let Some(sc) = &self.screen {
             s += &sc.text();
@@ -1831,8 +2088,10 @@ pub fn tap(inst: &Instance, target: &str, hold_ms: u64, after: After) -> Result<
     if inst.platform == "xros" {
         return xr_activate(inst, target, hold_ms, after);
     }
-    let (x, y, what, before, sp) = match parse_target(target) {
-        Target::Point(x, y) => (x, y, format!("({x:.0},{y:.0})"), last(inst), front_space(inst)),
+    // an app's icon on the home screen or in the dock (not an icon in an app, nor the status bar's): it opens an app
+    let app_icon = |e: &El| e.role == "icon" && e.layer == "home";
+    let (x, y, what, before, sp, opens_app) = match parse_target(target) {
+        Target::Point(x, y) => (x, y, format!("({x:.0},{y:.0})"), last(inst), front_space(inst), false),
         _ => {
             let (mut e, mut snap) = resolve_soon(inst, target)?;
             if !e.offscreen && in_the_edge(&e, &snap) {
@@ -1848,20 +2107,19 @@ pub fn tap(inst: &Instance, target: &str, hold_ms: u64, after: After) -> Result<
                 snap = s2;
             }
             if e.covered {
-                // iPadOS: under another app's window; a touch there would hit that window
-                let front = snap.front.first().cloned().unwrap_or_default();
-                bail!("@{} is under {front}'s window: bring {} to the front first (tap a part of its window that shows, or its icon in the dock)", e.r, e.app);
+                // under a view of its app in front of it, or (iPadOS) under another app's window: a touch would hit that
+                bail!("{}", e.covered_why(snap.front.first().map(String::as_str).unwrap_or_default()));
             }
             let sp = snap.space_of(&e);
             let (x, y) = e.tap_point(sp.size);
-            (x, y, e.brief(), Some(snap), sp)
+            (x, y, e.brief(), Some(snap), sp, app_icon(&e))
         }
     };
     anyhow::ensure!(simhid_up(inst), "{}: its touch input (simhid.sock) does not answer (is the device still starting?)", inst.name);
     touch_at(inst, sp, x, y, hold_ms);
     let verb = if hold_ms >= 500 { "long-pressed" } else { "tapped" };
     let mut did = format!("{verb} {what} at ({x:.0},{y:.0})");
-    if hold_ms < 500 && what.contains(" icon ") && after != After::None {
+    if hold_ms < 500 && opens_app && after != After::None {
         // an app icon: the answer is the app, once it is in front (its first frames can take seconds to come). On a
         // phone just booted the home screen can still be settling (icons flying in, a page laid out again) and the
         // touch lands between icons: when nothing opened, the icon is looked up again and tapped once more.
@@ -1875,7 +2133,7 @@ pub fn tap(inst: &Instance, target: &str, hold_ms: u64, after: After) -> Result<
                     v
                 };
                 let same = before.as_ref().is_some_and(|b| items(b) == items(&snap));
-                if e.role == "icon" && snap.front == front0 && same {
+                if app_icon(&e) && snap.front == front0 && same {
                     let sp = snap.space_of(&e);
                     let (x2, y2) = e.center(sp.size);
                     touch_at(inst, sp, x2, y2, hold_ms);
@@ -2524,7 +2782,8 @@ pub fn swipe_dir(inst: &Instance, direction: &str, after: After) -> Result<Outco
 }
 
 /// Brings an element into view: scrolls its scroll view in the app (elements the app has loaded but are off
-/// screen), else scrolls `direction` step by step until it shows or the content stops moving.
+/// screen, or on screen under a view of their app: a list's pinned header), else scrolls `direction` step by step
+/// until it shows or the content stops moving.
 pub fn scroll_to(inst: &Instance, target: &str, direction: &str, max_steps: u32, after: After) -> Result<Outcome> {
     let before = last(inst);
     let t = parse_target(target);
@@ -2559,6 +2818,24 @@ pub fn scroll_to(inst: &Instance, target: &str, direction: &str, max_steps: u32,
                     return Ok(outcome(inst, format!("{} scrolled into view", found[0].brief()), before, after));
                 }
             }
+        }
+        // on screen, but a view of its own app in front takes a touch at its point (a list's pinned section header,
+        // the list's edge with the row mostly scrolled past it): scrolling on would only carry it away. Its app
+        // scrolls it into view (accessibilityScrollToVisible, as VoiceOver does); one still covered then is under
+        // what covers it (an overlay, a sheet), said as tap says it
+        if let Some(e) = find_all_q(&snap, &t, 2).into_iter().find(|e| !e.offscreen && e.covered && e.under.is_some()) {
+            let mut why = e.covered_why(snap.front.first().map(String::as_str).unwrap_or_default());
+            if scroll_into_view(inst, e).is_ok() {
+                let s2 = snapshot(inst, SnapOpts::default())?;
+                let found = find_all_q(&s2, &t, 2);
+                if let Some(e2) = found.iter().find(|e| !e.offscreen && !e.covered) {
+                    return Ok(outcome(inst, format!("{} scrolled into view", e2.brief()), before, after));
+                }
+                if let Some(e2) = found.iter().find(|e| !e.offscreen && e.covered) {
+                    why = e2.covered_why(s2.front.first().map(String::as_str).unwrap_or_default());
+                }
+            }
+            bail!("{why}");
         }
         if step == max_steps {
             break;
@@ -2748,7 +3025,7 @@ pub fn open_url(inst: &Instance, url: &str, after: After) -> Result<Outcome> {
             wait_front_change(inst, before.as_ref().map(|b| b.front.clone()).unwrap_or_default(), Duration::from_secs(5));
         }
     }
-    Ok(outcome(inst, format!("opened {url}"), before, after))
+    Ok(outcome_within(inst, format!("opened {url}"), before, after, Duration::from_secs(5)))
 }
 
 pub fn launch(inst: &Instance, bundle: &str, args: &[String], after: After) -> Result<Outcome> {
@@ -2764,7 +3041,7 @@ pub fn launch_env(inst: &Instance, bundle: &str, args: &[String], env: &[(String
     // the answer says so instead of passing a half-started screen off as the app's
     let shown = after == After::None || wait_front_is(inst, bundle, Duration::from_secs(20));
     let did = if shown { format!("launched {a}") } else { format!("launched {a}; its interface was not showing after 20 s (still starting: wait_for it)") };
-    Ok(outcome(inst, did, before, after))
+    Ok(outcome_within(inst, did, before, after, Duration::from_secs(5)))
 }
 
 pub fn terminate(inst: &Instance, bundle: &str, after: After) -> Result<Outcome> {
@@ -3026,6 +3303,69 @@ mod tests {
         assert!(KeyAction::parse(Some("hold"), None).is_err());
     }
 
+    /// An element under a view of its app that takes the touch (simax `covered`, `under`): the one a touch reaches is chosen, even
+    /// when the covered one matches more closely, and acting on the covered one says why not
+    #[test]
+    fn covered_elements_come_last() {
+        let mut under = el("e1", 1, "1", "button", "Cancel", 100.0);
+        under.covered = true;
+        under.under = Some("SearchOverlayView".into());
+        let over = el("e2", 1, "2", "button", "Cancel search", 100.0);
+        let snap = Snapshot { elements: vec![under.clone(), over], ..Default::default() };
+        assert_eq!(find(&snap, "Cancel").unwrap().r, "e2");
+        // with nothing else to match, the covered one is still found (tap then says why it cannot touch it)
+        let alone = Snapshot { elements: vec![under.clone()], ..Default::default() };
+        assert_eq!(find(&alone, "Cancel").unwrap().r, "e1");
+        assert!(under.covered_why("a").contains("covered by a view in front of it (SearchOverlayView)"));
+        assert!(under.line((402.0, 874.0)).contains("[covered]"));
+        // iPadOS: under another app's window
+        under.under = None;
+        assert!(under.covered_why("com.apple.mobilesafari").contains("under com.apple.mobilesafari's window"));
+    }
+
+    /// An element whose app set an activation point away from its centre (simax `hit`: a slider's thumb): taps go
+    /// there, and the snapshot's line shows that point
+    #[test]
+    fn taps_go_to_the_activation_point() {
+        let mut slider = el("e4", 1, "4", "adjustable", "Volume", 400.0);
+        slider.frame = [20.0, 400.0, 360.0, 30.0];
+        assert_eq!(slider.tap_point((402.0, 874.0)), (200.0, 415.0));
+        slider.hit = Some([92.0, 415.0]);
+        assert_eq!(slider.tap_point((402.0, 874.0)), (92.0, 415.0));
+        assert!(slider.line((402.0, 874.0)).ends_with("(92,415)"), "{}", slider.line((402.0, 874.0)));
+    }
+
+    /// Apps the system zooms on an iPhone 17 Pro (402x874): laid out at 393x852 (an older SDK) or 320x480 (no launch
+    /// screen, letterboxed); measured on a phone: 320x480 (10, 70) shows at (12.6, 223.4)
+    #[test]
+    fn zoomed_apps_in_the_panels_points() {
+        let geo = Geometry { display: None, native: 0, fb: (402.0, 874.0), panel: (402.0, 874.0) };
+        let answer = |w: f64, h: f64| json!({"screen": [w, h, 3], "fixed": [1, 0], "windows": [{"screen": [w, h], "frame": [0, 0, w, h]}]});
+        let z = geo.zoom(&answer(320.0, 480.0)).unwrap();
+        let (x, y) = z.point(10.0, 70.0);
+        assert!((x - 12.56).abs() < 0.01 && (y - 223.44).abs() < 0.01, "{x} {y}");
+        assert_eq!(geo.space(&answer(320.0, 480.0)), Some(Space { size: (402.0, 874.0), rot: 0 }));
+        let z = geo.zoom(&answer(393.0, 852.0)).unwrap();
+        assert!((z.k - 402.0 / 393.0).abs() < 1e-9 && z.dx.abs() < 1e-9 && (z.dy - 1.25).abs() < 0.01, "{z:?}");
+        // the panel's own size, or bigger: not zoomed
+        assert_eq!(geo.zoom(&answer(402.0, 874.0)), None);
+        assert_eq!(geo.space(&answer(402.0, 874.0)), Some(Space { size: (402.0, 874.0), rot: 0 }));
+        // placed on the display by its scene (an iPhone app on an iPad): its points are the display's already
+        let mut placed = answer(393.0, 852.0);
+        placed["windows"][0]["origin"] = json!([4, 11]);
+        assert_eq!(geo.zoom(&placed), None);
+        // landscape: the panel turned
+        let z = Zoom::fit(Space { size: (852.0, 393.0), rot: 90 }, (402.0, 874.0)).unwrap();
+        assert!((z.k - 402.0 / 393.0).abs() < 1e-9 && (z.dx - 1.25).abs() < 0.01 && z.dy.abs() < 1e-9, "{z:?}");
+        // an answer's frames and touch points
+        let mut v = json!({"elements": [{"frame": [10, 70, 120, 44], "hit": [70, 92]}], "pixels": [{"frame": [0, 0, 320, 480]}]});
+        zoom_answer(&mut v, geo.zoom(&answer(320.0, 480.0)).unwrap());
+        let f = rect4(&v["elements"][0]["frame"]);
+        assert!((f[0] - 12.56).abs() < 0.01 && (f[1] - 223.44).abs() < 0.01 && (f[2] - 150.75).abs() < 0.01, "{f:?}");
+        assert!((v["elements"][0]["hit"][1].as_f64().unwrap() - 251.07).abs() < 0.01);
+        assert_eq!(rect4(&v["pixels"][0]["frame"]), [0.0, 135.5, 402.0, 603.0]);
+    }
+
     #[test]
     fn signature_follows_the_screen_not_the_clock() {
         let mut clock = el("e9", 9, "9", "text", "9:41", 5.0);
@@ -3211,6 +3551,45 @@ mod tests {
         assert!(find(&snap, "nothing").is_err());
     }
 
+    #[test]
+    fn text_names_labels_and_identifiers_not_chrome() {
+        // the status bar's Wi-Fi icon as SpringBoard gives it: no label, its state as value and identifier
+        let wifi_icon = El {
+            label: None,
+            value: Some("SSID, 3 of 3 Wi-Fi bars".into()),
+            id: Some("3 of 3 Wi-Fi bars".into()),
+            layer: "status".into(),
+            app: "com.apple.springboard".into(),
+            ..el("e20", 2, "20", "icon", "", 32.0)
+        };
+        let row = |r: &str, label: &str| El { app: "com.apple.Preferences".into(), ..el(r, 1, r, "button", label, 300.0) };
+        let snap = |els: Vec<El>| Snapshot { front: vec!["com.apple.Preferences".into()], elements: els, ..Default::default() };
+        // Settings without a Wi-Fi row: nothing is "Wi-Fi" (the icon's value only mentions it)
+        let s = snap(vec![row("e1", "General"), wifi_icon.clone()]);
+        assert!(find(&s, "Wi-Fi").is_err());
+        assert!(find(&s, "icon:Wi-Fi").is_err());
+        assert!(find_all(&s, &parse_target("bars")).is_empty());
+        // its identifier, exactly, still names it (as an XCUITest query does)
+        assert_eq!(find(&s, "3 of 3 Wi-Fi bars").unwrap().r, "e20");
+        assert_eq!(find(&s, "id:3 of 3 Wi-Fi bars").unwrap().r, "e20");
+        // with the row: the app's row
+        let s = snap(vec![wifi_icon.clone(), row("e2", "Wi-Fi")]);
+        assert_eq!(find(&s, "Wi-Fi").unwrap().r, "e2");
+        // a labelled status bar item that says the word exactly comes after the app's element that starts with it
+        let st = El { label: Some("Wi-Fi".into()), ..wifi_icon.clone() };
+        let s = snap(vec![st, row("e3", "Wi-Fi Calling")]);
+        assert_eq!(find(&s, "Wi-Fi").unwrap().r, "e3");
+        assert_eq!(find_all(&s, &parse_target("Wi-Fi")).len(), 2, "the status bar's is still a match, the last one");
+        // an element with no label: its identifier exactly, never its value
+        let unlabelled = |id: Option<&str>, value: Option<&str>| El { label: None, id: id.map(Into::into), value: value.map(Into::into), ..row("e4", "") };
+        assert_eq!(find(&snap(vec![unlabelled(Some("save"), None)]), "Save").unwrap().r, "e4");
+        assert!(find(&snap(vec![unlabelled(Some("saveButton"), None)]), "save").is_err());
+        assert!(find(&snap(vec![unlabelled(None, Some("Save"))]), "Save").is_err());
+        // a labelled element's value still counts: a slider by its reading
+        let slider = El { value: Some("50%".into()), ..row("e5", "Volume") };
+        assert_eq!(find(&snap(vec![slider]), "50%").unwrap().r, "e5");
+    }
+
     fn keyed(r: &str, oid: &str, role: &str, label: &str, key: &str, y: f64, web: bool) -> El {
         El { key: Some(key.into()), web, ..el(r, 1, oid, role, label, y) }
     }
@@ -3245,6 +3624,55 @@ mod tests {
         let mut cur3 = vec![keyed("", "w#dom:b.1", "link", "More", "dom:b.1", 690.0, true)];
         assign_refs(&mut cur3, &prev, &mut next);
         assert_eq!(cur3[0].r, "e9");
+    }
+
+    #[test]
+    fn an_app_that_answers_busy_is_asked_again() {
+        let busy = |bundle: &str| json!({"error": "busy: the main thread did not answer in time", "pid": 7, "bundle": bundle});
+        assert_eq!(busy_app(&busy("com.apple.Preferences")), Some("com.apple.Preferences".into()));
+        // SpringBoard and a wallpaper are not the app an action waits for
+        assert_eq!(busy_app(&busy("com.apple.springboard")), None);
+        assert_eq!(busy_app(&busy("com.apple.EmojiPoster.EmojiPosterExtension")), None);
+        // another error, an answer without a bundle, a normal answer: not busy
+        assert_eq!(busy_app(&json!({"error": "unknown op", "bundle": "com.x"})), None);
+        assert_eq!(busy_app(&json!({"error": "busy: the main thread did not answer in time"})), None);
+        assert_eq!(busy_app(&json!({"bundle": "com.x", "state": "active", "elements": []})), None);
+        // the snapshot's JSON is unchanged: busy_apps is the host's own
+        let s = Snapshot { busy_apps: vec!["com.x".into()], ..Default::default() };
+        assert!(serde_json::to_value(&s).unwrap().get("busy_apps").is_none());
+    }
+
+    #[test]
+    fn a_web_view_keeps_its_ref_while_it_shows_the_same_page() {
+        // Safari's web view as simax gives it: the WKWebView's oid, the title as label (none: an untitled page, a text
+        // file), the URL as value, no key
+        let wv = |r: &str, oid: &str, title: Option<&str>, url: &str| El { label: title.map(Into::into), value: Some(url.into()), web: true, ..el(r, 1, oid, "webview", "", 400.0) };
+        let robots = "https://www.google.com/robots.txt";
+        let prev = vec![wv("e80", "w1", None, robots)];
+        // the same page, unchanged: the same ref, so the same rev
+        let mut cur = vec![wv("", "w1", None, robots)];
+        let mut next = 81;
+        assign_refs(&mut cur, &prev, &mut next);
+        assert_eq!(cur[0].r, "e80");
+        let snap = |els: Vec<El>| Snapshot { elements: els, ..Default::default() };
+        assert_eq!(snap(cur.clone()).signature(), snap(prev.clone()).signature());
+        // another untitled page in the same web view: a new element
+        let mut cur = vec![wv("", "w1", None, "https://example.com/robots.txt")];
+        assign_refs(&mut cur, &prev, &mut next);
+        assert_eq!(cur[0].r, "e81");
+        // a titled page: kept while title and URL stay, new when the URL moves on under the same title
+        let prev = vec![wv("e90", "w1", Some("Docs"), "https://x.test/a")];
+        let mut cur = vec![wv("", "w1", Some("Docs"), "https://x.test/a")];
+        assign_refs(&mut cur, &prev, &mut next);
+        assert_eq!(cur[0].r, "e90");
+        let mut cur = vec![wv("", "w1", Some("Docs"), "https://x.test/b")];
+        assign_refs(&mut cur, &prev, &mut next);
+        assert_eq!(cur[0].r, "e82");
+        // a DOM item's oid without a key is only its place in the walk: not an identity
+        let item = |r: &str| El { label: None, web: true, ..el(r, 1, "w1#3", "image", "", 100.0) };
+        let mut cur = vec![item("")];
+        assign_refs(&mut cur, &[item("e7")], &mut next);
+        assert_eq!(cur[0].r, "e83");
     }
 
     #[test]
@@ -3300,7 +3728,7 @@ mod tests {
         assert_eq!(fixed_rot((-1.0, 0.0)), 180);
         assert_eq!(fixed_rot((0.0, -1.0)), 270);
         // iPhone Duo unfolded: simfb's display 3, a 2007x2853 framebuffer mounted at 270
-        let g = Geometry { display: Some("x86Sim-display-3".into()), native: 270, fb: (669.0, 951.0) };
+        let g = Geometry { display: Some("x86Sim-display-3".into()), native: 270, fb: (669.0, 951.0), panel: (951.0, 669.0) };
         // SpringBoard there: a wide upright space, fixed = the same (no turn): Hid adds the mount turn
         let w = json!({"display": "x86Sim-display-3", "screen": [951, 669], "fixed": [1, 0], "fixed_size": [951, 669]});
         assert_eq!(g.space(&w), Some(Space { size: (951.0, 669.0), rot: 0 }));
@@ -3311,7 +3739,7 @@ mod tests {
         let w = json!({"display": "x86Sim-main-display", "screen": [466, 678], "fixed": [1, 0], "fixed_size": [466, 678]});
         assert_eq!(g.space(&w), None);
         // an older reader: the interface orientation
-        let one = Geometry { display: None, native: 0, fb: (402.0, 874.0) };
+        let one = Geometry { display: None, native: 0, fb: (402.0, 874.0), panel: (402.0, 874.0) };
         assert_eq!(one.space(&json!({"screen": [874, 402], "orient": 3})).map(|s| s.rot), Some(90));
     }
 

@@ -12,6 +12,8 @@
 //! - `xcrun@dotnet`: the .NET iOS SDK's MSBuild tasks. actool / ibtool (xml1 answers made from their text), clang with
 //!   a -target from -arch and -m<os>-version-min and the SDK's ld64.lld, LLVM's binutils, codesign and derq (core
 //!   dev::build::dotnet), `simctl list runtimes`; anything else is refused (exit 72).
+//! - `xcrun@build`: x86Sim's own build (build/linux-bin/xcrun): the checkout's sdks/, build/linux-swiftc.sh and
+//!   build/linux-metal.sh, clang without pointer authentication for arm64.
 use super::{platform_dir, sdk_path, tools};
 use anyhow::{Context, Result};
 use indexmap::IndexMap;
@@ -305,6 +307,97 @@ fn general(args: &[String], l: &dyn Look) -> Do {
     }
 }
 
+// ------------------------------------------------------------------------------------------------ x86Sim's own build's
+
+/// `xcrun` in build/linux-bin (build/linux-env.sh), for x86Sim's own guest binaries and test apps:
+/// `xcrun [-sdk iphonesimulator|appletvsimulator|watchsimulator|xrsimulator|macosx] TOOL ARGS` with the checkout's
+/// sdks/ ($SDK_IOS, $SDK_TVOS, $SDK_WATCHOS, $SDK_XROS, $SDK_MAC override them):
+/// - clang: Linux clang + ld64.lld with -isysroot; without -target, one is made from -arch and the version-min flag
+///   (defaults x86_64, iOS 17.0 / macOS 10.15); arm64 without pointer authentication (see A64_NOPAUTH in
+///   build/linux-env.sh: upstream clang emits XPACI, which dynarmic does not implement)
+/// - swiftc: build/linux-swiftc.sh -sdk SDK; metal, metallib: build/linux-metal.sh with $SDKROOT
+/// - lipo, otool, nm, install_name_tool, strip, size, objdump: llvm-*
+pub fn run_build(argv: Vec<OsString>) -> Result<i32> {
+    exec_do(build(&long_options(strings(argv)), &crate::aot::repo_root(), &Host))
+}
+
+fn build(args: &[String], root: &Path, l: &dyn Look) -> Do {
+    let mut sdk = "macosx".to_string();
+    let mut show = false;
+    let mut it = args.iter();
+    let tool = loop {
+        match it.next().map(String::as_str) {
+            Some("--sdk") => sdk = it.next().cloned().unwrap_or_default(),
+            Some("--run" | "-r") => {}
+            Some("--find") => return Do::Out(it.next().cloned().unwrap_or_default(), 0),
+            Some("--show-sdk-path") => show = true,
+            t => break t.unwrap_or_default().to_string(),
+        }
+    };
+    let rest: Vec<String> = it.cloned().collect();
+    const SDKS: [(&str, &str, &str, &str, &str); 5] = [
+        ("iphonesimulator", "SDK_IOS", "iPhoneSimulator", "ios", "17.0"),
+        ("appletvsimulator", "SDK_TVOS", "AppleTVSimulator", "tvos", "17.0"),
+        ("watchsimulator", "SDK_WATCHOS", "WatchSimulator", "watchos", "10.0"),
+        ("xrsimulator", "SDK_XROS", "XRSimulator", "xros", "1.0"),
+        ("macosx", "SDK_MAC", "MacOSX", "macos", "10.15"),
+    ];
+    let Some(&(name, var, dir, os, ver)) = SDKS.iter().find(|s| sdk.starts_with(s.0)) else {
+        return Do::Err(format!("xcrun (linux): unsupported sdk {sdk}"), 1);
+    };
+    let path = l.env(var).map_or_else(|| root.join(format!("sdks/{dir}.sdk")), PathBuf::from);
+    if show {
+        return Do::Out(path.display().to_string(), 0);
+    }
+    let script = |s: &str| {
+        let p = root.join("build").join(s);
+        l.which(&p.to_string_lossy()).ok_or_else(|| Do::Err(format!("xcrun (linux): build/{s} does not exist yet: SKIPPED this {tool} step"), 0))
+    };
+    match tool.as_str() {
+        "clang" | "clang++" | "cc" | "c++" => {
+            let mut a: Vec<String> = vec![];
+            if !rest.iter().any(|x| x == "-target" || x.starts_with("--target=")) {
+                // -arch and the version-min flag become the triple (clang on Linux needs an apple triple)
+                let (mut arch, mut ver, mut kept) = ("x86_64".to_string(), ver.to_string(), vec![]);
+                let mut r = rest.iter();
+                while let Some(x) = r.next() {
+                    match x.split_once('=') {
+                        _ if x == "-arch" => arch = r.next().cloned().unwrap_or_default(),
+                        Some((
+                            "-mios-simulator-version-min" | "-mios-version-min" | "-mmacosx-version-min" | "-mmacos-version-min" | "-mtvos-simulator-version-min"
+                            | "-mwatchos-simulator-version-min",
+                            v,
+                        )) => ver = v.to_string(),
+                        _ => kept.push(x.clone()),
+                    }
+                }
+                let env = if name == "macosx" { "" } else { "-simulator" };
+                a.extend(["-target".into(), format!("{arch}-apple-{os}{ver}{env}")]);
+                a.extend(kept);
+            } else {
+                a.extend(rest);
+            }
+            let arm64 = a.windows(2).any(|w| w[0] == "-target" && w[1].starts_with("arm64-")) || a.iter().any(|x| x.starts_with("--target=arm64-"));
+            let mut args = vec!["-isysroot".to_string(), path.display().to_string(), "-fuse-ld=lld".into(), "-Wno-unused-command-line-argument".into(), "-Wno-error=incompatible-pointer-types".into()];
+            if arm64 {
+                args.extend(["-Xclang", "-target-feature", "-Xclang", "-pauth"].map(String::from));
+            }
+            args.extend(a);
+            Do::Exec(if tool.ends_with("++") { "clang++" } else { "clang" }.into(), args)
+        }
+        "swiftc" => match script("linux-swiftc.sh") {
+            Ok(s) => Do::Exec(s, [vec!["-sdk".into(), path.display().to_string()], rest].concat()),
+            Err(d) => d,
+        },
+        "metal" | "metallib" => match script("linux-metal.sh") {
+            Ok(s) => Do::Exec("env".into(), [vec![format!("SDKROOT={}", path.display()), s.display().to_string(), tool.clone()], rest].concat()),
+            Err(d) => d,
+        },
+        "lipo" | "otool" | "nm" | "install_name_tool" | "strip" | "size" | "objdump" => Do::Exec(format!("llvm-{}", tool.replace('_', "-")).into(), rest),
+        t => Do::Err(format!("xcrun (linux): no Linux equivalent for {t}"), 1),
+    }
+}
+
 // ------------------------------------------------------------------------------------------------ Carthage's
 
 pub fn run_carthage(argv: Vec<OsString>) -> Result<i32> {
@@ -485,14 +578,49 @@ fn dotnet(args: &[String], l: &dyn Look) -> Do {
 
 // ------------------------------------------------------------------------------------------------ simctl
 
+/// A device as Apple's simctl lists it (its keys, Xcode 27.2; not dataPathSize / logPathSize)
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SimDevice {
-    name: String,
+    /// the device's data folder; its parent holds device.plist (simdevice::sync_device_plist), as on a Mac
+    data_path: String,
+    log_path: String,
     udid: String,
-    state: &'static str,
     is_available: bool,
     device_type_identifier: String,
+    state: &'static str,
+    name: String,
+}
+
+/// A listed device: its simctl_rows row, UDID (the folder when it has none), state, data and log folders
+struct Listed {
+    row: [String; 5],
+    udid: String,
+    state: crate::simdevice::State,
+    data: String,
+    logs: String,
+}
+
+/// Each row's device, its state now; its device.plist brought up to date
+fn listed(rows: Vec<[String; 5]>) -> Vec<Listed> {
+    let scan = crate::simdevice::Scan::now();
+    rows.into_iter()
+        .map(|row| {
+            let inst = crate::instance::by_id(&row[1]);
+            let state = inst.as_ref().map_or(crate::simdevice::State::Shutdown, |i| scan.state(&i.dir));
+            if let Some(i) = &inst {
+                let _ = crate::simdevice::sync_device_plist(i, state);
+            }
+            let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()).display().to_string();
+            Listed {
+                udid: inst.as_ref().map(|i| i.udid.clone()).filter(|u| !u.is_empty()).unwrap_or_else(|| row[1].clone()),
+                data: inst.as_ref().map(|i| abs(&i.dir.join("data"))).unwrap_or_default(),
+                logs: inst.as_ref().map(|i| abs(&i.log_dir)).unwrap_or_default(),
+                state,
+                row,
+            }
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -525,8 +653,9 @@ fn simctl_rows(devices: Vec<[String; 6]>) -> Vec<[String; 5]> {
         .collect()
 }
 
-/// `xcrun simctl list [devices|runtimes] [-j]`: x86Sim's devices as simulators (all "Booted": xcodebuild test boots
-/// what it needs), each named as the device; boot / shutdown / bootstatus answer done
+/// `xcrun simctl list [devices|runtimes] [-j]`: x86Sim's devices as simulators, each named as the device, with its
+/// UDID, state (Booted, Booting, Shutdown), data and log folders and Apple's device type identifier; boot / shutdown /
+/// bootstatus answer done (xcodebuild boots a destination for a run)
 fn simctl(args: &[String]) -> Result<i32> {
     let j = args.iter().any(|a| a == "-j" || a == "--json");
     let args: Vec<&str> = args.iter().map(String::as_str).filter(|a| !matches!(*a, "-j" | "--json")).collect();
@@ -540,6 +669,7 @@ fn simctl(args: &[String]) -> Result<i32> {
     let what = args.get(1).copied().unwrap_or("");
     let ps = simctl_rows(crate::devices::list());
     let mut runtimes: Vec<(String, String)> = ps.iter().map(|p| (p[3].clone(), p[4].clone())).collect();
+    let ds = if matches!(what, "" | "devices") { listed(ps) } else { vec![] };
     runtimes.sort();
     runtimes.dedup();
     if j {
@@ -549,10 +679,18 @@ fn simctl(args: &[String]) -> Result<i32> {
                 runtimes
                     .iter()
                     .map(|(o, v)| {
-                        let devs = ps
+                        let devs = ds
                             .iter()
-                            .filter(|p| (&p[3], &p[4]) == (o, v))
-                            .map(|p| SimDevice { name: p[0].clone(), udid: p[1].clone(), state: "Booted", is_available: true, device_type_identifier: p[2].clone() })
+                            .filter(|d| (&d.row[3], &d.row[4]) == (o, v))
+                            .map(|d| SimDevice {
+                                data_path: d.data.clone(),
+                                log_path: d.logs.clone(),
+                                udid: d.udid.clone(),
+                                is_available: true,
+                                device_type_identifier: crate::simdevice::device_type_id(&d.row[2]),
+                                state: d.state.name(),
+                                name: d.row[0].clone(),
+                            })
                             .collect();
                         (runtime_id(o, v), devs)
                     })
@@ -569,8 +707,8 @@ fn simctl(args: &[String]) -> Result<i32> {
         println!("== Devices ==");
         for (o, v) in &runtimes {
             println!("-- {o} {v} --");
-            for p in ps.iter().filter(|p| (&p[3], &p[4]) == (o, v)) {
-                println!("    {} ({}) (Booted)", p[0], p[1]);
+            for d in ds.iter().filter(|d| (&d.row[3], &d.row[4]) == (o, v)) {
+                println!("    {} ({}) ({})", d.row[0], d.udid, d.state.name());
             }
         }
     }
@@ -596,7 +734,7 @@ mod tests {
             matches!(n, "strip" | "clang-darwin.d/clang" | "clang-darwin.d/clang++").then(|| PathBuf::from(format!("/fl/{n}")))
         }
         fn which(&self, n: &str) -> Option<PathBuf> {
-            if n == "/b/toolset/bin/llvm-lib" || n == "/b/toolset/bin/lipo" {
+            if n == "/b/toolset/bin/llvm-lib" || n == "/b/toolset/bin/lipo" || n == "/r/build/linux-swiftc.sh" {
                 return Some(n.into());
             }
             matches!(n, "llvm-strip" | "llvm-ar" | "llvm-install-name-tool" | "ar" | "libtool").then(|| PathBuf::from(format!("/usr/bin/{n}")))
@@ -680,6 +818,27 @@ mod tests {
         assert_eq!(g("swift build -c release"), exec("swift", "build -c release"));
         // (its options anywhere on the line, after the tool too, as the fork's shell loop took them)
         assert_eq!(g("swift --version"), out("xcrun version 71."));
+    }
+
+    /// x86Sim's own build's (the shell build/linux-bin/xcrun it replaces), a checkout at /r
+    #[test]
+    fn build_rows() {
+        let b = |a: &str| build(&long_options(v(a)), Path::new("/r"), &Fake);
+        const FLAGS: &str = "-isysroot /r/sdks/iPhoneSimulator.sdk -fuse-ld=lld -Wno-unused-command-line-argument -Wno-error=incompatible-pointer-types";
+        assert_eq!(b("-sdk iphonesimulator --show-sdk-path"), out("/r/sdks/iPhoneSimulator.sdk"));
+        assert_eq!(b("--show-sdk-path"), out("/r/sdks/MacOSX.sdk"));
+        assert_eq!(b("-f clang"), out("clang"));
+        assert_eq!(b("-sdk iphonesimulator -r clang -arch arm64 -mios-simulator-version-min=18.0 -c a.c"),
+            exec("clang", &format!("{FLAGS} -Xclang -target-feature -Xclang -pauth -target arm64-apple-ios18.0-simulator -c a.c")));
+        assert_eq!(b("-sdk iphonesimulator clang++ a.cc"), exec("clang++", &format!("{FLAGS} -target x86_64-apple-ios17.0-simulator a.cc")));
+        assert_eq!(b("-sdk iphonesimulator cc --target=arm64-apple-ios17.0-simulator a.c"),
+            exec("clang", &format!("{FLAGS} -Xclang -target-feature -Xclang -pauth --target=arm64-apple-ios17.0-simulator a.c")));
+        assert_eq!(b("--sdk macosx clang -arch arm64 a.c"), exec("clang", "-isysroot /r/sdks/MacOSX.sdk -fuse-ld=lld -Wno-unused-command-line-argument -Wno-error=incompatible-pointer-types -Xclang -target-feature -Xclang -pauth -target arm64-apple-macos10.15 a.c"));
+        assert_eq!(b("-sdk iphonesimulator swiftc a.swift"), exec("/r/build/linux-swiftc.sh", "-sdk /r/sdks/iPhoneSimulator.sdk a.swift"));
+        assert_eq!(b("-sdk iphonesimulator metal k.metal"), Do::Err("xcrun (linux): build/linux-metal.sh does not exist yet: SKIPPED this metal step".into(), 0));
+        assert_eq!(b("install_name_tool -id x a"), exec("llvm-install-name-tool", "-id x a"));
+        assert_eq!(b("actool x"), Do::Err("xcrun (linux): no Linux equivalent for actool".into(), 1));
+        assert_eq!(b("-sdk iphoneos clang"), Do::Err("xcrun (linux): unsupported sdk iphoneos".into(), 1));
     }
 
     /// Carthage's (the fork's carthage/bin/xcrun)

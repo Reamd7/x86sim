@@ -164,6 +164,11 @@ fn answering_shell(inst: &Instance, not: Option<u32>) -> Option<u32> {
     shells.map(|e| e.sock).filter(|s| Some(ax::pid_of_sock(s)) != not).find(|s| matches!(ax::ask(s, &json!({"op": "info"}), PROBE_TIMEOUT), Ok(Some(v)) if v.get("error").is_none())).map(|s| ax::pid_of_sock(&s))
 }
 
+/// The shell on screen (its pid inside the phone), whether it answers or not
+pub fn shell_on_screen(inst: &Instance) -> Option<u32> {
+    ax::endpoints(inst).into_iter().find(|e| e.fg && ax::SHELLS.contains(&ax::fg_bundle(&e.sock).as_str())).map(|e| ax::pid_of_sock(&e.sock))
+}
+
 /// The shell answering now (its pid inside the phone), None when none does
 pub fn shell_pid(inst: &Instance) -> Option<u32> {
     answering_shell(inst, None)
@@ -211,7 +216,7 @@ pub fn unresponsive_hint(phone: Option<&str>, err: &str) -> Option<String> {
     }
     let why = if s.hung_reason.is_empty() { String::new() } else { format!(" ({})", s.hung_reason) };
     Some(format!(
-        "{} is unresponsive: its SpringBoard does not answer{why}{}. Restart it: MCP sim_restart phone={} (or Restart in the launcher)",
+        "{} is unresponsive: its SpringBoard does not answer{why}{}. Recover it: MCP sim_recover phone={} restarts the stuck service through the phone's launchd (x86sim recover); if that fails, sim_restart (or Restart in the launcher)",
         s.name,
         if s.hung { "" } else { " right now (it may still be busy)" },
         s.name

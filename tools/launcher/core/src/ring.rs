@@ -88,6 +88,60 @@ impl Frame {
     }
 }
 
+/// A sparse sample of a frame for telling movement from noise ([`Sample::moved`]): the pixel at every
+/// [`Sample::STEP`]th column of every STEP-th row, RGB. 1206x2622: 151 x 328 = ~50k samples, read in about a
+/// millisecond.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sample {
+    w: u32,
+    h: u32,
+    px: Vec<[u8; 3]>,
+}
+
+impl Sample {
+    pub const STEP: usize = 8;
+    /// A sample counts as changed when one of its channels moved by more than this (0-255): a fade of a few levels a
+    /// frame stays under it until it adds up against the anchor (the frame movement was last seen on)
+    pub const DIFF: u8 = 32;
+    /// The screen moves when more than this share of the samples changed. Under it (measured on an iPhone 17 Pro): a
+    /// text caret (0.016%), a 37 pt spinner (~0.075%), the status bar's clock turning a minute (at most ~0.17%). Over
+    /// it: a push, a sheet, a scroll, a keyboard coming up, an alert (each well over 5%), a switch toggling (~0.4%), a
+    /// 200 pt view moving (0.4-1%).
+    pub const SHARE: f64 = 0.003;
+
+    /// The sample of a frame (`px`: its BGRA rows, `f.stride` apart; `f.bgra` or Ring::latest_with's slice)
+    pub fn of(f: &Frame, px: &[u8]) -> Sample {
+        let (w, h, s) = (f.w as usize, f.h as usize, f.stride as usize);
+        let mut v = Vec::with_capacity(w.div_ceil(Self::STEP) * h.div_ceil(Self::STEP));
+        for y in (0..h).step_by(Self::STEP) {
+            for x in (0..w).step_by(Self::STEP) {
+                let o = y * s + x * 4;
+                if let Some(p) = px.get(o..o + 3) {
+                    v.push([p[2], p[1], p[0]]);
+                }
+            }
+        }
+        Sample { w: f.w, h: f.h, px: v }
+    }
+
+    /// The share of samples that changed between `self` and `b` (0.0 to 1.0); another size (a rotation) is 1.0
+    pub fn change(&self, b: &Sample) -> f64 {
+        if (self.w, self.h) != (b.w, b.h) || self.px.len() != b.px.len() {
+            return 1.0;
+        }
+        if self.px.is_empty() {
+            return 0.0;
+        }
+        let n = self.px.iter().zip(&b.px).filter(|(p, q)| (0..3).any(|c| p[c].abs_diff(q[c]) > Self::DIFF)).count();
+        n as f64 / self.px.len() as f64
+    }
+
+    /// Whether the screen moved from `self` to `b`: more than SHARE of the samples changed by more than DIFF
+    pub fn moved(&self, b: &Sample) -> bool {
+        self.change(b) > Self::SHARE
+    }
+}
+
 /// The longest a caller may wait for a fresh frame (Ring::latest_since): the hub's ?fresh=, MCP's fresh and the CLI's
 /// --fresh=MS all go through it, so a caller cannot hold a hub connection thread for longer (GitHub #309 review)
 pub const FRESH_MAX: std::time::Duration = std::time::Duration::from_secs(10);
@@ -343,6 +397,11 @@ impl Ring {
             libc::syscall(libc::SYS_futex, addr, 0 as libc::c_int /* FUTEX_WAIT */, (seq & 0xffff_ffff) as u32, &ts as *const libc::timespec, std::ptr::null::<u32>(), 0u32);
         }
         true
+    }
+
+    /// The sample ([`Sample`]) of the newest frame, read in place; None without a frame or on a torn read
+    pub fn sample(&mut self) -> Option<Sample> {
+        self.latest_with(Sample::of)
     }
 
     /// The launcher's home test on the newest frame published after `after_unix_s`: not the boot logo (~98% dark)
@@ -699,5 +758,85 @@ mod tests {
                 .collect(),
         };
         assert_eq!(decode(&f.png_reduced(0, 3).unwrap()), (1, 1, vec![113, 113, 113]));
+    }
+
+    /// A rectangle (x, y, w, h) in pixels and its grey level
+    type Rect = ((usize, usize, usize, usize), u8);
+    /// A frame of an iPhone 17 Pro's size, all `bg` (grey), with `rects` drawn on it
+    fn screen(bg: u8, rects: &[Rect]) -> Frame {
+        let (w, h) = (1206usize, 2622usize);
+        let mut bgra = vec![bg; w * h * 4];
+        for &((x0, y0, rw, rh), v) in rects {
+            for y in y0..y0 + rh {
+                for x in x0..x0 + rw {
+                    bgra[(y * w + x) * 4..(y * w + x) * 4 + 3].fill(v);
+                }
+            }
+        }
+        Frame { w: w as u32, h: h as u32, stride: (w * 4) as u32, seq: 1, t_ns: 0, bgra }
+    }
+    fn sample(f: &Frame) -> super::Sample {
+        super::Sample::of(f, &f.bgra)
+    }
+
+    /// Movement is told from noise on the sparse grid: a still screen, a caret's blink, the clock's minute and a
+    /// fade's single step are not movement; a page change, a switch toggling, the fade over a few frames and a
+    /// rotation are
+    #[test]
+    fn motion_on_a_sparse_grid() {
+        let white = sample(&screen(255, &[]));
+        assert_eq!(white.change(&sample(&screen(255, &[]))), 0.0);
+        assert!(!white.moved(&white));
+        // a text caret: 2 pt x 22 pt (6 x 66 px), on a sampled column (the worst case)
+        let caret = sample(&screen(255, &[((200, 600, 6, 66), 0)]));
+        assert!(caret.change(&white) > 0.0 && !white.moved(&caret), "{}", white.change(&caret));
+        // the status bar's clock: every pixel of "10:00" (45 x 13 pt) changed at once
+        let clock = sample(&screen(255, &[((80, 40, 135, 40), 0)]));
+        assert!(!white.moved(&clock), "{}", white.change(&clock));
+        // a spinner (37 pt: a 111 px ring, 12 px thick) redrawn all round (measured on a phone: ~0.075%)
+        let ring = |v: u8| sample(&screen(255, &[((540, 1200, 111, 12), v), ((540, 1299, 111, 12), v), ((540, 1212, 12, 87), v), ((639, 1212, 12, 87), v)]));
+        assert!(!ring(200).moved(&ring(60)), "{}", ring(200).change(&ring(60)));
+        // a whole 37 pt square redrawn is over it (a small view changing is movement)
+        let square = sample(&screen(255, &[((540, 1200, 111, 111), 0)]));
+        assert!(white.moved(&square), "{}", white.change(&square));
+        // a switch toggling (51 x 31 pt: green on, grey off) is
+        let off = sample(&screen(255, &[((1000, 900, 153, 93), 220)]));
+        let on = sample(&screen(255, &[((1000, 900, 153, 93), 80)]));
+        assert!(off.moved(&on), "{}", off.change(&on));
+        // a page change: a list replaced by another (rows moved)
+        let rows = |dy: usize| sample(&screen(255, &(0..15).map(|i| ((48, 300 + i * 132 + dy, 1110, 60), 30)).collect::<Vec<_>>()));
+        assert!(rows(0).moved(&rows(66)));
+        // a fade from white to black in 12-level steps: each step alone is under DIFF, against the anchor (the frame
+        // before the fade) the third one is over it
+        let fade = |k: u8| sample(&screen(255 - 12 * k, &[]));
+        assert!((1..=5).all(|k| !fade(k - 1).moved(&fade(k))));
+        let anchor = fade(0);
+        assert!(!anchor.moved(&fade(2)) && anchor.moved(&fade(3)));
+        // a rotation (another size): moved
+        let turned = super::Sample::of(&Frame { w: 2622, h: 1206, stride: 2622 * 4, seq: 1, t_ns: 0, bgra: vec![255; 2622 * 1206 * 4] }, &vec![255; 2622 * 1206 * 4]);
+        assert!(white.moved(&turned));
+    }
+
+    /// Ring::sample reads the newest frame in place, as Sample::of on a copy of it would
+    #[test]
+    fn ring_sample_is_the_newest_frame() {
+        let dir = std::env::temp_dir().join(format!("x86sim-ring-sample-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.ring");
+        let mut w = Writer::new(&path, 40, 24);
+        let mut r = super::Ring::new(&path);
+        assert!(r.sample().is_none());
+        w.publish();
+        let a = r.sample().unwrap();
+        assert_eq!(a, super::Sample::of(&r.latest().unwrap(), &r.latest().unwrap().bgra));
+        // every pixel of the next frame differs by 1 level: not moved
+        w.publish();
+        assert!(!a.moved(&r.sample().unwrap()));
+        // 100 levels later: moved
+        for _ in 0..100 {
+            w.publish();
+        }
+        assert!(a.moved(&r.sample().unwrap()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

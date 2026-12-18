@@ -14,7 +14,7 @@
           ]
         },
         "covered": {
-          "description": "under another app's window (iPadOS windowed apps / Stage Manager): not visible, a touch there hits that window",
+          "description": "out of a finger's reach (XCUITest: not hittable): UIKit's hit test at its point finds another view of its app\nin front of it (an overlay, a sheet that is not modal), or it is under another app's window (iPadOS windowed\napps / Stage Manager). A touch at its point lands on what covers it",
           "type": "boolean"
         },
         "empty": {
@@ -51,7 +51,7 @@
           ]
         },
         "hit": {
-          "description": "where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a\nForm, whose label a touch does not flip)",
+          "description": "where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a\nForm, whose label a touch does not flip), else the app's accessibilityActivationPoint when it set one (a\nslider's thumb), where VoiceOver and XCUITest touch, else the centre of the part that shows when a list around\nit cuts it (a row half scrolled past the list's edge)",
           "items": {
             "format": "double",
             "type": "number"
@@ -199,6 +199,31 @@
         "frame",
         "ms",
         "added"
+      ],
+      "type": "object"
+    },
+    "Settled": {
+      "description": "How a wait for a still screen ended (settle, settle_since; an action's `settle`)",
+      "properties": {
+        "moved": {
+          "description": "the screen moved during the wait (more than a text caret, the clock or a spinner: ring::Sample)",
+          "type": "boolean"
+        },
+        "ms": {
+          "description": "how long the wait took (an action's: until its screen was read)",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "still": {
+          "description": "false: it was still moving when the wait ran out (a video, a game, an endless animation)",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "moved",
+        "still",
+        "ms"
       ],
       "type": "object"
     },
@@ -359,6 +384,17 @@
         }
       ],
       "description": "the screen after it settled (None when the action asked for none)"
+    },
+    "settle": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Settled"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "how the wait for a still screen before `screen` ended (None when the action asked for no screen)"
     }
   },
   "required": [

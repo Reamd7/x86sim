@@ -44,16 +44,16 @@ pub fn build(d: &Path, device: bool, release: bool, say: Say) -> Result<PathBuf>
     newer.or(apps.first()).cloned().with_context(|| format!("the build wrote no .app under {}", d.join("bin").join(config).display()))
 }
 
-/// `x86sim tool codesign`: codesign for the iOS workload's tasks: ad-hoc signatures (what a simulator build gets) and
-/// --verify, through rcodesign. A device build is signed afterwards with the user's identity (x86sim dev device).
+/// `x86sim tool codesign`: codesign for the iOS workload's tasks and for x86Sim's own build (build/linux-bin/codesign):
+/// ad-hoc signatures (what a simulator build gets) and --verify, through rcodesign. A device build is signed afterwards
+/// with the user's identity (x86sim dev device).
 pub fn codesign(args: Vec<OsString>) -> Result<i32> {
     let args = crate::dev::tools::strings(args);
     if let Some(log) = std::env::var_os("XCRUN_LOG") {
         use std::io::Write;
         let _ = std::fs::OpenOptions::new().append(true).create(true).open(log).and_then(|mut f| writeln!(f, "codesign {}", args.join(" ")));
     }
-    let rc =
-        super::super::which("rcodesign").or_else(|| Some(super::super::home().join(".cargo/bin/rcodesign")).filter(|p| p.is_file())).context("rcodesign not found (x86sim dev setup toolchain)")?;
+    let rc = crate::dev::ship::sign::rcodesign()?;
     let (mut ent, mut path, mut verify, mut sign) = (None, None, false, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -81,9 +81,29 @@ pub fn codesign(args: Vec<OsString>) -> Result<i32> {
                 plist::Value::from_file(path.join("Info.plist")).ok().and_then(|v| Some(v.as_dictionary()?.get("CFBundleExecutable")?.as_string()?.to_string())).context("no CFBundleExecutable")?;
             path = path.join(exe);
         }
-        let ok = Command::new(&rc).arg("verify").arg(&path).output().is_ok_and(|o| o.status.success())
-            || Command::new(&rc).arg("print-signature-info").arg(&path).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("ADHOC"));
-        return Ok(if ok { 0 } else { 1 });
+        let o = Command::new(&rc).arg("verify").arg(&path).output().with_context(|| rc.display().to_string())?;
+        if o.status.success() {
+            return Ok(0);
+        }
+        // rcodesign also wants a CMS (certificate) blob, which an ad-hoc signature never has: an ADHOC signature whose
+        // only reported problem is that missing CMS passes. A code digest mismatch (a file changed after signing) is a
+        // problem: build/linux-bin/codesign's shell version let it pass, looking for "error" only
+        let text = [o.stdout, o.stderr].concat();
+        let text = String::from_utf8_lossy(&text);
+        let other = text.lines().filter(|l| !l.contains("CMS error") && !l.contains("problems reported during verification")).any(|l| {
+            let l = l.to_lowercase();
+            l.contains("error") || l.contains("mismatch")
+        });
+        let adhoc = || {
+            Command::new(&rc).arg("print-signature-info").arg(&path).output().is_ok_and(|o| {
+                String::from_utf8_lossy(&o.stdout).lines().any(|l| l.contains("flags: CodeSignatureFlags(") && l.contains("ADHOC"))
+            })
+        };
+        if !other && adhoc() {
+            return Ok(0);
+        }
+        eprint!("{text}");
+        return Ok(1);
     }
     let mut c = Command::new(&rc);
     c.arg("sign");

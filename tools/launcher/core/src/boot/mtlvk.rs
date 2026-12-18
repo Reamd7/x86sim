@@ -45,15 +45,18 @@ pub fn live(base: &Path) -> Option<u32> {
 }
 
 /// How many phones render through `sock`, besides the one in `own_prefix`: their prefixes, from their darlingservers
-/// and their boots (a running phone has both, and counts once)
+/// and their boots (a running phone has both, and counts once). A boot counts when it was given the socket
+/// (A64_MTLVK_SOCKET) or when the socket is in its own state dir's socket dir: the helper's own phone, which starts it
+/// before its container, so no darlingserver names it yet (`owns`).
 pub fn users(sock: &Path, own_prefix: Option<&Path>) -> usize {
     let mine = |pre: &str| own_prefix.is_some_and(|o| Path::new(pre) == o);
     let on = |p: &Proc, k: &str| p.var(k).is_some_and(|v| proc::same_path(Path::new(&v), sock));
+    let me = std::process::id();
     let prefixes: std::collections::HashSet<PathBuf> = Proc::all()
         .filter_map(|p| match p.comm().as_str() {
             "darlingserver" => p.argv().get(1).cloned().filter(|_| on(&p, "X86SIM_MTLVK_SOCKET")),
-            // (a boot without its prefix named counts on its own)
-            super::COMM => on(&p, "A64_MTLVK_SOCKET").then(|| p.var("A64_DPREFIX").unwrap_or_else(|| format!("boot {}", p.0))),
+            // (a boot without its prefix named counts on its own; a boot never counts itself)
+            super::COMM if p.0 != me => (on(&p, "A64_MTLVK_SOCKET") || owns(&p, sock)).then(|| p.var("A64_DPREFIX").unwrap_or_else(|| format!("boot {}", p.0))),
             _ => None,
         })
         .filter(|pre| !mine(pre))
@@ -72,28 +75,66 @@ pub fn stop(base: &Path, own_prefix: Option<&Path>) {
             return;
         }
     }
-    if let Some(pid) = proc::pidfile(&with(base, "pid")).filter(|p| proc::is(*p, "mtlvk")) {
-        proc::kill(pid, libc::SIGTERM);
+    // by pid and start time: the pidfile may be another phone's, and its pid reused
+    if let Some(id) = proc::pidfile(&with(base, "pid")).filter(|p| proc::is(*p, "mtlvk")).and_then(proc::ProcId::of) {
+        let signal = |sig| {
+            if id.alive() {
+                proc::kill(id.pid, sig);
+            }
+        };
+        signal(libc::SIGTERM);
         for _ in 0..20 {
-            if !proc::is(pid, "mtlvk") {
+            if !id.alive() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        if proc::is(pid, "mtlvk") {
-            proc::kill(pid, libc::SIGKILL);
-        }
+        signal(libc::SIGKILL);
     }
     for ext in ["pid", "sock", "gpu", "sock.state"] {
         let _ = std::fs::remove_file(with(base, ext));
     }
 }
 
-/// Every helper a state dir started (one per GPU it was booted on), each unless another phone uses it
-pub fn stop_all(state: &Path, own_prefix: Option<&Path>) {
-    for pidfile in crate::gpu::pidfiles_in(state) {
-        stop(&pidfile.with_extension(""), own_prefix);
+/// A boot `p` of the state dir whose socket dir holds `sock` (its A64_STATE, else the default beside its device, as
+/// super::state_of)
+fn owns(p: &Proc, sock: &Path) -> bool {
+    let st = p.var("A64_STATE").map(PathBuf::from).or_else(|| {
+        let dev = PathBuf::from(p.var("A64_DEVICE")?);
+        Some(dev.parent()?.join(format!("run-a64{}", super::sfx(&dev))))
+    });
+    st.zip(sock.parent()).is_some_and(|(st, dir)| proc::same_path(&crate::rundir::sockets(&st), dir))
+}
+
+/// The record of a shared helper (`<socket dir>/mtlvk.shared`: its socket): a phone that renders through another
+/// state dir's helper (A64_MTLVK_SOCKET) has no pidfile of it, so its stops (`stop_all`) find that helper here.
+fn shared_record(state: &Path) -> PathBuf {
+    crate::rundir::sockets(state).join("mtlvk.shared")
+}
+
+/// Records `sock` as the helper a boot of `state` renders through, when it is another state dir's (one of its own has
+/// its pidfile). Only `stop_all` removes the record: a restart that moved off the helper leaves it for the stop.
+pub fn record_shared(state: &Path, sock: &Path) {
+    let dir = crate::rundir::sockets(state);
+    if sock.parent().is_some_and(|d| proc::same_path(d, &dir)) {
+        return;
     }
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(shared_record(state), format!("{}\n", sock.display()));
+}
+
+/// Every helper a state dir started (one per GPU it was booted on) and the one it shared (`record_shared`), each
+/// unless another phone uses it. A shared helper outlived its last phone when the phone that started it stopped first:
+/// this phone's stop looked only at its own state dir. Each is checked and stopped with its lock held (`lock`): a
+/// boot or a watch starting one there is waited for, and then counts (`users`).
+pub fn stop_all(state: &Path, own_prefix: Option<&Path>) {
+    let shared = std::fs::read_to_string(shared_record(state)).ok().map(|s| PathBuf::from(s.trim())).filter(|s| s.is_absolute());
+    let bases = crate::gpu::pidfiles_in(state).into_iter().map(|p| p.with_extension("")).chain(shared.map(|s| s.with_extension("")));
+    for base in bases {
+        let _l = lock(&base);
+        stop(&base, own_prefix);
+    }
+    let _ = std::fs::remove_file(shared_record(state));
 }
 
 /// The processes of one phone that its boot moves into its scope carry these (container::join_scope): the helper,
@@ -272,7 +313,7 @@ mod tests {
     #[test]
     fn starts_outside_the_phone() {
         use std::os::unix::fs::PermissionsExt;
-        let t = std::env::temp_dir().join(format!("x86sim-mtlvk-{}", std::process::id()));
+        let t = crate::aot::scratch().join(format!("x86sim-mtlvk-{}", std::process::id()));
         std::fs::create_dir_all(&t).unwrap();
         // a stand-in named mtlvk: makes its socket file, then waits
         let bin = t.join("mtlvk");
@@ -296,12 +337,112 @@ mod tests {
         }
     }
 
+    /// A test dir (removed when dropped) with a stand-in helper named mtlvk (makes its socket file, waits, ends on
+    /// SIGTERM) and a stand-in boot named x86sim-boot (waits, ends on SIGTERM)
+    struct Rig(std::path::PathBuf, Vec<std::process::Child>);
+
+    impl Rig {
+        fn new(name: &str) -> Rig {
+            use std::os::unix::fs::PermissionsExt;
+            let t = crate::aot::scratch().join(format!("x86sim-mtlvk-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&t).unwrap();
+            // (scripts: a process's name is its file's; a symlink to coreutils' sleep refuses another name)
+            for (name, touch) in [("mtlvk", "touch \"$1\"\n"), (super::super::COMM, "")] {
+                std::fs::write(t.join(name), format!("#!/bin/sh\ntrap 'kill $!; exit 0' TERM\n{touch}sleep 60 &\nwait\n")).unwrap();
+                std::fs::set_permissions(t.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            Rig(t, vec![])
+        }
+
+        /// A helper of state dir `st` on the cpu (its pidfile and socket in st's socket dir); its base
+        fn helper(&mut self, st: &std::path::Path) -> std::path::PathBuf {
+            let base = crate::rundir::sockets(st).join("mtlvk-cpu");
+            std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+            let c = std::process::Command::new(self.0.join("mtlvk")).arg(super::with(&base, "sock")).spawn().unwrap();
+            std::fs::write(super::with(&base, "pid"), format!("{}\n", c.id())).unwrap();
+            self.1.push(c);
+            self.wait(|| super::live(&base).is_some());
+            base
+        }
+
+        /// A boot of state dir `st` with its prefix
+        fn boot(&mut self, st: &std::path::Path, prefix: &str) -> u32 {
+            let c = std::process::Command::new(self.0.join(super::super::COMM)).env("A64_STATE", st).env("A64_DPREFIX", prefix).spawn().unwrap();
+            let pid = c.id();
+            self.1.push(c);
+            self.wait(|| super::proc::is(pid, super::super::COMM));
+            pid
+        }
+
+        fn wait(&self, f: impl Fn() -> bool) {
+            let t0 = std::time::Instant::now();
+            while !f() {
+                assert!(t0.elapsed().as_secs() < 10, "timed out");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            for c in &mut self.1 {
+                // (their sleep goes with them)
+                super::proc::kill(c.id(), libc::SIGTERM);
+                let _ = c.wait();
+            }
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Two phones on one GPU, the second sharing the first's helper: when the first stopped first, the second's stop
+    /// looked only at its own state dir and the helper outlived both. The sharer's stop ends it (its record), and
+    /// keeps it while the helper's own phone boots (no darlingserver names the socket yet)
+    #[test]
+    fn sharer_stops_the_helper_it_shared() {
+        let mut r = Rig::new("shared");
+        let (owner, sharer) = (r.0.join("run-a64-gpu1"), r.0.join("run-a64-gpu2"));
+        let base = r.helper(&owner);
+        let sock = super::with(&base, "sock");
+        super::record_shared(&sharer, &sock);
+        assert!(super::shared_record(&sharer).exists());
+        // the owner booting again: it counts, the sharer's stop keeps the helper
+        let boot = r.boot(&owner, "/p1");
+        assert_eq!(super::users(&sock, Some(std::path::Path::new("/p2"))), 1);
+        assert_eq!(super::users(&sock, Some(std::path::Path::new("/p1"))), 0, "a boot does not count for its own prefix");
+        super::stop_all(&sharer, Some(std::path::Path::new("/p2")));
+        assert!(super::live(&base).is_some(), "stopped while its own phone booted");
+        super::proc::kill(boot, libc::SIGTERM);
+        r.wait(|| !super::proc::is(boot, super::super::COMM));
+        // its last phone stops: it ends, and so does the record
+        super::record_shared(&sharer, &sock);
+        super::stop_all(&sharer, Some(std::path::Path::new("/p2")));
+        let gone = super::live(&base).is_none();
+        let record = super::shared_record(&sharer).exists();
+        for st in [&owner, &sharer] {
+            let _ = std::fs::remove_dir_all(crate::rundir::sockets(st));
+        }
+        assert!(gone, "the shared helper outlived its last phone");
+        assert!(!record);
+    }
+
+    /// A phone on its own state dir's helper records nothing (its pidfile is the record)
+    #[test]
+    fn own_helper_not_recorded() {
+        let t = crate::aot::scratch().join(format!("x86sim-mtlvk-own-{}", std::process::id()));
+        let st = t.join("run-a64-x");
+        super::record_shared(&st, &crate::rundir::sockets(&st).join("mtlvk.sock"));
+        let recorded = super::shared_record(&st).exists();
+        let _ = std::fs::remove_dir_all(crate::rundir::sockets(&st));
+        let _ = std::fs::remove_dir_all(&t);
+        assert!(!recorded);
+    }
+
     /// Issue #307: phones that find the helper gone together wait for one another's start
     #[test]
     fn lock_serializes() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
-        let t = std::env::temp_dir().join(format!("x86sim-mtlvk-lock-{}", std::process::id()));
+        let t = crate::aot::scratch().join(format!("x86sim-mtlvk-lock-{}", std::process::id()));
         std::fs::create_dir_all(&t).unwrap();
         let base = t.join("mtlvk");
         let (inside, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));

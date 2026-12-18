@@ -21,7 +21,8 @@ status bar: 2:23 AM | Cellular: No signal | 100% battery power: Not charging
 ```
 
 - **Refs are stable.** An element keeps its ref for as long as it is on screen, across snapshots and CLI calls,
-  so an agent can act on a ref it saw a few steps back. `snapshot diff=true` shows only what changed (`+` new,
+  so an agent can act on a ref it saw a few steps back (a web view keeps its own while it shows the same page: the same
+  title and URL; another page is a new element). `snapshot diff=true` shows only what changed (`+` new,
   `-` gone, `~` a label, value or state changed).
 - **JSON has a version and a change signature.** Every `--json` output and MCP structured result carries `"schema"`,
   its layout version ([JSON.md](JSON.md) documents each one); `snapshot` also carries `"rev"`, a 16-digit hash of what is on screen (each element's ref, role, label, value and
@@ -32,19 +33,50 @@ status bar: 2:23 AM | Cellular: No signal | 100% battery power: Not charging
   is its own `app`, else the top-level one; the same for the others), elements drop `oid`, `key` and `more` (refs stand
   for the first two), frames are in whole points, and `"compact": true` marks it. `schema` and `rev` are the same as in the full JSON.
 - **Actions answer with the result.** `tap`, `long_press`, `type`, `key`, `scroll`, `scroll_to`, `swipe`,
-  `press`, `open_url`, `app_launch` and `app_terminate` wait until the screen has settled (no new frames and no
-  transition still running) and answer with the next snapshot, or only the changes (`after: "diff"`), or nothing
-  (`after: "none"`).
-- **Targets**: a ref (`@e3`), an accessibility identifier (`id:com.apple.settings.general`), label text (exact,
-  then prefix, then substring, with an alert over the app before the app beneath it), or `x`/`y` in points. An
-  element the app has loaded but scrolled out of view is scrolled into view before it is tapped.
+  `press`, `open_url`, `app_launch` and `app_terminate` wait until the screen has settled and answer with the next
+  snapshot, or only the changes (`after: "diff"`), or nothing (`after: "none"`).
+  - **Settled** means still, not "no new frames": each new frame is compared with the last one that moved, on a sparse
+    grid (every 8th pixel of every 8th row). The screen moves only when more than 0.3% of those samples change by more
+    than 32 levels in a channel. A blinking caret (0.016%), a spinner (~0.075%) or the status bar's clock don't count;
+    a push, a sheet, a scroll, a keyboard or a switch toggling do. A slow fade adds up against that frame, so it
+    counts too.
+  - The wait ends 250 ms after the last movement, or 800 ms after the action if nothing moved (600 ms if no frame came
+    at all). It is capped at 3 s (5 s after `open_url` and `app_launch`). An app that reports a one-shot animation
+    still running (a push, a sheet), or whose main thread answers busy, is asked again, up to the same cap; an app
+    still busy then is named in the answer's first line.
+  - **Still moving at the cap** (a video, a game, an endless animation): the answer says "The screen was still
+    changing after N s" above the screen as it was then. The JSON (`--json`) has `settle`: `moved`, `still`, `ms`.
+  - **Nothing changed**: when the screen after an action has the same `rev` as the last screen this MCP session
+    answered with on that phone (from `snapshot`, an action, `wait_for`, `wait` or `screenshot marks`), the answer is
+    the action's line and "The screen did not change." instead of the same snapshot again.
+- **Targets**: a ref (`@e3`), an accessibility identifier (`id:com.apple.settings.general`), label text (a label or
+  identifier exactly, as XCUITest's queries match, then a label's prefix, then a part of it; an alert over the app
+  before the app beneath it, the status bar last), or `x`/`y` in points. An element with no label is named only by its
+  identifier, never by its value (the status bar's Wi-Fi icon, value "3 of 3 Wi-Fi bars", is not `Wi-Fi`). An element
+  the app has loaded but scrolled out of view is scrolled into view before it is tapped.
+- **Out of reach**: an element a touch at its point does not reach (an overlay in front of it in its app, a sheet
+  that is not modal) stays in the snapshot, marked `[covered]` (`"covered": true`): UIKit's hit test at its point
+  finds another view, as XCUITest's `isHittable` says. A target matches an element a finger reaches before a covered
+  one, even a closer match, and `tap` on a covered one fails, naming the view the touch would land on. A list's row
+  under its pinned section header is covered by the header, and a row scrolled past the list's edge is touched in
+  its part inside the list (wholly past it, it is off screen). `scroll_to` has the app scroll a covered one into view
+  (a row: to the list's middle) and otherwise fails the same way.
+- **The point to touch** is the app's `accessibilityActivationPoint` when it set one away from the centre (a slider's
+  thumb), where VoiceOver and XCUITest touch, the switch of a row-wide switch, else the visible part's centre. The
+  snapshot's `(x,y)` is that point; JSON gives it as `hit` when it is not the centre.
+- **Apps the system zooms**: an app laid out for an older, smaller screen (built with an older SDK: 393x852 points on
+  an iPhone 17 Pro; without a launch screen: 320x480, letterboxed) is zoomed to fit the display. Its frames and points
+  are the display's, as Apple's accessibility gives them, so they match `screenshot` and `tap`.
 - **Typing** inserts text into the focused field as the software keyboard does, so any characters work (`clear`
   empties the field first, `submit` presses return). `keys=true` presses hardware keys instead.
 - **Holding a key**: `key` presses a hardware key; `hold_ms` holds it that long, `action=down` holds it until
   `action=up` (a game that reads the keyboard's state, such as Unity's `Input.GetAxis`, moves while it is held).
 - **`wait_for`** returns when a target appears (or, with `gone`, disappears). It checks again on every new
   frame rather than polling on a timer. **`wait`** only lets `seconds` pass (a game playing on between inputs, a pause
-  between batch steps); it can be cancelled like other long calls.
+  between batch steps); it can be cancelled like other long calls. **`wait` with `still: true`** (or with no
+  `seconds`) waits instead until the screen stands still (nothing moved for 250 ms, as above), at most `seconds`
+  (default 10). It answers how long that took, or that the screen was still changing; with `after: "full"` or
+  `"diff"` it also answers the screen (default `"none"`). On the command line: `x86sim wait still [S] [--after full]`.
 - **`screenshot`** returns the screen as an image, one pixel per point by default, so its coordinates match the
   snapshot's. `marks=true` outlines every element with its ref, `target` crops to one element (below),
   `region=[x, y, width, height]` (points) to a part of the screen. `format=jpeg` (`quality`, default 80) is about an
@@ -77,6 +109,7 @@ x86sim --phone ram2 tap @e17                 # or: tap "General", tap id:com.app
 x86sim --phone ram2 type "hello@example.com" --submit
 x86sim --phone ram2 scroll-to "Privacy & Security"
 x86sim --phone ram2 wait-for "Wi-Fi" --timeout 10
+x86sim --phone ram2 wait still 5              # until nothing moves (a caret or spinner aside), at most 5 s
 x86sim --phone ram2 screenshot shot.png 3    # device pixels divided by 3: points on a 3x phone
 x86sim --phone ram2 fill Email=me@example.com Password=s3cret --submit-tap "Sign In"
 x86sim --phone ram2 set-value "Volume" 75%
@@ -96,7 +129,10 @@ Settings, about 15 ms on the home screen, and 25-35 ms for a long web page (abou
 **First snapshot.** A phone's first snapshot turns accessibility on, and SpringBoard then loads about 140
 accessibility bundles before its icons have labels. That snapshot waits for them and comes complete in about
 0.7-1.0 s on an iPhone 17 Pro. Later ones are warm, also after the phone has idled for minutes, and so is the first
-snapshot of an app launched afterwards (about 0.1 s: it loads the bundles at launch). In Apple's simulator, turning
+snapshot of an app launched afterwards (about 0.1 s: it loads the bundles at launch). `x86sim wait home` and the
+pool's waits (`phone_take`, `pool up`) return only once SpringBoard names its icons, so on a phone they call ready the
+first `tap "Safari"` finds its icon at once (right after the home screen it did not in 5 of 6 boots: a fresh
+boot's SpringBoard took longer than the first snapshot waits for its bundles). In Apple's simulator, turning
 accessibility on in a fresh Settings takes about 0.4 s natively before its labels are there. `tests/ax/axfirst_e2e.py`
 measures all of this on a phone of your own.
 
@@ -142,8 +178,12 @@ formats and what capture changes for an app: [protocols/NET.md](protocols/NET.md
 
 `phones_list` lists every device with its state, whether it reached the home screen, whether it hangs, and the GPU
 it renders on (`gpu_name`). At the home screen it also gives `input` ("ready", or why touches can't arrive) and
-`backboardd` (running or not); a device whose input socket is down or whose backboardd is gone is `unresponsive`,
-with the reason in `hung_reason`. A device the kernel's OOM killer hit has `oom`: off, "lost at <time>: the host ran
+`backboardd` (running or not); a device whose input socket is down or whose backboardd is gone or stopped is
+`unresponsive`, with the reason in `hung_reason`. `sim_recover` brings such a device (or one whose SpringBoard hangs)
+back without a reboot: the stuck backboardd or SpringBoard is restarted through the device's own launchd (`launchctl
+kickstart -k`, as `xcrun simctl spawn booted launchctl kickstart -k user/foreground/com.apple.backboardd` on a Mac;
+open apps close), and it returns once SpringBoard answers and touches arrive, about 20 s. Other tools on that device
+wait for it meanwhile instead of failing. When it fails, `sim_restart`. A device the kernel's OOM killer hit has `oom`: off, "lost at <time>: the host ran
 out of memory: the kernel's OOM killer killed its darlingserver ..." (also the error of every tool that finds it off);
 running, what was killed (an app's `app_state` last exit says so when it was that app). `sim_add_device` / `sim_delete` create and delete devices, `sim_gpu` lists the host's
 GPUs and sets a device's, `sim_translator` a device's translator settings (per program; [DEBUGGING.md](DEBUGGING.md#translator-settings-per-device)). `app_state` says what an app is doing (running, pid, foreground / background / suspended / not responding,
@@ -274,7 +314,7 @@ their recent calls.
 
 | Group | Tools |
 |---|---|
-| Devices | `phones_list` (`sim_status` is the same), `sim_devices`, `sim_add_device`, `sim_delete`, `sim_start`, `sim_stop`, `sim_restart`, `sim_pause` / `sim_resume` (freeze a running device: no CPU, its memory kept; resumes at once), `sim_limits` (host limits and a device's caps, docs/LIMITS.md), `sim_processes` (a device's processes, as `x86sim ps`), `host_check` (can devices run on this computer, as `x86sim check`), `runtime_delete`, `aot_status` |
+| Devices | `phones_list` (`sim_status` is the same), `sim_devices`, `sim_add_device`, `sim_delete`, `sim_start`, `sim_stop`, `sim_restart`, `sim_recover` (a stuck backboardd or SpringBoard restarted through the device's launchd, no reboot), `sim_pause` / `sim_resume` (freeze a running device: no CPU, its memory kept; resumes at once), `sim_limits` (host limits and a device's caps, docs/LIMITS.md), `sim_processes` (a device's processes, as `x86sim ps`), `host_check` (can devices run on this computer, as `x86sim check`), `runtime_delete`, `aot_status` |
 | Feature sets | `features_list`, `feature_get`, `feature_set`, `features_preset` |
 | Apps | `app_install` (simulator or device builds), `app_uninstall`, `app_launch` (with `args` and `env`), `app_terminate`, `app_list`, `app_state`, `app_logs` (crash report, abort reason, the translator log's tail of the newest run with `translator` lines and a `filter`, os_log) |
 | Tests | `xctest_run` (XCTest / XCUITest: an `.xctestrun` or bundles; per-test results, see [Tests](TESTING.md#tests-xctest-xcuitest)) |
@@ -288,7 +328,7 @@ their recent calls.
 | Watch pairing (as simctl) | `sim_pair` (phone, watch: the pair's UUID; no watch: a new one made for the phone; booted devices restart to pair unless `apply=false`; `together`), `sim_unpair`, `sim_pair_activate` (pair: its UUID or a device of it), `sim_pair_set` (together: start / stop both, default on), `sim_pairs` (simctl list pairs, plus together and restart_pending) |
 | Settings (as simctl) | `sim_ui`, `sim_status_bar`, `sim_pasteboard`, `sim_keychain_reset`, `sim_locale`, `sim_timezone`, `sim_fidelity`, `sim_gpu`, `sim_translator`, `sim_env` (a test setup in one call), `sim_saved` (saved device states), `sim_documents` (the Files app's On My iPhone), `sim_erase`, `sim_clone` |
 | Capture | `sim_screenshot` (a PNG file), `sim_record_video`, `sim_record_audio` (what the device plays, as a WAV, with its levels and where there was sound), `screen_compare` (the screen against a baseline PNG), `sim_capture` (screen, last seconds of video, snapshot, app log and state in one folder; [Captures](TESTING.md#captures-on-failure)) |
-| Pool | `pool_status`, `phone_take` (`paired_watch: true`: an iPhone and its paired watch, both booted; answers `watch`), `phone_release` (the watch goes back with its phone), `phone_park` (keep a device but let a waiter have its room meanwhile: [LIMITS.md](LIMITS.md#holders-and-the-queue)); `wait_s` and `priority` on `phone_take` / `sim_start` wait in the queue (`booted_only` on `phone_take`: never boot a member that is off for it) |
+| Pool | `pool_status` (a free member is `frozen` until taken: [USAGE.md](USAGE.md#device-pool)), `phone_take` (thaws it; `paired_watch: true`: an iPhone and its paired watch, both booted; answers `watch`), `phone_release` (the watch goes back with its phone), `phone_park` (keep a device but let a waiter have its room meanwhile: [LIMITS.md](LIMITS.md#holders-and-the-queue)); `wait_s` and `priority` on `phone_take` / `sim_start` wait in the queue (`booted_only` on `phone_take`: never boot a member that is off for it) |
 | Sharing | `share_start`, `share_stop`, `share_status`, `share_link` (they return the URLs) |
 | Web content | `web_targets`, `web_eval`, `web_console`, `web_dom`, `web_network` (Safari's pages and inspectable WKWebViews, see [Web Inspector](DEBUGGING.md#web-inspector)) |
 | Develop | `dev_status`, `dev_setup`, `dev_setup_cancel`, `dev_new`, `dev_projects`, `dev_build`, `dev_run`, `dev_test`, `dev_reload`, `dev_device`, `dev_ship`, `dev_convert` |

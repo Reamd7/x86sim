@@ -25,6 +25,7 @@ pub(crate) fn rename2(from: &std::path::Path, to: &std::path::Path, flags: libc:
 pub mod aar;
 pub mod account;
 pub mod aot;
+pub mod arm64jit;
 pub mod ax;
 /// cancelling a call under way (MCP notifications/cancelled)
 pub mod cachefw;
@@ -103,6 +104,8 @@ pub mod record;
 pub mod macho;
 /// Screenshots that point at elements: marks (outlines with refs), one element cropped
 pub mod marks;
+/// A folder made the same as another in place, only what differs written (a pool member's reset without reflinks)
+pub mod mirror;
 pub mod mksimdevice;
 /// CoreMotion's sensors for apps (host/simmotion): constant samples and recordings apps read
 pub mod motion;
@@ -123,6 +126,9 @@ pub mod ring;
 /// Web Inspector: Safari and WKWebView pages over webinspectord (RWI)
 pub mod rwi;
 pub mod repath;
+/// A booted phone's stuck backboardd or SpringBoard restarted through its own launchd (x86sim recover, sim_recover)
+pub mod recover;
+pub mod repos;
 pub mod rtdelete;
 pub mod runtimefetch;
 pub mod rundir;

@@ -5,14 +5,16 @@ use x86sim_core::pool;
 
 const USAGE: &str = "usage: x86sim pool <command> [--pool NAME] [--json]
   up N [--model M] [--os 27.2] [--preset lean|minimal|full] [--reserve-mb MB] [--force] [--watch | --watch-model M]
-     [--from SAVED] [--no-boot] [--wait S]
+     [--from SAVED] [--no-boot] [--wait S] [--freeze on|off]
                     make the pool N phones (clones of <pool>-template) and boot them one at a time while memory allows;
                     at a host limit it stops (--wait S: waits up to S s per phone in the boot queue for room);
                     a member whose boot fails is left off (why: status) and the next one booted (exit 1 at the end);
                     --no-boot leaves new members off. A fresh template still boots once before cloning.
                     A waiting take can boot a member.
                     --from: the template is made from a saved state (x86sim saved), its model and apps;
-                    --watch: each with a paired Apple Watch (<pool>-<n>-watch, clones of <pool>-watch-template)
+                    --watch: each with a paired Apple Watch (<pool>-<n>-watch, clones of <pool>-watch-template);
+                    --freeze: a free member at its home screen is frozen until a take thaws it (no CPU, memory
+                    kept; on by default), kept for the pool
   take [--ttl S] [--reset none|apps|restart|erase] [--pid PID | --hold-parent] [--holder TEXT] [--wait S] [--paired-watch]
      [--priority background|normal|high] [--booted-only]
                     a booted free phone that answers (prints its name; --paired-watch: and its booted paired watch, made
@@ -69,6 +71,12 @@ fn run(a: &mut Vec<String>) -> anyhow::Result<()> {
                 from: opt(a, "--from"),
                 no_boot: flag(a, "--no-boot"),
                 wait_s: num(opt(a, "--wait"), "--wait")?.unwrap_or(0),
+                freeze: match opt(a, "--freeze").as_deref() {
+                    None => None,
+                    Some("on") => Some(true),
+                    Some("off") => Some(false),
+                    Some(v) => anyhow::bail!("--freeze on|off, not {v:?}"),
+                },
             };
             let n: usize = a.first().and_then(|s| s.parse().ok()).ok_or_else(|| anyhow::anyhow!("up N: how many devices"))?;
             let up = pool::up(&name, n, &o, &mut say)?;
@@ -132,19 +140,21 @@ fn run(a: &mut Vec<String>) -> anyhow::Result<()> {
                     (Some(h), Some(e)) => format!(" held by {h}{} for {e} s more, reset {}", m.holder_pid.map(|p| format!(" (pid {p})")).unwrap_or_default(), m.reset.clone().unwrap_or_default()),
                     _ => String::new(),
                 };
-                println!("  {:<14} {:<9} {:<8} {:>6.0} MB{}{}", m.phone, m.state, if m.ready { "home" } else if m.hung { "hung" } else { &m.phase }, m.memory_mb, lease, if m.note.is_empty() { String::new() } else { format!("  [{}]", m.note) });
+                let at = if m.frozen && m.ready { "frozen" } else if m.ready { "home" } else if m.hung { "hung" } else { &m.phase };
+                println!("  {:<14} {:<9} {:<8} {:>6.0} MB{}{}", m.phone, m.state, at, m.memory_mb, lease, if m.note.is_empty() { String::new() } else { format!("  [{}]", m.note) });
                 if let Some(w) = &m.watch {
                     println!("    + {:<12} {:<9} {:<8} {:>6.0} MB", w.phone, "paired", if w.ready { "home" } else { &w.phase }, w.memory_mb);
                 }
             }
             println!(
-                "memory: {:.0} MB available, ~{:.0} MB per device: room for {} more; KSM {}{}; clones: {}",
+                "memory: {:.0} MB available, ~{:.0} MB per device: room for {} more; KSM {}{}; clones: {}; free devices {}",
                 s.mem_available_mb,
                 s.cost_mb,
                 s.room_for,
                 if !s.ksm.available { "not in this kernel" } else if s.ksm.running { "on" } else { "off (x86sim pool ksm on)" },
                 if s.ksm.running { format!(", {:.0} MB shared", s.ksm.saved_mb) } else { String::new() },
-                if s.reflink { "reflink" } else { "full copy" }
+                if s.reflink { "reflink" } else { "full copy" },
+                if s.freeze_idle { "frozen until taken" } else { "left running (--freeze off)" }
             );
         }
         "prune" => {
