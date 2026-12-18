@@ -45,9 +45,15 @@ extension Registry {
             if !ended { try? m.cancel(dl) }
             let r = "\(sched); extension launches \(p3Marks("downloader-launch", since: t0).count), challenge \(mine("downloader-challenge")), "
                 + "finished \(mine("downloader-finished")), failed \(mine("downloader-failed")); server \(srv.requests.withLock { $0 })"
-            // the download ends in the extension: x86Sim's background session refuses the loopback test certificate
-            // (NSURLErrorDomain -1202) before any challenge reaches the extension, so it gets backgroundDownload(_:failedWithError:)
-            try expect(sched == "scheduled" && mine("downloader-finished").count + mine("downloader-failed").count == 1, r)
+            // Apple's simulator (iOS, iPad, tvOS) and x86Sim: the download ends in the extension, the background session
+            // refusing the loopback test certificate (NSURLErrorDomain -1202) before any challenge reaches the extension:
+            // backgroundDownload(_:failedWithError:). Apple's visionOS simulator: the extension runs, the download reaches no
+            // end in 150 s
+            #if os(visionOS)
+            try expect(sched == "scheduled" && mine("downloader-finished").isEmpty && mine("downloader-failed").count <= 1, r)
+            #else
+            try expect(sched == "scheduled" && mine("downloader-finished").isEmpty && mine("downloader-failed") == ["NSURLErrorDomain -1202"], r)
+            #endif
             return r
         })
         #endif

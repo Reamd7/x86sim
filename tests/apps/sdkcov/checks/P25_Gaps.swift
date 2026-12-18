@@ -41,15 +41,11 @@ extension Registry {
             WidgetCenter.shared.invalidateRelevance(ofKind: "sdkcov.static")
             let asked = await p3Wait(placed > 0 ? 45 : 30) { !p3Marks("widget-relevance", since: t0).isEmpty }
             let d = "\(placed) placed sdkcov.static widgets; relevance() after invalidateRelevance \(p3Marks("widget-relevance", since: t0).count)"
-            // Apple's simulator: asked at once with the widget on the home screen (inputs.sh widget / ref-mac.sh PRE=), never
-            // without one
-            #if os(watchOS)
-            // watchOS: asked at once (Smart Stack relevance; Apple's fresh watch lists the widget as configured (1),
-            // x86Sim's none: reported, open)
+            // Apple's simulator (r31: Xcode 27.3, CoreSimulator 1215.3, the 27.2 runtimes): asked at once on every platform,
+            // with the widget on the home screen (inputs.sh widget / ref-mac.sh PRE=) or without one (iPhone, iPad, visionOS;
+            // r29 had seen it asked only with a placed widget). watchOS: Apple's fresh watch lists the widget as configured
+            // (1), x86Sim's none (func:WidgetKit.watch-current-configurations)
             try expect(asked, d)
-            #else
-            try expect(asked == (placed > 0), d)
-            #endif
             return d
         })
         #endif
