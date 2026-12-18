@@ -71,7 +71,7 @@ says whether that screen is `UIScreen.mainScreen` and `display` gives its displa
 | `focus` | | the first responder (see below) |
 | `control` | `oid` | what control the element is and the values it takes (see below) |
 | `setvalue` | `oid`, `value` (text, or a list: one per picker wheel), `quiet` | sets it as a touch would (see below) |
-| `scroll` | `oid` | `ok` (`accessibilityScrollToVisible`, else `scrollRectToVisible` in the nearest scroll view) |
+| `scroll` | `oid` | `ok` (a row of a table / collection view: its list scrolls it to the middle, clear of a pinned section header; else `accessibilityScrollToVisible`, else `scrollRectToVisible` in the nearest scroll view) |
 | `activate` | `oid`, `tap` | `ok` (`accessibilityActivate`); with `tap`, when that answers NO, a tap made in the process at the element's activation point (a UITouch with an IOHIDEvent digitizer event through `sendEvent:`): `tapped`, `at` |
 | `scrollby` | `dir` (up down left right), `amount` (part of the view) | scrolls the largest visible scroll view that scrolls that way: `ok`, `moved`, `view` |
 | `probe` | | every scene (`state`) and window (hidden or not) of the process, for debugging |
@@ -92,13 +92,19 @@ An element that a touch at its point (`hit`, else its visible part's centre) doe
 `under`: the class of the view the touch lands on instead. simax decides it as XCUITest's `isHittable` does, with
 UIKit's own hit test (`hitTest:withEvent:`, no event) on the app's main thread: the app's windows that hold the point
 are asked front to back (window level, then order) down to the element's own window, skipping a window that answers
-nil (it lets touches through). The element is reached when the view hit is its own view, a view inside it, or one of
-its ancestors (nothing in front took the touch). So a view in front covers whatever its alpha (≥ 0.01) or
-`layer.zPosition` (hit testing goes by subview order); one that is hidden, nearly transparent or takes no touches
-(`userInteractionEnabled` NO), and all it holds, covers nothing. An element that is no view (a table cell's element,
-a SwiftUI node) counts as the view the walk took it from, and web content as its web view: a view in front inside
-that same view is not seen. Windows of other processes (another app's sheet) are not asked. One hit test per element
-on screen, at most 1500 per walk (600 per web view).
+nil (it lets touches through). The element is reached when the view hit is its own view or a view inside it, or one
+of its ancestors at a point where its own view shows (inside its bounds and those of every clipping view up to that
+ancestor): nothing in front took the touch (a label takes none; the row behind it does). An ancestor hit elsewhere (a
+point above a table's top edge, on the view behind the table) does not reach it. So a view in front covers whatever
+its alpha (≥ 0.01) or `layer.zPosition` (hit testing goes by subview order); one that is hidden, nearly transparent or
+takes no touches (`userInteractionEnabled` NO), and all it holds, covers nothing. A row's element, which is no view
+(`UITableViewCellAccessibilityElement`), counts as its cell (the list's visible cell with nearly its frame), so a
+pinned section header over it covers it. Any other element that is no view (a SwiftUI node) counts as the view the
+walk took it from, and web content (and the `webview` item) as its web view: a view in front inside that same view is
+not seen. Windows of other processes (another app's sheet) are not asked. One hit test per element on screen, at most
+1500 per walk (600 per web view).
+What shows of an element is its frame cut to its window and to every scroll view around it that clips: a row half
+scrolled past its list's edge is touched in its part inside the list, and one wholly past it is `offscreen`.
 A modal view (`accessibilityViewIsModal`) hides its siblings behind it: the front-most modal one and what is in
 front of it are walked (a sheet's modal dimming view sits behind the sheet in the same transition view).
 

@@ -123,7 +123,7 @@ One element on screen. Frames are in screen points (UIKit's, of the current inte
 | `frame` | [number × 4] | always | x, y, width, height |
 | `frame_url` | string | optional | web content of an iframe: the frame's URL |
 | `hint` | string | optional |  |
-| `hit` | [number × 2] | optional | where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a Form, whose label a touch does not flip), else the app's accessibilityActivationPoint when it set one (a slider's thumb), where VoiceOver and XCUITest touch |
+| `hit` | [number × 2] | optional | where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a Form, whose label a touch does not flip), else the app's accessibilityActivationPoint when it set one (a slider's thumb), where VoiceOver and XCUITest touch, else the centre of the part that shows when a list around it cuts it (a row half scrolled past the list's edge) |
 | `href` | string | optional |  |
 | `id` | string | optional |  |
 | `key` | string | optional | what stays the same while the object behind it may not (simax): a table / collection cell's index path ("<list>:<section>.<row>/<role><n>"), a DOM node's identity ("dom:<document tag>.<n>"); refs follow it |
@@ -186,7 +186,7 @@ One element on screen. Frames are in screen points (UIKit's, of the current inte
 | `frame` | [number × 4] | always | x, y, width, height |
 | `frame_url` | string | optional | web content of an iframe: the frame's URL |
 | `hint` | string | optional |  |
-| `hit` | [number × 2] | optional | where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a Form, whose label a touch does not flip), else the app's accessibilityActivationPoint when it set one (a slider's thumb), where VoiceOver and XCUITest touch |
+| `hit` | [number × 2] | optional | where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a Form, whose label a touch does not flip), else the app's accessibilityActivationPoint when it set one (a slider's thumb), where VoiceOver and XCUITest touch, else the centre of the part that shows when a list around it cuts it (a row half scrolled past the list's edge) |
 | `href` | string | optional |  |
 | `id` | string | optional |  |
 | `key` | string | optional | what stays the same while the object behind it may not (simax): a table / collection cell's index path ("<list>:<section>.<row>/<role><n>"), a DOM node's identity ("dom:<document tag>.<n>"); refs follow it |
@@ -272,7 +272,7 @@ One element on screen. Frames are in screen points (UIKit's, of the current inte
 | `frame` | [number × 4] | always | x, y, width, height |
 | `frame_url` | string | optional | web content of an iframe: the frame's URL |
 | `hint` | string | optional |  |
-| `hit` | [number × 2] | optional | where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a Form, whose label a touch does not flip), else the app's accessibilityActivationPoint when it set one (a slider's thumb), where VoiceOver and XCUITest touch |
+| `hit` | [number × 2] | optional | where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a Form, whose label a touch does not flip), else the app's accessibilityActivationPoint when it set one (a slider's thumb), where VoiceOver and XCUITest touch, else the centre of the part that shows when a list around it cuts it (a row half scrolled past the list's edge) |
 | `href` | string | optional |  |
 | `id` | string | optional |  |
 | `key` | string | optional | what stays the same while the object behind it may not (simax): a table / collection cell's index path ("<list>:<section>.<row>/<role><n>"), a DOM node's identity ("dom:<document tag>.<n>"); refs follow it |
@@ -311,7 +311,7 @@ One element on screen. Frames are in screen points (UIKit's, of the current inte
 | `frame` | [number × 4] | always | x, y, width, height |
 | `frame_url` | string | optional | web content of an iframe: the frame's URL |
 | `hint` | string | optional |  |
-| `hit` | [number × 2] | optional | where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a Form, whose label a touch does not flip), else the app's accessibilityActivationPoint when it set one (a slider's thumb), where VoiceOver and XCUITest touch |
+| `hit` | [number × 2] | optional | where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a Form, whose label a touch does not flip), else the app's accessibilityActivationPoint when it set one (a slider's thumb), where VoiceOver and XCUITest touch, else the centre of the part that shows when a list around it cuts it (a row half scrolled past the list's edge) |
 | `href` | string | optional |  |
 | `id` | string | optional |  |
 | `key` | string | optional | what stays the same while the object behind it may not (simax): a table / collection cell's index path ("<list>:<section>.<row>/<role><n>"), a DOM node's identity ("dom:<document tag>.<n>"); refs follow it |

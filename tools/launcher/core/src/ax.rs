@@ -130,7 +130,8 @@ pub struct El {
     pub empty: bool,
     /// where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a
     /// Form, whose label a touch does not flip), else the app's accessibilityActivationPoint when it set one (a
-    /// slider's thumb), where VoiceOver and XCUITest touch
+    /// slider's thumb), where VoiceOver and XCUITest touch, else the centre of the part that shows when a list around
+    /// it cuts it (a row half scrolled past the list's edge)
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub hit: Option<[f64; 2]>,
 }
