@@ -172,14 +172,23 @@ change and every 30 min (Pre-translate > Options > Automatic, or `X86SIM_NO_AUTO
 then start only from Start / Update). An automatic run waits while pool devices are taken or resetting (tests run on
 them) and while app installs are still queued for translation.
 
-Apps go into the image too (core `appcache.rs`): an install or uninstall (`x86sim install|uninstall`, MCP
-`app_install`, a pool's `apps` reset, `x86sim erase`) queues a job in the cache dir (`aot/queue/`) and returns; one
-drainer per cache dir (`x86sim aot app drain`, nice 19, idle IO, log `aot/queue.log`) waits until no job came for
-15 s (at most 90 s), then places each phone's new apps and builds their chunks in one transaction under the cache
-dir's lock, so an app and its test runner, or a reset's uninstall and the next install, cost one new image.
-For each `.app` name the drainer picks the newest copy still installed when it runs. The other copies run live.
+Apps go into the image too (core `appcache.rs`): an install (`x86sim install`, MCP `app_install`) queues a job in the cache dir (`aot/queue/`) and returns; one drainer per cache dir (`x86sim aot app drain`,
+nice 19, idle IO, log `aot/queue.log`) waits until no job came for 15 s (at most 90 s), then places each phone's new
+apps and builds their chunks in one transaction under the cache dir's lock, so an app and its test runner cost one new
+image. For each `.app` name the drainer picks the newest copy still installed when it runs. The other copies run live.
 Each transaction writes a whole new image (a new placement is a new key), so before the queue (#294) installs on
-every phone of a version ran one at a time behind it. `X86SIM_APP_AOT=sync` does the transaction in the install
+every phone of a version ran one at a time behind it. What one costs, measured on iOS 27.2 (2026-12-18, a 180 KB
+test app, its chunk built in about 5 s): a 2.9 GB image (2.2 GB allocated; the old one is deleted), then the first
+process that starts under the new key on any phone writes its relocated copy (`.map`, 1.8 GB, 1.3 GB allocated) and
+index (`.map.idx`, 0.6 GB) under the layout's lock, in that phone's scope and its I/O cap; about 4.1 GB in all,
+whatever the app's size, and the new `.map` (1.7 GB) lands in the page cache. Every process that starts under the new
+key meanwhile waits for that lock: the copy took 8 s once and 71 s another time (a daemon built it in a phone held to
+`X86SIM_IO_MAX` 40M, docs/LIMITS.md), and an app launched then took 101 s. Processes already running keep the old
+`.map` mapped (deleted) until they exit: right after an install, 59 of a phone's processes were on the old one (236 MB
+PSS) and 4 on the new. Installing the same app again rewrites it too: installd gives it a new container, and the
+container's UUID is in its placement row. Uninstalls and erases (`x86sim uninstall|erase`, a pool's `apps` reset) queue
+nothing: an uninstalled app's files are never mapped again, so its rows and code stay in the image until the next
+install's transaction drops them with its own (`x86sim aot app prune` drops them at once). `X86SIM_APP_AOT=sync` does the transaction in the install
 again, `0` never (apps run on the JIT; the system's image stays). Until its turn an app runs live, as one that does
 not fit the app window does. A boot's `x86sim aot maintain` never waits for the lock (it skips: "busy") and starts a
 drainer for jobs a killed one left.

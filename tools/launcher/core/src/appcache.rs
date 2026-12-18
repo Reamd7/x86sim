@@ -1,13 +1,19 @@
 //! AOT cache 1: the AOT cache manages itself. Nothing here needs a user command; it runs from the normal flows:
 //!
-//! - app install / uninstall (`x86sim install|uninstall`): a job in the cache dir's queue (aot/queue/, `enqueue`),
-//!   and the install / uninstall returns at once (#294: each one waited for the transaction below, which rewrote the
-//!   whole image under the cache dir's lock, so installs on every phone of the runtime ran one at a time, minutes
-//!   each). One drainer per cache dir (`x86sim aot app drain`, niced, started by the install) waits until no job came
-//!   for a few seconds, then runs the jobs it found as one transaction per phone: an app and its test runner, a reset's
-//!   uninstall and the next install, go in together; the same app queued on several phones at once is translated for
-//!   the phone with the newest remaining install (the others run it live); an app uninstalled before its turn is skipped.
-//!   `X86SIM_APP_AOT=sync` runs the transaction in the install as before, `0` never. Each transaction
+//! - app install (`x86sim install`): a job in the cache dir's queue (aot/queue/, `enqueue`), and the install returns
+//!   at once (#294: each one waited for the transaction below, which rewrote the whole image under the cache dir's
+//!   lock, so installs on every phone of the runtime ran one at a time, minutes each). One drainer per cache dir
+//!   (`x86sim aot app drain`, niced, started by the install) waits until no job came for a few seconds, then runs the
+//!   jobs it found as one transaction per phone: an app and its test runner go in together; the same app queued on
+//!   several phones at once is translated for the phone with the newest remaining install (the others run it live); an
+//!   app uninstalled before its turn is skipped. `X86SIM_APP_AOT=sync` runs the transaction in the install as before,
+//!   `0` never.
+//! - app uninstall and erase queue nothing. Each transaction writes a whole new image (the placement table is part of
+//!   the image's key: about 2.2 GB of image, then 1.3 GB of relocated copy and 0.6 GB of index from the first process
+//!   that maps it, docs/ARCHITECTURE.md), and an uninstalled app's rows need no transaction of their own: a placed file
+//!   that no phone has any more is never mapped, so the image stays right for every process, and the next install's
+//!   transaction drops those rows with its own (`place_apps` prunes stale rows first). `x86sim aot app prune` drops
+//!   them at once. Each transaction
 //!   (`x86sim aot app install|prune`) runs under the cache dir's lock. crate::placement edits a *staged* copy of the placement table (stale app rows pruned, the new app
 //!   in the first free gap, least recently used apps evicted when the window is full; system rows never move), the
 //!   app's chunks are built against it, the image for the staged table is assembled, and only then is the table
@@ -81,7 +87,8 @@ pub fn app_install(p: &Paths, cfg: &Config, apps: &[PathBuf], workers: usize) ->
     transact(p, cfg, Job::Install(apps), only, workers)
 }
 
-/// Uninstall: drop the rows of apps that exist on no phone (`data`: the uninstalling phone's data dir).
+/// `x86sim aot app prune`: drop the rows of apps that exist on no phone now, in a transaction of its own (`data`: an
+/// uninstalling phone's data dir). Uninstalls do not run it: the next install's transaction drops them too.
 pub fn app_prune(p: &Paths, cfg: &Config, data: Option<&Path>, workers: usize) -> Result<String> {
     transact(p, cfg, Job::Prune(data), vec![], workers)
 }
@@ -163,7 +170,8 @@ const SETTLE_MAX: Duration = Duration::from_secs(90);
 /// A queued app-tier job
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Queued {
-    /// "install" (`path`: the installed .app) or "prune" (`path`: the uninstalling phone's data dir)
+    /// "install" (`path`: the installed .app). Jobs of another kind ("prune", queued by uninstalls before they stopped
+    /// writing an image of their own) are dropped unrun.
     pub kind: String,
     /// the phone it happened on (its apps' chunks are built for it)
     pub device: PathBuf,
@@ -301,14 +309,11 @@ fn short(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
 }
 
-/// What a drainer does with the jobs it found: per phone, the apps to place in one transaction; the prune to run
-/// when there is no install (an install's transaction drops the rows of apps no phone has any more too); a line per
-/// job left out
+/// What a drainer does with the jobs it found: per phone, the apps to place in one transaction (each also drops the
+/// rows of apps no phone has any more); a line per job left out
 #[derive(Debug, Default, PartialEq)]
 struct Batch {
     installs: BTreeMap<PathBuf, Vec<PathBuf>>,
-    prune: Option<(PathBuf, PathBuf)>,
-    prunes: usize,
     notes: Vec<String>,
 }
 
@@ -343,9 +348,6 @@ fn batch(jobs: &[Queued]) -> Batch {
     for j in picked.into_iter().rev() {
         b.installs.entry(j.device.clone()).or_default().push(j.path.clone());
     }
-    let prunes: Vec<&Queued> = jobs.iter().filter(|j| j.kind == "prune" && j.device.is_dir()).collect();
-    b.prunes = prunes.len();
-    b.prune = prunes.last().filter(|_| b.installs.is_empty()).map(|j| (j.device.clone(), j.path.clone()));
     b
 }
 
@@ -359,12 +361,6 @@ fn run_jobs(p: &Paths, base: &Config, jobs: &[(PathBuf, Queued)], workers: usize
         match app_install(p, &config_for(base, dev), apps, workers) {
             Ok(m) => out.push(format!("{}: install {names}: {m}", short(dev))),
             Err(e) => out.push(format!("{}: install {names}: {e:#}", short(dev))),
-        }
-    }
-    if let Some((dev, data)) = &b.prune {
-        match app_prune(p, &config_for(base, dev), Some(data), workers) {
-            Ok(m) => out.push(format!("prune ({} uninstall(s)): {m}", b.prunes)),
-            Err(e) => out.push(format!("prune ({} uninstall(s)): {e:#}", b.prunes)),
         }
     }
     out
@@ -841,23 +837,22 @@ mod tests {
         let jobs: Vec<Queued> = pending(&jc).into_iter().map(|x| x.1).collect();
         assert_eq!(jobs.iter().map(|j| j.path.clone()).collect::<Vec<_>>(), vec![x_a.clone(), r_a.clone(), b.join("data"), x_b.clone()]);
         let bt = batch(&jobs);
-        // the app and its runner in one transaction; X.app for the phone that installed it last; the prune rides along
+        // the app and its runner in one transaction; X.app for the phone that installed it last; the prune is dropped
         assert_eq!(bt.installs.get(&a), Some(&vec![r_a.clone()]));
         assert_eq!(bt.installs.get(&b), Some(&vec![x_b.clone()]));
-        assert_eq!((bt.prune.as_ref(), bt.prunes), (None, 1));
+        assert_eq!(bt.installs.len(), 2);
         assert!(bt.notes.iter().any(|n| n.contains("X.app") && n.contains("translated for device-a64-b")), "{:?}", bt.notes);
         // The last install vanished during the wait. Keep the other phone's app and runner, in order.
         std::fs::remove_dir_all(&x_b).unwrap();
         let bt = batch(&jobs);
         assert_eq!(bt.installs, BTreeMap::from([(a.clone(), vec![x_a.clone(), r_a.clone()])]));
-        assert_eq!((bt.prune.as_ref(), bt.prunes), (None, 1));
         assert_eq!(bt.notes.len(), 1);
         assert!(bt.notes[0].contains("uninstalled meanwhile"), "{bt:?}");
-        // an app uninstalled before its turn is skipped; uninstalls alone run one prune
+        // an app uninstalled before its turn is skipped; uninstalls alone (prune jobs an older version queued) run no
+        // transaction: no new image
         std::fs::remove_dir_all(&r_a).unwrap();
         let bt = batch(&[job("install", &a, &r_a), job("prune", &a, &a.join("data")), job("prune", &b, &b.join("data"))]);
-        assert!(bt.installs.is_empty() && bt.notes[0].contains("uninstalled meanwhile"), "{bt:?}");
-        assert_eq!((bt.prune, bt.prunes), (Some((b.clone(), b.join("data"))), 2));
+        assert!(bt.installs.is_empty() && bt.notes.len() == 1 && bt.notes[0].contains("uninstalled meanwhile"), "{bt:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 
