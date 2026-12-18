@@ -237,10 +237,20 @@ curl http://127.0.0.1:8100/status        # from the host, once the runner prints
 - What works (WebDriverAgent 16.15.3, iPhone 17 Pro, iOS 27.2): `/status`, sessions, find by accessibility id,
   class chain and predicate, element rect and name, tap, page source, screenshots (about 0.2 s as JPEG, 0.5 s as
   PNG), the MJPEG stream at its 10 frames a second, the Home button.
-- **Known issue**: an app launched by bundle id through testmanagerd (`XCUIApplication(bundleIdentifier:).launch()`,
-  which a session's `bundleId` and `mobile: launchApp` use) takes 20-35 s and often ends with "Timed out attempting
-  to launch app" (XCTDaemonErrorDomain 5), the app running or not; a terminate can take over 5 s. Apple's simulator
-  launches it in a few seconds.
+- **Launching an app by bundle id** (`XCUIApplication(bundleIdentifier:).launch()`, which a session's `bundleId` and
+  `mobile: launchApp` use) goes the way it does on Apple's simulator: testmanagerd asks SpringBoard to open the app
+  (FrontBoard's `openApplication`, the same service `x86sim launch` uses; no host service takes part), waits up to
+  30 s for SpringBoard's answer, then for the app's automation session and its first idle run loop. A warm launch
+  takes about 3 s, a terminate about 1 s.
+  "Timed out attempting to launch app" (XCTDaemonErrorDomain 5) means SpringBoard did not answer within those 30 s.
+  That happens when the host keeps evicting the phone's file pages (the runtime's dyld cache, the AOT image) from its
+  page cache: a cold Settings launch then reads 1.5-3 GB back from disk, which at a device's default disk cap
+  (`io_max` 40M, `io_iops` 4000, [LIMITS.md](LIMITS.md)) takes 40 s to minutes. Uncapped, the same reads took under a
+  second and the launch 5-12 s. A phone that runs UI tests on such a host should have a higher cap:
+  `x86sim limits device NAME io_max=400M io_iops=40000` (applies at its next start; with it a cold Settings launch
+  took 11-13 s). `x86sim limits` and `free` show the host's memory; `grep workingset_refault_file
+  /sys/fs/cgroup/.../x86sim-<pid>.scope/memory.stat` growing by hundreds of MB a minute on an idle phone shows the
+  eviction.
 
 ### Several devices at once (shards)
 

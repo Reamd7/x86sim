@@ -49,6 +49,12 @@ Set them with `x86sim limits device NAME cpu_quota=400% mem_max=6G` (empty value
 tool, or the device page's **Limits** fold in the web hub. A variable in the environment of the process that boots the
 device wins over the device's setting.
 
+The disk caps also apply to a running phone's page faults. While the host keeps its page cache, those are few; when
+the host keeps evicting it (memory reclaim with free memory left, e.g. after fragmentation), each app launch reads its
+code back from disk (1.5-3 GB for a cold Settings launch) at the cap: 40 s to minutes at the defaults, long enough
+for XCUITest's app launch to time out ([TESTING.md](TESTING.md), Appium and WebDriverAgent). A higher cap for such a
+device (`io_max=400M io_iops=40000`) brought those launches back to 11-13 s.
+
 Check what a running device got: `systemctl --user show x86sim-<pid>.scope -p MemoryMax -p CPUQuotaPerSecUSec`
 (the scope's name is in `systemctl --user list-units 'x86sim-*'`).
 
