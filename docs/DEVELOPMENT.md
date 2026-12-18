@@ -245,7 +245,9 @@ and `WatchSimulator.sdk`, from Xcode or made by `x86sim dev setup sdks --runtime
 the iOS one. Xcode's WatchSimulator.sdk has no IOKit, IOSurface, Metal or SystemConfiguration (private on watchOS),
 which our binaries need: use the substitute for watchOS.
 
-`cargo install apple-codesign` for signing either way. Metal shaders (`xcrun metal` / `metallib`, the probe library and
+rcodesign for signing either way (`x86sim dev setup toolchain` puts it in ~/.local/bin, or `cargo install
+apple-codesign`); build/linux-bin's codesign, xcrun, plutil and dsymutil run this checkout's x86sim, so build
+tools/launcher first. Metal shaders (`xcrun metal` / `metallib`, the probe library and
 sdkcov's Core Image kernels) compile with Apple's own Metal toolchain, a public download like the runtimes: `x86sim
 dev setup metal [BUILD]` (about 840 MB from Apple, resumed when interrupted, 380 MB kept in
 `~/.local/share/omarchy-apple-dev/metal/metal-<build>/`; `x86sim dev status` shows it). It runs under
