@@ -5,8 +5,8 @@ Devices
                        can a phone run on this machine, what is missing: processor, kernel, memory, disk, Vulkan and
                        the GPU a phone gets, Darling (no-root mode or setuid), systemd user manager, runtimes and their
                        pre-translated image, each device (booted, SpringBoard answering); exit 1 when something fails
-  wait [home|app] [s]  wait for the home screen (or an app page) on the framebuffer, then for its input (home) and
-                       one answer of its app list
+  wait [home|app] [s]  wait for the home screen (or an app page) on the framebuffer, then for its input (home),
+                       one answer of its app list and SpringBoard's accessibility naming its icons (home)
   wait still [S] [--after full|diff]
                        until the screen stands still (nothing moved for 250 ms; a blinking caret, the clock or a
                        spinner are not movement), at most S seconds (default 10); says how long it took or that it was
@@ -377,6 +377,11 @@ Limits (docs/LIMITS.md; every boot checks them: the hub, MCP, pool, x86sim test,
                        no device (a half-made pool clone)
   pause NAME | resume NAME
                        freeze a running device (no CPU, its memory kept) / let it run on where it was, with no boot
+  recover NAME [--service auto|backboardd|springboard] [--wait S]
+                       a booted device whose backboardd or SpringBoard is stuck (status: hung, unresponsive) brought
+                       back without a reboot: the stuck service restarted through the device's own launchd (launchctl
+                       kickstart -k; open apps close); returns once SpringBoard answers and touches arrive (default
+                       120 s). A device that answers is left alone unless --service names one
 
 Pool (devices kept booted for agents / CI; `x86sim pool help`)
   pool up N [--model M] [--preset lean] [--no-boot] [--wait S]

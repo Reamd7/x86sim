@@ -11,7 +11,7 @@ runners, and what the machine needs.
 | **OS** | x86-64 Linux with glibc 2.39 or newer (GitHub's `ubuntu-24.04`, Debian 13, Fedora 39+) |
 | **Kernel** | Linux 6.11 or newer recommended: older kernels lack `PROCMAP_QUERY`, and darlingserver then reads `/proc/<pid>/maps` for each memory lookup (boots run, slower). On Ubuntu 24.04 (6.8) install its HWE kernel, `linux-generic-hwe-24.04`. `x86sim check` warns when the kernel lacks it |
 | **Memory** | about 2.5-3 GB per booted device, plus the job's own needs. A 16 GB runner holds 3-4 devices; more with zram ([LIMITS.md](LIMITS.md#many-devices-on-one-host)) |
-| **Disk** | about 45 GB free while the runtime unpacks, about 30 GB after; a device adds little on btrfs / XFS (reflinks), about 3 GB elsewhere. On GitHub's hosted runners `/mnt` has the room, the home directory does not |
+| **Disk** | about 45 GB free while the runtime unpacks, about 30 GB after; a device adds little on btrfs / XFS (reflinks), about 3 GB elsewhere (an erase reset there writes only what the device changed). On GitHub's hosted runners `/mnt` has the room, the home directory does not |
 | **CPU** | any x86-64 with SSE4.1, POPCNT and CX16; boots and the first pre-translation take longer on 2-4 cores |
 | **KVM** | not needed: x86Sim translates, it does not virtualize |
 | **GPU** | not needed: without one, Metal draws through lavapipe on the CPU (slower, the same pictures) |
@@ -59,9 +59,12 @@ Inputs: `devices` (1), `model` (iPhone 17 Pro), `runtime` (24B8117, iOS 27.2), `
 
 A composite action has no step that runs after the job, so the cleanup is an action of its own, run with `if:
 always()`: `ci/cleanup` captures each running device (`x86sim capture`: screen, last seconds of video, accessibility
-snapshot, logs) under `devices/` of the artifacts folder, adds the host's limits, check and pool state, uploads the
-folder (with the `--capture-on-failure` captures already in it) and stops the devices. Inputs: `dir`
-(x86sim-artifacts), `name`, `retention-days` (14), `collect` (true).
+snapshot, logs) under `devices/` of the artifacts folder, adds the host's limits, check and pool state, writes the
+captures to the job's summary page (`$GITHUB_STEP_SUMMARY`: the `--capture-on-failure` index with each failed test's
+message, and the device captures; their files are in the artifact), uploads the folder (with the
+`--capture-on-failure` captures already in it) and stops the devices. Inputs: `dir` (x86sim-artifacts), `name`,
+`retention-days` (14), `collect` (true), `summary` (true). Other CI systems get the same Markdown from
+`x86sim-ci.sh summary DIR` (printed when there is no `GITHUB_STEP_SUMMARY`).
 
 **The cache.** The runtime is about 30 GB unpacked, more than GitHub's default 10 GB cache per repository: raise the
 repository's cache limit, or set `cache: false` (each run then downloads and unpacks it, 10-20 minutes) or use a

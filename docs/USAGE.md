@@ -364,17 +364,26 @@ does the same).
   background, one image per batch of installs ([ARCHITECTURE.md](ARCHITECTURE.md#pre-translation-toolslauncher-x86sim-aot),
   `X86SIM_APP_AOT`).
 - **Hung devices**: a device whose SpringBoard stops answering (its simax reader, asked on SpringBoard's main
-  thread, silent for 3 checks in a row over 10 s or more) shows `hung` in `pool status` and `"hung": true` in MCP
-  `phones_list`; it is not handed out, and a free one is restarted (an `apps` reset of a hung device restarts it).
+  thread, silent for 3 checks in a row over 10 s or more), or whose backboardd is gone or stopped, shows `hung` in
+  `pool status` and `"hung": true` in MCP `phones_list`; it is not handed out. A free one, and one an `apps` reset
+  finds hung, is recovered as `x86sim recover` does (the stuck service restarted through the device's launchd, about
+  20 s); only when that fails is the device restarted.
 - **Input**: a device counts as booted only once its input answers too (host/indigohid's socket with backboardd's
   SimulatorHID registered, Apple's or x86Sim's own; `x86sim wait home` waits for it as well) and its app list
-  (host/openurl's listapps) answers once: `x86sim wait home|app` and the pool's waits return only then. The boot
+  (host/openurl's listapps) answers once: `x86sim wait home|app` and the pool's waits return only then. At the home
+  screen they also wait until SpringBoard's accessibility names its icons (its first request turns accessibility on,
+  as a first `snapshot` does), so a `tap` on an icon by name works at once. The boot
   watch restarts a device whose input has not come up 60 s after its home screen (`A64_INPUT_WAIT`), once per 10 minutes.
 - **Fast creation**: members are clones of `<pool>-template`, a device of the pool's model booted once and stopped,
   copied with `cp --reflink=auto` (instant and sharing disk on btrfs / XFS) and given their own paths and UDID. A
   copy is made beside the device folders (`var/.device-a64-<member>.clone-*`) and moved into place whole, so one cut
   short never leaves a half-made device; a re-clone (erase, a clean reset) waits for the old phone to be all gone,
-  swaps the new folder in, and has the member's Darling prefix set up anew at its next boot.
+  swaps the new folder in, and has the member's Darling prefix set up anew at its next boot. On a file system without
+  reflinks (ext4, as on GitHub's runners' `/mnt` and WSL's disk) a copy is a full copy, so a re-clone instead makes
+  the member's own folder the template again in place: only the files that differ from the template (by size and
+  time, as rsync checks) are written, with their attributes, what the lease added is removed, and the member then
+  gets its paths and identity (UDID, `sim.env`) again; no second copy is made. While that runs the member has no
+  `sim.env`: one cut short is `broken` and `pool up` makes it again.
 - **Growing and repairing**: `pool up N` makes the members that are missing (a half-made folder too: what still runs
   of it is stopped first) and boots those that are off; one whose boot fails is left off with why in its note, the
   next one is booted, and `pool up` exits 1 at the end. `--no-boot` creates missing members without starting them.
@@ -383,6 +392,14 @@ does the same).
   no device any more, with what is left of them.
 - **Memory**: `pool up` boots a device only while available memory stays above a reserve (3 GB, `--reserve-mb`)
   after the measured cost of one device; it stops short rather than risk the out-of-memory killer (`--force`).
+- **Frozen while free**: a free member at its home screen is frozen (as `x86sim pause`: its scope's cgroup freezer)
+  once `pool up` booted it or its reset is done, and its paired watch with it: it uses no CPU (an idle phone at its
+  home screen otherwise uses about a tenth of a core) and keeps its memory. A take thaws it before handing it out
+  (about 0.1 s), as does anything the pool does to it; a stop (`pool down`, a boot that needs its room) thaws it
+  first. `pool status` shows it `frozen`. While frozen its clock goes on: on thaw, timers that came due fire at once
+  and apps see the time jump, as after `x86sim pause` ([LIMITS.md](LIMITS.md#many-devices-on-one-host)). A command
+  aimed at a frozen member without a take answers that it is paused. `pool up --freeze off` keeps a pool's free
+  members running (`--freeze on` again; kept for the pool, on for a new one).
 - **KSM**: pool devices opt in to kernel same-page merging (`PR_SET_MEMORY_MERGE`, no root). KSM itself is off
   until root turns it on: `x86sim pool ksm` shows the two commands, `x86sim pool ksm on` runs them with sudo on a
   terminal, in the open. Once the devices are up, `x86sim pool ksm idle` slows ksmd's scan (100 pages instead of
@@ -481,6 +498,14 @@ restarts of the server; `x86sim serve --bg` runs it as its own systemd user serv
 or the button beside a device's screen) makes links, turns tunnels on and off and revokes links. Signing in to the
 Apple Account and installing Darling work only in this machine's own browser, whatever token a request carries. Tailscale must be logged in, with Serve (and Funnel) enabled for the tailnet; `x86sim serve` shows
 the admin link when they are not.
+
+**Viewers made for serve-sim.** [serve-sim](https://github.com/EvanBacon/serve-sim) streams Apple's Simulator from a
+Mac, and some tools are built on its routes (T3 Code's Device panel, through agent-device's device hub). `x86sim serve`
+answers the same routes for each device, so such a viewer can show and drive an x86Sim phone:
+`/vendor/serve-sim/helper/<device>/stream.avcc` (H.264 in serve-sim's framing), `…/stream.mjpeg`, `…/config`,
+`…/health` and the input socket `/vendor/serve-sim/helper/ws?device=<device>` (touches, Home, Lock, the App Switcher,
+keys, orientation). `<device>` is the device's folder (`device-a64-…`); the token rules are the hub's (a view link
+watches only). Not served: serve-sim's Duo controls, `ax`, `foreground` and WebRTC.
 
 **Signing in without a token.** On your own tailnet (`--tailscale`, not Funnel) you are the owner by your Tailscale
 login: no token. Behind a named cloudflared tunnel you can put [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/)

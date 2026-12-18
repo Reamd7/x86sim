@@ -84,9 +84,14 @@ pub struct El {
     pub focused: bool,
     #[serde(skip_serializing_if = "is_false", default)]
     pub offscreen: bool,
-    /// under another app's window (iPadOS windowed apps / Stage Manager): not visible, a touch there hits that window
+    /// out of a finger's reach (XCUITest: not hittable): UIKit's hit test at its point finds another view of its app
+    /// in front of it (an overlay, a sheet that is not modal), or it is under another app's window (iPadOS windowed
+    /// apps / Stage Manager). A touch at its point lands on what covers it
     #[serde(skip_serializing_if = "is_false", default)]
     pub covered: bool,
+    /// the view of its own app a touch at its point lands on (class name; simax `under`)
+    #[serde(skip)]
+    pub under: Option<String>,
     #[serde(skip_serializing_if = "is_false", default)]
     pub web: bool,
     /// the app (bundle id) whose process draws it
@@ -124,13 +129,15 @@ pub struct El {
     #[serde(skip_serializing_if = "is_false", default)]
     pub empty: bool,
     /// where a finger goes when that is not the frame's centre: a row-wide switch's UISwitch (a SwiftUI Toggle in a
-    /// Form, whose label a touch does not flip)
+    /// Form, whose label a touch does not flip), else the app's accessibilityActivationPoint when it set one (a
+    /// slider's thumb), where VoiceOver and XCUITest touch, else the centre of the part that shows when a list around
+    /// it cuts it (a row half scrolled past the list's edge)
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub hit: Option<[f64; 2]>,
 }
 
 impl El {
-    /// Where a tap goes: the control inside the element when simax named one (`hit`), else the visible centre
+    /// Where a tap goes: simax's `hit` (the switch inside a row, the app's activation point), else the visible centre
     pub fn tap_point(&self, screen: (f64, f64)) -> (f64, f64) {
         self.hit.map(|[x, y]| (x, y)).unwrap_or_else(|| self.center(screen))
     }
@@ -176,7 +183,8 @@ impl El {
                 s += &format!(" [{f}]");
             }
         }
-        let (cx, cy) = self.center(screen);
+        // the point a tap goes to
+        let (cx, cy) = self.tap_point(screen);
         s += &format!(" ({:.0},{:.0})", cx, cy);
         s
     }
@@ -184,6 +192,14 @@ impl El {
     /// `@e3 button "General"`: how actions name the element they acted on
     pub fn brief(&self) -> String {
         format!("@{} {} {}", self.r, self.role, self.label.as_deref().map(quote).unwrap_or_default())
+    }
+
+    /// Why a touch cannot reach it (it is `covered`), and what to do: `front` is the app in front
+    pub fn covered_why(&self, front: &str) -> String {
+        match &self.under {
+            Some(v) => format!("@{} is covered by a view in front of it ({v}): a touch there lands on that view; close or move what covers it first", self.r),
+            None => format!("@{} is under {front}'s window: bring {} to the front first (tap a part of its window that shows, or its icon in the dock)", self.r, self.app),
+        }
     }
 }
 
@@ -889,22 +905,26 @@ struct Geometry {
     /// the panel's turn as mounted (an inner screen's nativeRotation) and its framebuffer size in points
     native: u32,
     fb: (f64, f64),
+    /// the panel in use, upright, in points
+    panel: (f64, f64),
 }
 
 impl Geometry {
     fn of(inst: &Instance) -> Geometry {
         let sc = inst.scale.max(1.0) as f64;
+        let panel = panel(inst).1;
         match &inst.inner {
-            Some(d) if inst.inner_active() => Geometry { display: Some(format!("x86Sim-display-{}", d.id)), native: d.rotation, fb: (d.size.0 as f64 / sc, d.size.1 as f64 / sc) },
-            Some(_) => Geometry { display: Some("x86Sim-main-display".into()), native: 0, fb: panel(inst).1 },
-            None => Geometry { display: None, native: 0, fb: panel(inst).1 },
+            Some(d) if inst.inner_active() => Geometry { display: Some(format!("x86Sim-display-{}", d.id)), native: d.rotation, fb: (d.size.0 as f64 / sc, d.size.1 as f64 / sc), panel },
+            Some(_) => Geometry { display: Some("x86Sim-main-display".into()), native: 0, fb: panel, panel },
+            None => Geometry { display: None, native: 0, fb: panel, panel },
         }
     }
 
-    /// The space of a window (or of a process's primary window: the same keys at the top of its answer), None when it
-    /// is on another display than the one in use. Its turn comes from where the screen's coordinate space puts the
-    /// unit x vector in the screen's fixed space (`fixed`), else from the interface orientation (older readers).
-    fn space(&self, w: &Value) -> Option<Space> {
+    /// The space of a window (or of a process's primary window: the same keys at the top of its answer) in its own
+    /// points, None when it is on another display than the one in use. Its turn comes from where the screen's
+    /// coordinate space puts the unit x vector in the screen's fixed space (`fixed`), else from the interface
+    /// orientation (older readers).
+    fn own_space(&self, w: &Value) -> Option<Space> {
         if let (Some(want), Some(d)) = (&self.display, w["display"].as_str()) {
             if want != d {
                 return None;
@@ -932,6 +952,98 @@ impl Geometry {
         };
         Some(Space { size, rot })
     }
+
+    /// The space a process's (or window's) points are shown in: its own, or the panel's when the system zooms it
+    /// (zoom)
+    fn space(&self, w: &Value) -> Option<Space> {
+        let own = self.own_space(w)?;
+        Some(match Zoom::fit(own, self.panel) {
+            Some(_) if !placed_on_display(w) => Space { size: Space { size: self.panel, rot: 0 }.turned(own.rot).size, rot: own.rot },
+            _ => own,
+        })
+    }
+
+    /// How a process laid out for a smaller screen than the panel is shown on it (`zoom` of its answer), None when
+    /// its points are the panel's
+    fn zoom(&self, v: &Value) -> Option<Zoom> {
+        if placed_on_display(v) {
+            return None;
+        }
+        Zoom::fit(self.own_space(v)?, self.panel)
+    }
+}
+
+/// A process whose windows simax already placed on the display by their scene's frame (`origin`: an iPadOS windowed
+/// app, an iPhone app on an iPad): its points are the display's
+fn placed_on_display(v: &Value) -> bool {
+    v.get("origin").is_some() || v["windows"].as_array().is_some_and(|ws| ws.iter().any(|w| w.get("origin").is_some()))
+}
+
+/// An app laid out for a smaller screen than the panel, which the system zooms to fit and centres: an app built with
+/// an older SDK than the model (393x852 points on a 402x874 iPhone 17 Pro), or one without a launch screen (320x480,
+/// letterboxed). Its points times `k`, moved by `dx`, `dy`, are the panel's (in the same interface orientation).
+/// Apple's accessibility answers in the display's points for such an app (what VoiceOver outlines and XCUITest
+/// taps), so the snapshot does too, and taps, screenshots and frames agree.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Zoom {
+    pub k: f64,
+    pub dx: f64,
+    pub dy: f64,
+}
+
+impl Zoom {
+    /// The zoom that fits `own` (a process's space) into `panel` (upright, points), None when it fills it (or is
+    /// larger: not a zoomed app)
+    pub fn fit(own: Space, panel: (f64, f64)) -> Option<Zoom> {
+        let full = Space { size: panel, rot: 0 }.turned(own.rot).size;
+        let (w, h) = own.size;
+        if w < 1.0 || h < 1.0 || full.0 < 1.0 || w > full.0 + 0.5 || h > full.1 + 0.5 || (w >= full.0 - 0.5 && h >= full.1 - 0.5) {
+            return None;
+        }
+        let k = (full.0 / w).min(full.1 / h);
+        Some(Zoom { k, dx: (full.0 - w * k) / 2.0, dy: (full.1 - h * k) / 2.0 })
+    }
+
+    pub fn point(&self, x: f64, y: f64) -> (f64, f64) {
+        (x * self.k + self.dx, y * self.k + self.dy)
+    }
+
+    pub fn rect(&self, f: [f64; 4]) -> [f64; 4] {
+        let (x, y) = self.point(f[0], f[1]);
+        [x, y, f[2] * self.k, f[3] * self.k]
+    }
+
+    /// A frame in a JSON answer (`[x, y, w, h]`), in place
+    pub fn json_rect(&self, v: &mut Value) {
+        if v.as_array().is_some_and(|a| a.len() == 4) {
+            *v = json!(self.rect(rect4(v)));
+        }
+    }
+}
+
+/// A zoomed process's `tree` answer in the panel's points: its elements' frames and touch points, the views that draw
+/// pixels, the hidden controls (inspector), the focused item, its windows
+fn zoom_answer(v: &mut Value, z: Zoom) {
+    for key in ["elements", "pixels", "hidden", "windows"] {
+        for e in v[key].as_array_mut().into_iter().flatten() {
+            z.json_rect(&mut e["frame"]);
+            if let Some([x, y]) = e["hit"].as_array().filter(|a| a.len() == 2).map(|a| [a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)]) {
+                e["hit"] = json!(z.point(x, y));
+            }
+            if let Some([x, y]) = e["more"]["activation"].as_array().filter(|a| a.len() == 2).map(|a| [a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)]) {
+                e["more"]["activation"] = json!(z.point(x, y));
+            }
+        }
+    }
+    if v["focus_item"].is_object() {
+        z.json_rect(&mut v["focus_item"]["frame"]);
+    }
+}
+
+/// The zoom of one process of the phone (its `info`), None when it shows in the panel's own points (or does not answer)
+pub(crate) fn zoom_of(inst: &Instance, pid: u32) -> Option<Zoom> {
+    let v = ask_pid(inst, pid, &json!({"op": "info"}), Duration::from_millis(1500)).ok()?;
+    Geometry::of(inst).zoom(&v)
 }
 
 /// Where a screen's coordinate space puts the unit x vector in its fixed space, as the turn of the picture (hid's
@@ -988,6 +1100,8 @@ fn busy_app(v: &Value) -> Option<String> {
 }
 
 pub fn snapshot(inst: &Instance, opt: SnapOpts) -> Result<Snapshot> {
+    // its backboardd or SpringBoard being restarted (crate::recover): read once they are back
+    crate::recover::wait_done(inst);
     let mut s = snapshot_once(inst, opt)?;
     if s.ax_fresh {
         // a process just turned accessibility on for this request and answered before its accessibility bundles were
@@ -1068,6 +1182,13 @@ fn snapshot_once(inst: &Instance, opt: SnapOpts) -> Result<Snapshot> {
         if state != "active" && state != "inactive" {
             continue;
         }
+        let state = state.to_string();
+        let state = state.as_str();
+        // an app the system zooms (laid out for a smaller screen): its frames in the panel's points
+        let mut v = v;
+        if let Some(z) = geo.zoom(&v) {
+            zoom_answer(&mut v, z);
+        }
         let proc_space = geo.space(&v);
         let pid = v["pid"].as_u64().unwrap_or(0) as u32;
         // the focus (tvOS): the active process's focused item
@@ -1120,7 +1241,8 @@ fn snapshot_once(inst: &Instance, opt: SnapOpts) -> Result<Snapshot> {
                 selected: e["selected"].as_bool().unwrap_or(false),
                 focused: e["focused"].as_bool().unwrap_or(false),
                 offscreen: e["offscreen"].as_bool().unwrap_or(false),
-                covered: false,
+                covered: e["covered"].as_bool().unwrap_or(false),
+                under: s(&e["under"]),
                 web: e["web"].as_bool().unwrap_or(false),
                 app: bundle.clone(),
                 pid,
@@ -1449,7 +1571,9 @@ pub fn find_all_q<'a>(snap: &'a Snapshot, target: &Target, worst: u8) -> Vec<&'a
     let chrome = |e: &El| matches!(e.layer.as_str(), "status" | "window");
     // among the good matches (the label, an id or value), controls before plain text: a stray "Siri" text is not the
     // Siri icon
-    v.sort_by_key(|(q, exact_case, e)| (chrome(e), !*exact_case, e.offscreen || e.covered, *q >= 2, !actionable(&e.role), layer_rank(&e.layer), *q, front_rank(&e.app), e.role == "webview"));
+    // an element a touch cannot reach (covered) comes after every one it can, also after a looser match: behind an
+    // overlay that shows its own "Cancel", the screen's "Cancel" under it is not what a tap means
+    v.sort_by_key(|(q, exact_case, e)| (e.covered, chrome(e), !*exact_case, e.offscreen, *q >= 2, !actionable(&e.role), layer_rank(&e.layer), *q, front_rank(&e.app), e.role == "webview"));
     v.into_iter().map(|x| x.2).collect()
 }
 
@@ -1983,9 +2107,8 @@ pub fn tap(inst: &Instance, target: &str, hold_ms: u64, after: After) -> Result<
                 snap = s2;
             }
             if e.covered {
-                // iPadOS: under another app's window; a touch there would hit that window
-                let front = snap.front.first().cloned().unwrap_or_default();
-                bail!("@{} is under {front}'s window: bring {} to the front first (tap a part of its window that shows, or its icon in the dock)", e.r, e.app);
+                // under a view of its app in front of it, or (iPadOS) under another app's window: a touch would hit that
+                bail!("{}", e.covered_why(snap.front.first().map(String::as_str).unwrap_or_default()));
             }
             let sp = snap.space_of(&e);
             let (x, y) = e.tap_point(sp.size);
@@ -2659,7 +2782,8 @@ pub fn swipe_dir(inst: &Instance, direction: &str, after: After) -> Result<Outco
 }
 
 /// Brings an element into view: scrolls its scroll view in the app (elements the app has loaded but are off
-/// screen), else scrolls `direction` step by step until it shows or the content stops moving.
+/// screen, or on screen under a view of their app: a list's pinned header), else scrolls `direction` step by step
+/// until it shows or the content stops moving.
 pub fn scroll_to(inst: &Instance, target: &str, direction: &str, max_steps: u32, after: After) -> Result<Outcome> {
     let before = last(inst);
     let t = parse_target(target);
@@ -2694,6 +2818,24 @@ pub fn scroll_to(inst: &Instance, target: &str, direction: &str, max_steps: u32,
                     return Ok(outcome(inst, format!("{} scrolled into view", found[0].brief()), before, after));
                 }
             }
+        }
+        // on screen, but a view of its own app in front takes a touch at its point (a list's pinned section header,
+        // the list's edge with the row mostly scrolled past it): scrolling on would only carry it away. Its app
+        // scrolls it into view (accessibilityScrollToVisible, as VoiceOver does); one still covered then is under
+        // what covers it (an overlay, a sheet), said as tap says it
+        if let Some(e) = find_all_q(&snap, &t, 2).into_iter().find(|e| !e.offscreen && e.covered && e.under.is_some()) {
+            let mut why = e.covered_why(snap.front.first().map(String::as_str).unwrap_or_default());
+            if scroll_into_view(inst, e).is_ok() {
+                let s2 = snapshot(inst, SnapOpts::default())?;
+                let found = find_all_q(&s2, &t, 2);
+                if let Some(e2) = found.iter().find(|e| !e.offscreen && !e.covered) {
+                    return Ok(outcome(inst, format!("{} scrolled into view", e2.brief()), before, after));
+                }
+                if let Some(e2) = found.iter().find(|e| !e.offscreen && e.covered) {
+                    why = e2.covered_why(s2.front.first().map(String::as_str).unwrap_or_default());
+                }
+            }
+            bail!("{why}");
         }
         if step == max_steps {
             break;
@@ -3161,6 +3303,69 @@ mod tests {
         assert!(KeyAction::parse(Some("hold"), None).is_err());
     }
 
+    /// An element under a view of its app that takes the touch (simax `covered`, `under`): the one a touch reaches is chosen, even
+    /// when the covered one matches more closely, and acting on the covered one says why not
+    #[test]
+    fn covered_elements_come_last() {
+        let mut under = el("e1", 1, "1", "button", "Cancel", 100.0);
+        under.covered = true;
+        under.under = Some("SearchOverlayView".into());
+        let over = el("e2", 1, "2", "button", "Cancel search", 100.0);
+        let snap = Snapshot { elements: vec![under.clone(), over], ..Default::default() };
+        assert_eq!(find(&snap, "Cancel").unwrap().r, "e2");
+        // with nothing else to match, the covered one is still found (tap then says why it cannot touch it)
+        let alone = Snapshot { elements: vec![under.clone()], ..Default::default() };
+        assert_eq!(find(&alone, "Cancel").unwrap().r, "e1");
+        assert!(under.covered_why("a").contains("covered by a view in front of it (SearchOverlayView)"));
+        assert!(under.line((402.0, 874.0)).contains("[covered]"));
+        // iPadOS: under another app's window
+        under.under = None;
+        assert!(under.covered_why("com.apple.mobilesafari").contains("under com.apple.mobilesafari's window"));
+    }
+
+    /// An element whose app set an activation point away from its centre (simax `hit`: a slider's thumb): taps go
+    /// there, and the snapshot's line shows that point
+    #[test]
+    fn taps_go_to_the_activation_point() {
+        let mut slider = el("e4", 1, "4", "adjustable", "Volume", 400.0);
+        slider.frame = [20.0, 400.0, 360.0, 30.0];
+        assert_eq!(slider.tap_point((402.0, 874.0)), (200.0, 415.0));
+        slider.hit = Some([92.0, 415.0]);
+        assert_eq!(slider.tap_point((402.0, 874.0)), (92.0, 415.0));
+        assert!(slider.line((402.0, 874.0)).ends_with("(92,415)"), "{}", slider.line((402.0, 874.0)));
+    }
+
+    /// Apps the system zooms on an iPhone 17 Pro (402x874): laid out at 393x852 (an older SDK) or 320x480 (no launch
+    /// screen, letterboxed); measured on a phone: 320x480 (10, 70) shows at (12.6, 223.4)
+    #[test]
+    fn zoomed_apps_in_the_panels_points() {
+        let geo = Geometry { display: None, native: 0, fb: (402.0, 874.0), panel: (402.0, 874.0) };
+        let answer = |w: f64, h: f64| json!({"screen": [w, h, 3], "fixed": [1, 0], "windows": [{"screen": [w, h], "frame": [0, 0, w, h]}]});
+        let z = geo.zoom(&answer(320.0, 480.0)).unwrap();
+        let (x, y) = z.point(10.0, 70.0);
+        assert!((x - 12.56).abs() < 0.01 && (y - 223.44).abs() < 0.01, "{x} {y}");
+        assert_eq!(geo.space(&answer(320.0, 480.0)), Some(Space { size: (402.0, 874.0), rot: 0 }));
+        let z = geo.zoom(&answer(393.0, 852.0)).unwrap();
+        assert!((z.k - 402.0 / 393.0).abs() < 1e-9 && z.dx.abs() < 1e-9 && (z.dy - 1.25).abs() < 0.01, "{z:?}");
+        // the panel's own size, or bigger: not zoomed
+        assert_eq!(geo.zoom(&answer(402.0, 874.0)), None);
+        assert_eq!(geo.space(&answer(402.0, 874.0)), Some(Space { size: (402.0, 874.0), rot: 0 }));
+        // placed on the display by its scene (an iPhone app on an iPad): its points are the display's already
+        let mut placed = answer(393.0, 852.0);
+        placed["windows"][0]["origin"] = json!([4, 11]);
+        assert_eq!(geo.zoom(&placed), None);
+        // landscape: the panel turned
+        let z = Zoom::fit(Space { size: (852.0, 393.0), rot: 90 }, (402.0, 874.0)).unwrap();
+        assert!((z.k - 402.0 / 393.0).abs() < 1e-9 && (z.dx - 1.25).abs() < 0.01 && z.dy.abs() < 1e-9, "{z:?}");
+        // an answer's frames and touch points
+        let mut v = json!({"elements": [{"frame": [10, 70, 120, 44], "hit": [70, 92]}], "pixels": [{"frame": [0, 0, 320, 480]}]});
+        zoom_answer(&mut v, geo.zoom(&answer(320.0, 480.0)).unwrap());
+        let f = rect4(&v["elements"][0]["frame"]);
+        assert!((f[0] - 12.56).abs() < 0.01 && (f[1] - 223.44).abs() < 0.01 && (f[2] - 150.75).abs() < 0.01, "{f:?}");
+        assert!((v["elements"][0]["hit"][1].as_f64().unwrap() - 251.07).abs() < 0.01);
+        assert_eq!(rect4(&v["pixels"][0]["frame"]), [0.0, 135.5, 402.0, 603.0]);
+    }
+
     #[test]
     fn signature_follows_the_screen_not_the_clock() {
         let mut clock = el("e9", 9, "9", "text", "9:41", 5.0);
@@ -3523,7 +3728,7 @@ mod tests {
         assert_eq!(fixed_rot((-1.0, 0.0)), 180);
         assert_eq!(fixed_rot((0.0, -1.0)), 270);
         // iPhone Duo unfolded: simfb's display 3, a 2007x2853 framebuffer mounted at 270
-        let g = Geometry { display: Some("x86Sim-display-3".into()), native: 270, fb: (669.0, 951.0) };
+        let g = Geometry { display: Some("x86Sim-display-3".into()), native: 270, fb: (669.0, 951.0), panel: (951.0, 669.0) };
         // SpringBoard there: a wide upright space, fixed = the same (no turn): Hid adds the mount turn
         let w = json!({"display": "x86Sim-display-3", "screen": [951, 669], "fixed": [1, 0], "fixed_size": [951, 669]});
         assert_eq!(g.space(&w), Some(Space { size: (951.0, 669.0), rot: 0 }));
@@ -3534,7 +3739,7 @@ mod tests {
         let w = json!({"display": "x86Sim-main-display", "screen": [466, 678], "fixed": [1, 0], "fixed_size": [466, 678]});
         assert_eq!(g.space(&w), None);
         // an older reader: the interface orientation
-        let one = Geometry { display: None, native: 0, fb: (402.0, 874.0) };
+        let one = Geometry { display: None, native: 0, fb: (402.0, 874.0), panel: (402.0, 874.0) };
         assert_eq!(one.space(&json!({"screen": [874, 402], "orient": 3})).map(|s| s.rot), Some(90));
     }
 
