@@ -534,6 +534,64 @@ pub fn dsymutil(args: Vec<OsString>) -> Result<i32> {
     exec(super::darwin_bundle().join("toolset/bin/dsymutil"), &args)
 }
 
+/// The second line of build/linux-bin/dsymutil (the wrapper of [`dsymutil_build`]), by which it skips itself
+const DSYMUTIL_BUILD: &str = "# x86Sim: dsymutil for the Linux build";
+
+/// `x86sim tool dsymutil@build` (build/linux-bin/dsymutil, x86Sim's own build): the dsymutil on PATH, else LLVM's
+/// versioned one. Debian's and Ubuntu's llvm-<N> packages install it as dsymutil-<N> (the plain name comes with their
+/// llvm package only); the one of clang's version is taken, else the newest.
+pub fn dsymutil_build(args: Vec<OsString>) -> Result<i32> {
+    let dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    let clang = Command::new("clang").arg("--version").output().ok().and_then(|o| {
+        let t = String::from_utf8_lossy(&o.stdout).into_owned();
+        t.split("clang version ").nth(1)?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+    });
+    match pick_dsymutil(&dirs, clang) {
+        Some(p) => exec(p, &args),
+        None => {
+            eprintln!("dsymutil (linux): none on PATH (LLVM's llvm package, or llvm-<N>'s dsymutil-<N>)");
+            Ok(127)
+        }
+    }
+}
+
+/// A dsymutil in DIRS that is not a build/linux-bin wrapper (any checkout's: comparing paths missed a PATH entry with
+/// a trailing slash or two checkouts' linux-bin, which ran wrappers forever), else dsymutil-<clang's version>, else
+/// the newest dsymutil-<N>
+fn pick_dsymutil(dirs: &[PathBuf], clang: Option<u32>) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let exe = |p: &Path| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    let wrapper = |p: &Path| {
+        use std::io::Read;
+        let mut head = vec![];
+        let _ = std::fs::File::open(p).and_then(|f| f.take(512).read_to_end(&mut head));
+        head.split(|&c| c == b'\n').nth(1).is_some_and(|l| l.starts_with(DSYMUTIL_BUILD.as_bytes()))
+    };
+    if let Some(p) = dirs.iter().map(|d| d.join("dsymutil")).find(|p| exe(p) && !wrapper(p)) {
+        return Some(p);
+    }
+    let mut best: Option<(u32, PathBuf)> = None;
+    for d in dirs {
+        let mut found: Vec<(u32, PathBuf)> = std::fs::read_dir(d)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| Some((e.file_name().to_str()?.strip_prefix("dsymutil-")?.parse().ok()?, e.path())))
+            .filter(|(_, p)| exe(p))
+            .collect();
+        found.sort_by(|a, b| a.1.cmp(&b.1));
+        for (v, p) in found {
+            if Some(v) == clang {
+                return Some(p);
+            }
+            if best.as_ref().is_none_or(|b| v > b.0) {
+                best = Some((v, p));
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
+
 /// ld on the shims' PATH: ld64.lld, but a Linux host link (clang linking a SwiftPM manifest from a script phase) goes
 /// to the system ld
 pub fn ld(args: Vec<OsString>) -> Result<i32> {
@@ -1188,5 +1246,34 @@ ld64.lld: error: duplicate symbol: _dup\n\
         assert!(walk(&mut v, &["b", "3"]).is_none());
         assert_eq!(dump(&P::Real(2.0), "raw").unwrap(), b"2.0");
         assert!(dump(&v, "raw").is_err());
+    }
+
+    /// build/linux-bin/dsymutil's choice: a real dsymutil on PATH, never a wrapper of its own; else clang's version
+    /// of dsymutil-<N>, else the newest
+    #[test]
+    fn dsymutil_build_picks() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::aot::scratch().join(format!("dsymutil-pick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let put = |f: &str, body: &str| {
+            let p = d.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, body).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        put("wrap/dsymutil", &format!("#!/bin/sh\n{DSYMUTIL_BUILD} (build/linux-env.sh)\nexec x\n"));
+        put("a/dsymutil-19", "");
+        let v21 = put("a/dsymutil-21", "");
+        let v20 = put("b/dsymutil-20", "");
+        put("b/dsymutil-x", "");
+        let dirs = |n: &[&str]| n.iter().map(|x| d.join(x)).collect::<Vec<_>>();
+        assert_eq!(pick_dsymutil(&dirs(&["wrap", "a", "b"]), Some(20)), Some(v20));
+        assert_eq!(pick_dsymutil(&dirs(&["wrap", "a", "b"]), Some(18)), Some(v21.clone()));
+        assert_eq!(pick_dsymutil(&dirs(&["wrap", "a", "b"]), None), Some(v21));
+        let real = put("c/dsymutil", "real");
+        assert_eq!(pick_dsymutil(&dirs(&["wrap", "c", "a"]), Some(21)), Some(real));
+        assert_eq!(pick_dsymutil(&dirs(&["wrap"]), Some(21)), None);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

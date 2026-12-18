@@ -39,6 +39,8 @@ $SIM -o "$O/shimrebind.sim" "$S/shimrebind.c"
 # GitHub issue #231: a stop-the-world GC over many threads, and the library its dyld workers dlopen / dlclose
 $SIM -o "$O/gcsuspend.sim" "$S/gcsuspend.c"
 $SIM -dynamiclib -install_name @rpath/gcsuspend-lib.dylib -o "$O/gcsuspend-lib.dylib" "$S/gcsuspend-lib.c"
+# and darlingserver's interrupt handling: threads suspended while they wait in mach_msg (the handler's stack is kept)
+$SIM -o "$O/intrstack.sim" "$S/intrstack.c"
 # and the incremental GC's reads: thread_get_state of threads that are not suspended
 $SIM -o "$O/getstaterun.sim" "$S/getstaterun.c"
 # and its native fault in dyld_sim's loader scan: images whose mach header is not a valid one (gcsuspend-lib.dylib too)

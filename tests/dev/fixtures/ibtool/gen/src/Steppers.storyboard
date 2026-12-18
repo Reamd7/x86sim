@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="23727" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="stc-aa-001">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="23721"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="System colors in document resources" minToolsVersion="11.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <!--Steppers: Interface Builder's default one (as WebDriverAgent's), one with every value set and an action-->
+        <scene sceneID="sts-aa-001">
+            <objects>
+                <viewController id="stc-aa-001" customClass="ProbeSteppers" customModule="Probe" customModuleProvider="target" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="stv-aa-001">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <stepper opaque="NO" contentMode="scaleToFill" horizontalHuggingPriority="750" verticalHuggingPriority="750" contentHorizontalAlignment="center" contentVerticalAlignment="center" maximumValue="100" translatesAutoresizingMaskIntoConstraints="NO" id="stp-aa-001">
+                                <rect key="frame" x="69" y="100" width="94" height="32"/>
+                                <constraints>
+                                    <constraint firstAttribute="width" constant="94" id="stk-aa-001"/>
+                                    <constraint firstAttribute="height" constant="32" id="stk-aa-002"/>
+                                </constraints>
+                            </stepper>
+                            <stepper opaque="NO" contentMode="scaleToFill" horizontalHuggingPriority="750" verticalHuggingPriority="750" contentHorizontalAlignment="center" contentVerticalAlignment="center" continuous="NO" autorepeat="NO" wraps="YES" value="3" minimumValue="1" maximumValue="10" stepValue="2" translatesAutoresizingMaskIntoConstraints="NO" id="stp-aa-002">
+                                <rect key="frame" x="69" y="160" width="94" height="32"/>
+                                <connections>
+                                    <action selector="stepped:" destination="stc-aa-001" eventType="valueChanged" id="stx-aa-001"/>
+                                </connections>
+                            </stepper>
+                        </subviews>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                        <constraints>
+                            <constraint firstItem="stp-aa-001" firstAttribute="leading" secondItem="sta-aa-001" secondAttribute="leading" constant="69" id="stk-aa-003"/>
+                            <constraint firstItem="stp-aa-001" firstAttribute="top" secondItem="sta-aa-001" secondAttribute="top" constant="41" id="stk-aa-004"/>
+                            <constraint firstItem="stp-aa-002" firstAttribute="leading" secondItem="stp-aa-001" secondAttribute="leading" id="stk-aa-005"/>
+                            <constraint firstItem="stp-aa-002" firstAttribute="top" secondItem="stp-aa-001" secondAttribute="bottom" constant="28" id="stk-aa-006"/>
+                        </constraints>
+                        <viewLayoutGuide key="safeArea" id="sta-aa-001"/>
+                    </view>
+                    <connections>
+                        <outlet property="stepper" destination="stp-aa-002" id="sto-aa-001"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="stf-aa-001" sceneMemberID="firstResponder"/>
+            </objects>
+            <point key="canvasLocation" x="0.0" y="0.0"/>
+        </scene>
+    </scenes>
+    <resources>
+        <systemColor name="systemBackgroundColor">
+            <color white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+        </systemColor>
+    </resources>
+</document>

@@ -287,6 +287,10 @@ fn run(mut args: Vec<String>) -> Result<()> {
             let t = Duration::from_secs_f64(timeout.and_then(|t| t.parse().ok()).unwrap_or(dflt));
             print(x86sim_core::axact::expect(&inst, &rest, &x, t)?)
         }
+        "wait-still" => {
+            let max = args.first().map(|s| s.parse::<f64>().map_err(|_| anyhow!("wait still [SECONDS]: a number, not {s:?}"))).transpose()?.unwrap_or(10.0);
+            print(ax::wait_still(&inst, Duration::from_secs_f64(max.clamp(0.0, 600.0)), After::parse(after_s.as_deref().or(Some("none")))))
+        }
         "wait-for" | "waitfor" => {
             need("a target")?;
             let t = Duration::from_secs_f64(timeout.and_then(|t| t.parse().ok()).unwrap_or(20.0));

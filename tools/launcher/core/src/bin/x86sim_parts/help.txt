@@ -7,6 +7,10 @@ Devices
                        pre-translated image, each device (booted, SpringBoard answering); exit 1 when something fails
   wait [home|app] [s]  wait for the home screen (or an app page) on the framebuffer, then for its input (home) and
                        one answer of its app list
+  wait still [S] [--after full|diff]
+                       until the screen stands still (nothing moved for 250 ms; a blinking caret, the clock or a
+                       spinner are not movement), at most S seconds (default 10); says how long it took or that it was
+                       still changing (exit 0 either way); --after: the screen then (or only what changed)
   device models|list   arm64 device models (iPhone, iPad, Apple TV, Apple Watch) / devices (var/device-a64*)
   device create --model "iPhone 17 Pro" [name]
                        new arm64 device of that model (var/device-a64-<name>); boot it with A64_DEVICE=<dir>. An Apple TV
@@ -396,6 +400,7 @@ Tools
 
 Build
   build [target]       make [target] in the repo root (mtlvk, darling, ...; see `make help`)
+  build arm64jit       build the arm64 translator (libarm64jit, a64hugecopy, arm64host) and install it into Darling
 
 Repos (the submodules we change are forks in the x86sim GitHub org)
   repos [status]       dirty / unpushed submodules

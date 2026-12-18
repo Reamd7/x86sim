@@ -9,7 +9,7 @@ use crate::devices::vkey;
 use crate::exit::fail;
 use crate::instance::Instance;
 use crate::simctl::Dev;
-use crate::simdevice::{describe, devices, find, Scan, State, RT_NAMES};
+use crate::simdevice::{describe, devices, find, runtime_id, Scan, State};
 use anyhow::{Context, Result};
 use plist::{Dictionary, Value as Pl};
 use std::io::Write;
@@ -224,30 +224,6 @@ fn io_enumerate(d: &Instance) -> String {
     )
 }
 
-fn rt_id(platform: &str, version: &str) -> String {
-    let name = RT_NAMES.iter().find(|r| r.0 == platform).map_or("iOS", |r| r.1);
-    format!("com.apple.CoreSimulator.SimRuntime.{name}-{}", version.replace('.', "-"))
-}
-
-/// CoreSimulator's device.plist of the device (its keys, Xcode 27.2)
-fn device_plist(d: &Instance, st: State) -> Vec<u8> {
-    let used = std::fs::metadata(d.dir.join("data")).and_then(|m| m.modified()).unwrap_or_else(|_| std::time::SystemTime::now());
-    let used = std::time::UNIX_EPOCH + Duration::from_secs(used.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs());
-    let dtype: String = d.model.split(|c: char| !c.is_ascii_alphanumeric()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("-");
-    let version = d.ios.rsplit(' ').next().unwrap_or("");
-    plist_xml(Dictionary::from_iter([
-        ("UDID", Pl::from(d.udid.as_str())),
-        ("deviceType", format!("com.apple.CoreSimulator.SimDeviceType.{dtype}").into()),
-        ("isDeleted", false.into()),
-        ("isEphemeral", false.into()),
-        ("lastUsedAt", Pl::Date(used.into())),
-        ("name", d.name.as_str().into()),
-        ("runtime", rt_id(&d.platform, version).into()),
-        ("runtimePolicy", "System".into()),
-        ("state", (st as u8 as i64).into()),
-    ]))
-}
-
 /// simctl runtime match list -v's text: each device SDK of the Darwin SDK bundle and the runtime its builds run on
 /// here (the newest installed one of its platform)
 fn runtime_match_list() -> String {
@@ -276,7 +252,7 @@ fn runtime_match_list() -> String {
             .unwrap_or_default();
         known += &format!("    {canon}{ver}\n");
         let best = crate::devices::runtimes(plat).into_iter().max_by_key(|r| (vkey(&r.version), r.build.clone()));
-        let chosen = best.map_or("(null)".into(), |r| format!("{} {v} ({v} - {}) - {}", crate::sim::platform_name(plat), r.build, rt_id(plat, &r.version), v = r.version));
+        let chosen = best.map_or("(null)".into(), |r| format!("{} {v} ({v} - {}) - {}", crate::sim::platform_name(plat), r.build, runtime_id(plat, &r.version), v = r.version));
         evals.push(format!(
             "{canon}{ver}:\n    SDK Version: {ver}\n    SDK Build: {build}\n    SDK Directory: {}\n    Platform: {pid}\n    Chosen Runtime: {chosen}\n        User Override: (null)\n        Preferred: (null)\n        Default: {build}\n",
             sdk.display()
@@ -297,7 +273,7 @@ fn gather_into(sink: &mut Sink, pick: &[Instance], scan: &Scan, note: &mut dyn F
         let who = format!("{} ({})", describe(d), d.udid);
         let u = if d.udid.is_empty() { d.id.clone() } else { d.udid.clone() };
         note(&format!("Gathering device info for {who}"));
-        sink.put(&format!("{u}/device.plist"), &device_plist(d, st));
+        sink.put(&format!("{u}/device.plist"), &crate::simdevice::device_plist(d, st));
         let db = d.dir.join("data/var/db");
         if archive && db.join("diagnostics").is_dir() {
             note(&format!("Gathering logarchive for {who}"));

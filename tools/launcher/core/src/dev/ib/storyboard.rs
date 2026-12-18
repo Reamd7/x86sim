@@ -2146,6 +2146,11 @@ pub fn compile(ctx: &mut Ctx, doc: &El, path: &str, dir: &str) -> R<String> {
     let sbc = std::path::Path::new(dir).join(format!("{name}.storyboardc")).to_string_lossy().into_owned();
     std::fs::create_dir_all(&sbc).map_err(|e| Fail::Crash(super::oserror(&e, &sbc)))?;
     let where_ = path.rsplit('/').next().unwrap_or(path).to_string();
+    // a scene's other objects (custom objects, gesture recognizers) are the general compiler's: they would be lost here
+    let controllers = ["viewController", "tableViewController", "collectionViewController", "navigationController", "splitViewController"];
+    if let Some(o) = scenes.iter().filter_map(|s| s.find("objects")).flat_map(|o| o.kids.iter()).find(|k| !controllers.contains(&k.tag.as_str()) && !matches!(k.tag.as_str(), "placeholder" | "exit")) {
+        refuse!("{where_}: scene object <{}>", o.tag);
+    }
     // navigation and split controllers hold their child controllers in their own nib
     let mut embedded: OptMap<Option<&str>> = vec![];
     let mut splits: OptMap<Vec<Option<&str>>> = vec![];
