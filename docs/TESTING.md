@@ -246,9 +246,10 @@ curl http://127.0.0.1:8100/status        # from the host, once the runner prints
   That happens when the host keeps evicting the phone's file pages (the runtime's dyld cache, the AOT image) from its
   page cache: a cold Settings launch then reads 1.5-3 GB back from disk, which at a device's default disk cap
   (`io_max` 40M, `io_iops` 4000, [LIMITS.md](LIMITS.md)) takes 40 s to minutes. Uncapped, the same reads took under a
-  second and the launch 5-12 s. A phone that runs UI tests on such a host should have a higher cap:
-  `x86sim limits device NAME io_max=400M io_iops=40000` (applies at its next start; with it a cold Settings launch
-  took 11-13 s). `x86sim limits` and `free` show the host's memory; `grep workingset_refault_file
+  second and the launch 5-12 s. So while a UI test (WebDriverAgent's runner too) runs on a phone, x86Sim raises
+  that phone's disk cap to `X86SIM_IO_TEST_MAX` / `X86SIM_IO_TEST_IOPS` (default 400M / 40000; with it a cold
+  Settings launch took 11-13 s) and puts it back when the run ends or is killed ([LIMITS.md](LIMITS.md#ui-tests)).
+  Should it still happen: `x86sim limits` and `free` show the host's memory; `grep workingset_refault_file
   /sys/fs/cgroup/.../x86sim-<pid>.scope/memory.stat` growing by hundreds of MB a minute on an idle phone shows the
   eviction.
 
