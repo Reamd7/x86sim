@@ -371,5 +371,10 @@ screen answers at all, the snapshot fails and names them.
 single-line field and is a new line in a text view. The Return reaches the app through backboardd and the text after
 it through simax, and nothing says when the app has handled the key, so the host waits 1-1.2 s after each Return.
 
-After an action, the host waits for the frame ring to go quiet (350 ms, at most 4 s) and for `animating` to clear
-(at most 6 s), then takes the snapshot.
+After an action, the host waits for the screen to stop moving (pixels compared on a sparse grid: 250 ms after the
+last movement, or 800 ms if nothing moved; at most 3 s, 5 s after a launch or a URL; docs/AGENT-TOOLS.md) and for
+`animating` to clear, within the same cap, then takes the snapshot. An app on screen that answers `busy` (its main
+thread still at work on what the action started, drawing nothing meanwhile) is asked again within that cap, each ask
+waiting at most what is left; an app still busy then is named in the action's answer (`... still busy after 3.0 s:
+this screen may not show the result yet`). SpringBoard, wallpapers and processes that gave no answer at all are not
+waited for this way.

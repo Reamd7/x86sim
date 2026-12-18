@@ -115,7 +115,7 @@ The `appinfo` to `darwinup` rows: checked against Xcode 27.2's `xcrun simctl` (i
 
 | `xcrun simctl` | x86Sim | Rating |
 |---|---|---|
-| `list` | `x86sim aot sim status`, `x86sim device list`, MCP `phones_list` / `sim_devices` | same |
+| `list` | `x86sim aot sim status`, `x86sim device list`, MCP `phones_list` / `sim_devices`; `xcrun simctl list [devices\|runtimes] [-j]` (x86Sim's `xcrun`) lists the devices with Apple's keys: UDID, state (Booted, Booting, Shutdown), `deviceTypeIdentifier`, `dataPath` (the device's `data/`) and `logPath`, and keeps a `device.plist` (Apple's keys, `lastUsedAt`) beside `data/` as CoreSimulator does in `Devices/<UDID>/` | same; not `dataPathSize` / `logPathSize`, and `list runtimes` has no `supportedDeviceTypes` |
 | `create` | `x86sim device create --model M [NAME]`, MCP `sim_add_device` | same |
 | `boot`, `shutdown` | `x86sim start\|stop\|restart NAME`, MCP `sim_start` / `sim_stop` / `sim_restart` | same (start returns at once: wait with `x86sim wait home`) |
 | `delete` | `x86sim device delete NAME [--stop]`, MCP `sim_delete`, the hub | same |
@@ -159,7 +159,8 @@ benchmarks. Full table, diagnosis and perf ratios: [tests/web/webcov/COVERAGE.md
 | Feature | x86Sim | Rating |
 |---|---|---|
 | The screen as text | `x86sim snapshot`, MCP `snapshot`: the app's accessibility elements (UIKit, SwiftUI), web content, SpringBoard alerts, home screen, status bar, with stable refs and diffs | better: simctl has none; XCUITest reads the same tree only inside a test bundle |
-| Act on elements | `tap`, `type`, `key`, `scroll`, `scroll_to`, `swipe`, `long_press`, `press`, `wait_for` by ref, identifier, label or point; each answers with the settled screen | better |
+| Act on elements | `tap`, `type`, `key`, `scroll`, `scroll_to`, `swipe`, `long_press`, `press`, `wait_for` by ref, identifier, label or point; each answers with the settled screen. Text names a label or identifier exactly first, as XCUITest's queries do, then a label's prefix or a part of it (XCUITest has no such fallback); an element with no label only by its identifier | better |
+| Waiting for a still screen | each action, and `wait still` (MCP `wait` with `still`), waits until the pixels stop moving: a caret, the clock or a spinner don't count, a video at the cap is reported as still changing; an action that changed nothing answers "The screen did not change." (MCP) | differs: Apple's simulator has no agent loop. The closest is XCUITest's wait for the app to idle (main run loop and animations) before each step; this watches the frames instead, so it also covers Metal, web and game views |
 | iPad windows | windowed apps placed where they show, the top window's app first, elements under another window `[covered]` | better |
 | Out of reach | an element a touch at its point does not reach (an overlay in front of it in its app, a sheet that is not modal) stays in the snapshot `[covered]`; targets prefer elements a finger reaches, `tap` refuses a covered one and names the view it would hit | same as XCUITest's `isHittable`: UIKit's hit test at the element's point, in the app's windows front to back. A row's element counts as its cell, so a pinned section header covers it; what shows of an element is cut to every scroll view around it that clips. Differs where XCUITest asks the accessibility hit test: another element that is no view (a SwiftUI node) counts as the view that holds it, so a view in front inside that view is not seen; another process's window (a share sheet) is not asked. `scroll_to` scrolls a row to its list's middle, where XCUITest's scroll-to-visible stops at the list's edge |
 | Where a tap lands | the app's `accessibilityActivationPoint` when it set one (a slider's thumb), else the visible centre | same as VoiceOver and XCUITest |
@@ -177,6 +178,7 @@ benchmarks. Full table, diagnosis and perf ratios: [tests/web/webcov/COVERAGE.md
 | Device pool with leases | `x86sim pool`, MCP `phone_take` / `phone_release` | better |
 | Build-install-launch in one call | `x86sim dev run`, MCP `dev_run` | close to `xcodebuild` + `simctl` |
 | Watch or drive a device from a browser, share it | `x86sim serve`, MCP `share_*`, Tailscale / cloudflared | better: Apple has no browser streaming |
+| Mac-only tools that show and drive Apple's simulators (T3 Code's Device panel through Expo's device hub) | the hub answers Expo's device hub's routes for the phones: the list, the H.264 stream (the hub's own, rewrapped as avcC + length-prefixed samples), the input socket; `xcrun simctl list` and `device.plist` as Apple's ([protocols/DEVICE-HUB.md](protocols/DEVICE-HUB.md)) | better: these tools offer iOS on macOS only; x86Sim's phones work in them from Linux, once the tool takes the hub as its device hub (T3 Code does not yet) |
 
 Element snapshots and actions are verified on iPhone, iPad (windowed apps, landscape, keyboard, pointer), Apple TV,
 Apple Watch and Vision Pro (2026-11-24). XCTestDemo (`tests/apps/XCTestDemo/run.sh`) gives Apple's results (unit,

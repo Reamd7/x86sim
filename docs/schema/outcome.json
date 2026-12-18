@@ -202,6 +202,31 @@
       ],
       "type": "object"
     },
+    "Settled": {
+      "description": "How a wait for a still screen ended (settle, settle_since; an action's `settle`)",
+      "properties": {
+        "moved": {
+          "description": "the screen moved during the wait (more than a text caret, the clock or a spinner: ring::Sample)",
+          "type": "boolean"
+        },
+        "ms": {
+          "description": "how long the wait took (an action's: until its screen was read)",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "still": {
+          "description": "false: it was still moving when the wait ran out (a video, a game, an endless animation)",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "moved",
+        "still",
+        "ms"
+      ],
+      "type": "object"
+    },
     "Snapshot": {
       "description": "`x86sim snapshot --json`, MCP snapshot: what is on screen, every element with a ref",
       "properties": {
@@ -359,6 +384,17 @@
         }
       ],
       "description": "the screen after it settled (None when the action asked for none)"
+    },
+    "settle": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Settled"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "how the wait for a still screen before `screen` ended (None when the action asked for no screen)"
     }
   },
   "required": [

@@ -131,32 +131,23 @@ fn app_aot_jc(dev: &Path) -> Option<(PathBuf, AppAot)> {
 }
 
 /// `x86sim aot --jc <jc> --device <dev> app ...` (crate::appcache): the app tier's placement and image for an
-/// install / uninstall, in one transaction. Its last output line; None when it failed (the app then runs live).
+/// install, in one transaction. Its last output line; None when it failed (the app then runs live).
 fn aot_update(dev: &Path, jc: &Path, args: &[&std::ffi::OsStr]) -> Option<String> {
     // its progress goes to stderr; stdout's last line is the result
     let out = crate::aot::tool("aot").arg("--jc").arg(jc).arg("--device").arg(dev).arg("app").args(args).stdin(Stdio::null()).stderr(Stdio::inherit()).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).lines().next_back().unwrap_or_default().to_string())
 }
 
-/// Queues an app-tier job and starts the drainer (crate::appcache): the answer line, None when it could not be queued
-fn aot_queue(dev: &Path, jc: &Path, kind: &str, path: &Path) -> Option<String> {
-    let job = crate::appcache::Queued { kind: kind.into(), device: crate::devlife::realpath(dev), path: path.to_path_buf() };
+/// Queues an app install's AOT job and starts the drainer (crate::appcache): the answer line, None when it could not be
+/// queued
+fn aot_queue(dev: &Path, jc: &Path, path: &Path) -> Option<String> {
+    let job = crate::appcache::Queued { kind: "install".into(), device: crate::devlife::realpath(dev), path: path.to_path_buf() };
     match crate::appcache::enqueue(jc, &job).and_then(|_| crate::appcache::spawn_drainer(jc)) {
-        Ok(()) => Some(format!("AOT: queued; the {} is translated in the background (see {})", if kind == "install" { "app" } else { "change" }, crate::appcache::queue_log(jc).display())),
+        Ok(()) => Some(format!("AOT: queued; the app is translated in the background (see {})", crate::appcache::queue_log(jc).display())),
         Err(e) => {
-            eprintln!("x86sim {kind}: queueing the AOT update failed: {e:#}");
+            eprintln!("x86sim install: queueing the AOT update failed: {e:#}");
             None
         }
-    }
-}
-
-/// The app tier's update after an uninstall or erase of `dev` (data: its data dir), as X86SIM_APP_AOT says
-pub fn aot_after_removal(dev: &Path, jc: &Path) -> Option<String> {
-    let data = dev.join("data");
-    match app_aot_mode() {
-        AppAot::Off => None,
-        AppAot::Sync => aot_update(dev, jc, &["prune".as_ref(), data.as_os_str()]),
-        AppAot::Queued => aot_queue(dev, jc, "prune", &data),
     }
 }
 
@@ -196,7 +187,7 @@ fn install_app(dev: &Path, app: &Path) -> Result<String> {
     else {
         return Ok(answer);
     };
-    let r = if mode == AppAot::Sync { aot_update(dev, &jc, &["install".as_ref(), inst.as_os_str()]) } else { aot_queue(dev, &jc, "install", &inst) };
+    let r = if mode == AppAot::Sync { aot_update(dev, &jc, &["install".as_ref(), inst.as_os_str()]) } else { aot_queue(dev, &jc, &inst) };
     match r {
         Some(l) => Ok(format!("{answer}\n{l}")),
         None => {
@@ -222,20 +213,12 @@ pub fn install_at(dev: &Path, input: &str) -> Result<Installed> {
     r
 }
 
-/// Uninstalls an app from a running device (simctl uninstall); the app tier's placement and image drop it too
-/// (queued, as installs: X86SIM_APP_AOT)
+/// Uninstalls an app from a running device (simctl uninstall). The AOT image is left as it is: the app's rows in the
+/// placement table and its code in the image stay until the next install's transaction drops them (crate::appcache),
+/// so an uninstall writes no new image.
 pub fn uninstall_at(dev: &Path, bundle_id: &str) -> Result<String> {
     crate::simctl::need_booted(&Dev::new(dev))?;
-    let data = dev.join("data");
-    let answer = line_request(&data, &format!("uninstall {bundle_id}"), |l| l.starts_with(&format!("uninstall {bundle_id}:")), 60)?;
-    let Some((jc, _)) = app_aot_jc(dev).filter(|j| j.0.join("placement.txt").is_file()) else { return Ok(answer) };
-    match aot_after_removal(dev, &jc) {
-        Some(l) => Ok(format!("{answer}\n{l}")),
-        None => {
-            eprintln!("x86sim uninstall: AOT update after uninstall failed; placement and image unchanged");
-            Ok(answer)
-        }
-    }
+    line_request(&dev.join("data"), &format!("uninstall {bundle_id}"), |l| l.starts_with(&format!("uninstall {bundle_id}:")), 60)
 }
 
 /// Installs an app on a running phone (install_at)

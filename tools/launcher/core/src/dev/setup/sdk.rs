@@ -413,6 +413,8 @@ pub fn sdk_tools(bundle: &Path) -> Result<()> {
     let actool = actool_bin();
     let stamp = std::fs::read_to_string(actool_build().join("stamp")).ok();
     let platforms = bundle.join("Developer/Platforms");
+    // the first platform's copy, which the others hard-link (actool is static: about 80 MB)
+    let mut first: Option<PathBuf> = None;
     for p in tools::PLATFORMS {
         // iPhoneOS and MacOSX always (xtool's own platforms); the others when the SDK has them
         if !matches!(*p, "iPhoneOS" | "MacOSX") && !platforms.join(format!("{p}.platform")).is_dir() {
@@ -421,7 +423,9 @@ pub fn sdk_tools(bundle: &Path) -> Result<()> {
         let bin = platforms.join(format!("{p}.platform/Developer/usr/bin"));
         std::fs::create_dir_all(&bin)?;
         if actool.is_file() {
-            install_actool(&actool, &bin.join("actool"), &bin.join("actool.stamp"), stamp.as_deref())?;
+            let to = bin.join("actool");
+            install_actool(first.as_deref().unwrap_or(&actool), &to, &bin.join("actool.stamp"), stamp.as_deref(), first.is_some())?;
+            first.get_or_insert(to);
         }
         // the Python modules older installs put beside their Python ibtool
         for f in ["nibarchive.py", "keyorder.py", "xcstrings_symbols.py", "ibmac.py"] {
@@ -432,7 +436,9 @@ pub fn sdk_tools(bundle: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Where actool is built (out of the source tree, which an AppImage keeps read-only)
+/// Where actool is built (out of the source tree, which an AppImage keeps read-only). Shared by every dev home: the
+/// binary links the Swift runtime statically (build_actool), so it runs after the toolchain that built it is gone (a
+/// temporary X86SIM_DEV_HOME deleted, `dev setup swift` switched)
 fn actool_build() -> PathBuf {
     home().join(".cache/omarchy-apple-dev/actool-build")
 }
@@ -441,29 +447,31 @@ pub(crate) fn actool_bin() -> PathBuf {
     actool_build().join("release/actool")
 }
 
-/// The built actool's stamp (actool_build()/stamp): a hash of tools/dev/actool's files and the Swift runtime it links
-/// (runtime_dir(), as named and as resolved: a `dev setup swift` switch remakes the view at the same path)
-fn actool_stamp() -> Result<String> {
+/// The built actool's stamp (actool_build()/stamp): a hash of tools/dev/actool's files and how it links the Swift
+/// runtime (statically; an older build's stamp hashed the runtime dir it linked, so those builds are rebuilt once)
+fn actool_stamp() -> String {
     use sha2::Digest;
     let mut h = sha2::Sha256::new();
-    let rt = runtime_dir()?;
-    h.update(rt.as_os_str().as_encoded_bytes());
-    h.update(std::fs::canonicalize(&rt)?.as_os_str().as_encoded_bytes());
+    h.update(b"static-swift-stdlib");
     for (rel, f) in crate::diagnose::files_under(&assets().join("actool")) {
         h.update(rel.as_bytes());
         h.update(std::fs::read(&f).unwrap_or_default());
     }
-    Ok(format!("{:x}", h.finalize()))
+    format!("{:x}", h.finalize())
 }
 
 /// Carry the build's own stamp along with the binary. An interrupted copy must not leave the
-/// previous stamp on a different binary.
-fn install_actool(from: &Path, to: &Path, stamp: &Path, value: Option<&str>) -> Result<()> {
+/// previous stamp on a different binary. `link`: a hard link to FROM where the filesystem allows, else a copy.
+fn install_actool(from: &Path, to: &Path, stamp: &Path, value: Option<&str>, link: bool) -> Result<()> {
     match std::fs::remove_file(stamp) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
     }
-    install(from, to, 0o755)?;
+    let tmp = to.with_file_name(".actool.link");
+    let _ = std::fs::remove_file(&tmp);
+    if !(link && std::fs::hard_link(from, &tmp).and_then(|_| std::fs::rename(&tmp, to)).is_ok()) {
+        install(from, to, 0o755)?;
+    }
     if let Some(s) = value {
         std::fs::write(stamp, s)?;
     }
@@ -474,32 +482,32 @@ fn actool_matches(bin: &Path, stamp: &Path, expected: &str) -> bool {
     bin.is_file() && std::fs::read_to_string(stamp).is_ok_and(|s| s == expected)
 }
 
-/// Whether the built actool is of these sources and the Swift toolchain on PATH
+/// Whether the built actool is of these sources, linked statically
 pub fn actool_current() -> bool {
-    actool_stamp().is_ok_and(|s| actool_matches(&actool_bin(), &actool_build().join("stamp"), &s))
+    actool_matches(&actool_bin(), &actool_build().join("stamp"), &actool_stamp())
 }
 
 /// Builds actool (tools/dev/actool, a Swift package) unless it is current; returns it
 pub fn build_actool(say: Say) -> Result<PathBuf> {
     let pkg = assets().join("actool");
     if !actool_current() {
-        swift_build(&pkg, &["-c", "release", "--product", "actool", "--package-path", &pkg.to_string_lossy(), "--scratch-path", &actool_build().to_string_lossy()], say)?;
-        std::fs::write(actool_build().join("stamp"), actool_stamp()?)?;
+        swift_build(&pkg, &["-c", "release", "--static-swift-stdlib", "--product", "actool", "--package-path", &pkg.to_string_lossy(), "--scratch-path", &actool_build().to_string_lossy()], say)?;
+        std::fs::write(actool_build().join("stamp"), actool_stamp())?;
     }
     Ok(actool_bin())
 }
 
 /// Repair re-registers the bundle. Save a matching copy first, but never give an older build
-/// today's source stamp just because the same Swift runtime is on its RUNPATH.
+/// today's source stamp: only a copy whose own stamp matches (sources, static link) is kept.
 pub fn keep_installed_actool() -> Result<()> {
     let bin = actool_bin();
     if bin.is_file() {
         return Ok(());
     }
-    let expected = actool_stamp()?;
+    let expected = actool_stamp();
     if let Some(dir) = tools::dirs(tools::Place::SdkPlatforms).into_iter().find(|d| actool_matches(&d.join("actool"), &d.join("actool.stamp"), &expected)) {
         std::fs::create_dir_all(bin.parent().unwrap())?;
-        install_actool(&dir.join("actool"), &bin, &actool_build().join("stamp"), Some(&expected))?;
+        install_actool(&dir.join("actool"), &bin, &actool_build().join("stamp"), Some(&expected), false)?;
     }
     Ok(())
 }
@@ -771,16 +779,24 @@ mod tests {
         let t = tmp("actool-copy");
         let (src, bin, stamp) = (t.join("built"), t.join("actool"), t.join("actool.stamp"));
         std::fs::write(&src, "same Swift runtime").unwrap();
-        install_actool(&src, &bin, &stamp, Some("old")).unwrap();
+        install_actool(&src, &bin, &stamp, Some("old"), false).unwrap();
         assert!(actool_matches(&bin, &stamp, "old"));
         assert!(!actool_matches(&bin, &stamp, "new"));
 
-        install_actool(&src, &bin, &stamp, None).unwrap();
+        install_actool(&src, &bin, &stamp, None, false).unwrap();
         assert!(!actool_matches(&bin, &stamp, "old"));
-        install_actool(&src, &bin, &stamp, Some("new")).unwrap();
+        install_actool(&src, &bin, &stamp, Some("new"), false).unwrap();
         assert!(actool_matches(&bin, &stamp, "new"));
+
+        // another platform's copy: a hard link to the first, with a stamp of its own
+        let (bin2, stamp2) = (t.join("actool2"), t.join("actool2.stamp"));
+        install_actool(&bin, &bin2, &stamp2, Some("new"), true).unwrap();
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(std::fs::metadata(&bin2).unwrap().ino(), std::fs::metadata(&bin).unwrap().ino());
+        assert!(actool_matches(&bin2, &stamp2, "new") && !t.join(".actool.link").exists());
+
         std::fs::remove_file(&src).unwrap();
-        assert!(install_actool(&src, &bin, &stamp, Some("other")).is_err());
+        assert!(install_actool(&src, &bin, &stamp, Some("other"), false).is_err());
         assert!(!stamp.exists());
         std::fs::remove_dir_all(t).unwrap();
     }

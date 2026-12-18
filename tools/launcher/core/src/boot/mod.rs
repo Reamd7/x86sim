@@ -715,6 +715,8 @@ impl Boot {
         if !shared.is_empty() {
             if std::fs::metadata(&shared).is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_socket(&m.file_type())) {
                 self.cfg.set("X86SIM_MTLVK_SOCKET", &*shared);
+                // this phone's stop ends it when this phone was its last (mtlvk::stop_all)
+                mtlvk::record_shared(st, Path::new(&shared));
                 info!("sharing mtlvk at {shared}, Metal for: {}", self.cfg.var("X86SIM_METAL"));
             } else {
                 warn!("A64_MTLVK_SOCKET {shared} is not a socket: software rendering");
