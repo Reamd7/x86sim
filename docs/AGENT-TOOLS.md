@@ -41,7 +41,8 @@ status bar: 2:23 AM | Cellular: No signal | 100% battery power: Not charging
 - **Out of reach**: an element a touch at its point does not reach (an overlay in front of it in its app, a sheet
   that is not modal) stays in the snapshot, marked `[covered]` (`"covered": true`): UIKit's hit test at its point
   finds another view, as XCUITest's `isHittable` says. A target matches an element a finger reaches before a covered
-  one, even a closer match, and `tap` on a covered one fails, naming the view the touch would land on.
+  one, even a closer match, and `tap` on a covered one fails, naming the view the touch would land on. `scroll_to`
+  has the app scroll a covered one into view (a row under a list's pinned header) and otherwise fails the same way.
 - **The point to touch** is the app's `accessibilityActivationPoint` when it set one away from the centre (a slider's
   thumb), where VoiceOver and XCUITest touch, the switch of a row-wide switch, else the visible part's centre. The
   snapshot's `(x,y)` is that point; JSON gives it as `hit` when it is not the centre.

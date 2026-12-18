@@ -2644,7 +2644,8 @@ pub fn swipe_dir(inst: &Instance, direction: &str, after: After) -> Result<Outco
 }
 
 /// Brings an element into view: scrolls its scroll view in the app (elements the app has loaded but are off
-/// screen), else scrolls `direction` step by step until it shows or the content stops moving.
+/// screen, or on screen under a view of their app: a list's pinned header), else scrolls `direction` step by step
+/// until it shows or the content stops moving.
 pub fn scroll_to(inst: &Instance, target: &str, direction: &str, max_steps: u32, after: After) -> Result<Outcome> {
     let before = last(inst);
     let t = parse_target(target);
@@ -2679,6 +2680,24 @@ pub fn scroll_to(inst: &Instance, target: &str, direction: &str, max_steps: u32,
                     return Ok(outcome(inst, format!("{} scrolled into view", found[0].brief()), before, after));
                 }
             }
+        }
+        // on screen, but a view of its own app in front takes a touch at its point (a list's pinned section header,
+        // the list's edge with the row mostly scrolled past it): scrolling on would only carry it away. Its app
+        // scrolls it into view (accessibilityScrollToVisible, as VoiceOver does); one still covered then is under
+        // what covers it (an overlay, a sheet), said as tap says it
+        if let Some(e) = find_all_q(&snap, &t, 2).into_iter().find(|e| !e.offscreen && e.covered && e.under.is_some()) {
+            let mut why = e.covered_why(snap.front.first().map(String::as_str).unwrap_or_default());
+            if scroll_into_view(inst, e).is_ok() {
+                let s2 = snapshot(inst, SnapOpts::default())?;
+                let found = find_all_q(&s2, &t, 2);
+                if let Some(e2) = found.iter().find(|e| !e.offscreen && !e.covered) {
+                    return Ok(outcome(inst, format!("{} scrolled into view", e2.brief()), before, after));
+                }
+                if let Some(e2) = found.iter().find(|e| !e.offscreen && e.covered) {
+                    why = e2.covered_why(s2.front.first().map(String::as_str).unwrap_or_default());
+                }
+            }
+            bail!("{why}");
         }
         if step == max_steps {
             break;
