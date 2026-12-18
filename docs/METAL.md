@@ -213,8 +213,15 @@ and the one a running device renders on.
   start finds a helper on the same GPU and how a running device's GPU is shown (`phones_list`'s `gpu_name`, the
   hub's device list and overview).
 - **Lifetime**: an mtlvk's users are the other devices whose darlingservers or booting `x86sim-boot` processes name
-  its resolved socket path in their environment (each device once, by its prefix); it is stopped only when none is left. Stopping a device starts
-  no mtlvk.
+  its resolved socket path in their environment, and the boot of the state dir it belongs to (a device starts its
+  helper before its container, so no darlingserver names the socket yet); each device counts once, by its prefix. It
+  is stopped only when none is left, by whichever device's stop comes last: a device's stop (`x86sim stop`, `x86sim
+  ctl boot --stop`, the hub, MCP, the pool) ends the helpers of its own state dir and the one it shared, which belongs
+  to the device that started it (`boot::mtlvk::stop_all`; the boot records a shared helper's socket as
+  `mtlvk.shared` in its socket dir). Before, a shared helper whose starting device stopped first outlived the last
+  device on it. `x86sim stop` and the other launcher stops then end every unused helper of every device, whatever its
+  age, and mtlvk's own `MTLVK_IDLE_EXIT` is the last resort. Helpers are ended by pid and start time. Stopping a
+  device starts no mtlvk.
 - **lavapipe for `cpu`**: x86Sim comes with its own lavapipe, so `cpu` is a choice on every computer: one with no GPU,
   one with no Vulkan driver or loader installed, or one whose user wants a device off the GPU. `build/lavapipe.sh`
   builds it from Mesa's pinned source release (26.2.5, sha256 checked) with only llvmpipe and lavapipe, no window
