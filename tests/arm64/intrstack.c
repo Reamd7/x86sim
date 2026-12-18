@@ -16,10 +16,14 @@
 // reply; neither suspension may wait for that reply (the server that sends it may be suspended already), as XNU's
 // thread_suspend doesn't wait for a thread blocked in the kernel. Before darlingserver matched that, the stopper
 // waited in thread_suspend for ever and the pair stood still (exit 4).
-// Usage: intrstack.sim [seconds=15] [pairs=6] [clients=2] [world]. Prints "intrstack: N calls, M messages, K suspensions"
+// With "signals" in the 4th argument, a signaller per pair sends SIGUSR1 to the clients and the receiver; its handler
+// waits 1 ms in a receive of its own, so that a suspension often interrupts a call made inside a signal handler (an
+// interrupt nested in another). Every call's result is checked as before. ("world,signals" works, but slowly.)
+// Usage: intrstack.sim [seconds=15] [pairs=6] [clients=2] [world|signals|world,signals]. Prints "intrstack: N calls, M messages, K suspensions"
 // and exits 0 when nothing went wrong. Built on Linux (build/mac-build-arm64-tests.sh); run: tests/arm64/run.sh
 #include <mach/mach.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,13 +46,15 @@ typedef struct {
 	mach_port_t inbox;              // the receiver's port
 	mach_port_t threads[MAXC + 1];  // the clients' and the receiver's
 	mach_port_t server_thread;
+	pthread_t pthreads[MAXC + 1];   // the same threads, for pthread_kill
 	_Atomic int ready;
 	_Atomic unsigned long progress[MAXC + 1];
 } pair_t;
 
 static pair_t pairs[MAXP];
 static _Atomic int stop, failed;
-static int world;
+static int world, signals;
+static _Atomic unsigned long usr1;
 static _Atomic unsigned long calls, messages, suspensions, stops;
 
 static double now(void) {
@@ -141,6 +147,7 @@ static void* client(void* arg) {
 	role_t* r = arg;
 	pair_t* p = r->p;
 	p->threads[r->who] = mach_thread_self();
+	p->pthreads[r->who] = pthread_self();
 	mach_port_t reply = new_port(0);
 	atomic_fetch_add(&p->ready, 1);
 	for (uint32_t seq = 1; !atomic_load(&stop); seq += 2) {
@@ -175,6 +182,7 @@ static void* receiver(void* arg) {
 	role_t* r = arg;
 	pair_t* p = r->p;
 	p->threads[r->who] = mach_thread_self();
+	p->pthreads[r->who] = pthread_self();
 	atomic_fetch_add(&p->ready, 1);
 	while (!atomic_load(&stop)) {
 		msg_t m = { 0 };
@@ -267,13 +275,51 @@ static void* stopper(void* arg) {
 	return NULL;
 }
 
+static mach_port_t empty_port;
+
+// waits in the server too (a receive on a port nobody sends to, 1 ms): a suspension that comes now interrupts this
+// call inside the handler of the signal (an interrupt nested in another); only its own time-out may end it
+static void on_usr1(int sig) {
+	(void) sig;
+	msg_t m;
+	kern_return_t kr = mach_msg(&m.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof(m), empty_port, 1, MACH_PORT_NULL);
+	if (kr != MACH_RCV_TIMED_OUT) {
+		fail("receive in a signal handler", -1, -1, kr);
+	}
+	atomic_fetch_add(&usr1, 1);
+}
+
+// "signals": an application's signals for the clients and the receiver too, so that one can come while the thread
+// handles its suspension (a nested interrupt)
+static void* signaller(void* arg) {
+	pair_t* p = arg;
+	unsigned seed = 57 + p->index;
+	int n = p->clients + 1;
+	while (atomic_load(&p->ready) < n + 1) {
+		usleep(1000);
+	}
+	while (!atomic_load(&stop)) {
+		pthread_kill(p->pthreads[rnd(&seed) % n], SIGUSR1);
+		usleep(rnd(&seed) % 500);
+	}
+	return NULL;
+}
+
 int main(int argc, char** argv) {
 	int seconds = argc > 1 ? atoi(argv[1]) : 15;
 	int npairs = argc > 2 ? atoi(argv[2]) : 6;
 	int nclients = argc > 3 ? atoi(argv[3]) : 2;
-	world = argc > 4 && !strcmp(argv[4], "world");
+	world = argc > 4 && strstr(argv[4], "world");
+	signals = argc > 4 && strstr(argv[4], "signals");
+	if (signals) {
+		empty_port = new_port(0);
+		struct sigaction sa = { 0 };
+		sa.sa_handler = on_usr1;
+		sa.sa_flags = SA_RESTART;
+		sigaction(SIGUSR1, &sa, NULL);
+	}
 	if (npairs < 1 || npairs > MAXP || nclients < 1 || nclients > MAXC) {
-		fprintf(stderr, "usage: intrstack.sim [seconds] [pairs<=%d] [clients<=%d] [world]\n", MAXP, MAXC);
+		fprintf(stderr, "usage: intrstack.sim [seconds] [pairs<=%d] [clients<=%d] [world|signals|world,signals]\n", MAXP, MAXC);
 		return 2;
 	}
 	static role_t roles[MAXP][MAXC + 1];
@@ -292,6 +338,9 @@ int main(int argc, char** argv) {
 		pthread_create(&th, NULL, suspender, p);
 		if (world) {
 			pthread_create(&th, NULL, stopper, p);
+		}
+		if (signals) {
+			pthread_create(&th, NULL, signaller, p);
 		}
 	}
 	// every thread has to move on: a call whose return was lost (or a resume) leaves its thread waiting forever
@@ -322,8 +371,9 @@ int main(int argc, char** argv) {
 	}
 	atomic_store(&stop, 1);
 	// the threads aren't joined: a client can be waiting for a reply that its stopped server never sends
-	printf("intrstack: %lu calls, %lu messages, %lu suspensions, %lu stops in %.1f s\n", atomic_load(&calls),
-		atomic_load(&messages), atomic_load(&suspensions), atomic_load(&stops), now() - start);
+	printf("intrstack: %lu calls, %lu messages, %lu suspensions, %lu stops, %lu signals in %.1f s\n",
+		atomic_load(&calls), atomic_load(&messages), atomic_load(&suspensions), atomic_load(&stops), atomic_load(&usr1),
+		now() - start);
 	fflush(stdout);
 	_exit(atomic_load(&failed));
 }
