@@ -479,12 +479,17 @@ fn controller<'a>(g: &mut G<'a>, board: &Board<'a>, vc: &'a El, parent: Option<u
     let n0 = g.conns.len();
     if !extras.is_empty() {
         let mut objs = vec![];
-        for e in extras {
+        for e in &extras {
             objs.push(view::object(g, e)?);
         }
         let a = g.array("NSArray", &objs);
         g.r(o, "UITopLevelObjectsToKeepAliveFromStoryboard", a);
-        if parent.is_some() { g.extra_late.extend(objs) } else { g.extra_top.extend(objs) }
+        // ibtool 27.3 lists the custom objects first among the nib's top-level objects, last one first, then the rest
+        // (gesture recognizers) in document order; the keep-alive list is in document order
+        let custom = |x: &(&&El, &usize)| x.0.tag == "customObject";
+        let (c, rest): (Vec<_>, Vec<_>) = extras.iter().zip(&objs).partition(custom);
+        let top: Vec<usize> = c.into_iter().rev().chain(rest).map(|(_, &o)| o).collect();
+        if parent.is_some() { g.extra_late.extend(top) } else { g.extra_top.extend(top) }
     }
     let extra_conns: Vec<Conn> = g.conns.drain(n0..).collect();
     if let Some(si) = g.a(vc, "storyboardIdentifier") {
