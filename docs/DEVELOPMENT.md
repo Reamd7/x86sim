@@ -31,7 +31,7 @@ design, see [ARCHITECTURE.md](ARCHITECTURE.md), which also has the map of all do
 ## Layout
 
 ```
-cli/        x86sim front end (a link to the x86sim binary); cli/libexec: repos.sh (cli/libexec/arm64: the features
+cli/        x86sim front end (a link to the x86sim binary); cli/libexec/arm64: the features
             list, placement tables and shipped pre-translate training); cli/lib: configuration and device types
 host/       simulator-side code (Mach-O, run inside Darling): simhost (x86_64), arm64host, and arm64 builds under
             host/<name>/arm64 (iOS), arm64-tvos, arm64-watchos, arm64-xros of simfb, indigohid, simhid, simaudio, simax (the
@@ -97,10 +97,10 @@ phone) from the hub's Setup page; see [docs/RELEASE.md](RELEASE.md). From source
 4. **Build the Linux pieces:**
    ```sh
    make mtlvk                            # Metal on Vulkan
-   linux/arm64jit/install.sh             # the arm64 JIT, installed into Darling
+   cli/x86sim build arm64jit             # the arm64 JIT, installed into Darling
    ```
    In a git worktree without `external/darling` checked out, point the build at the main checkout's Darling build:
-   `X86SIM_DARLING_BUILD=<main checkout>/external/darling/build linux/arm64jit/install.sh` (arm64host takes Darling's
+   `X86SIM_DARLING_BUILD=<main checkout>/external/darling/build cli/x86sim build arm64jit` (arm64host takes Darling's
    headers from the tree that build dir was configured from).
    The dev tools' wrappers (`~/.local/share/x86sim-dev/{bin,shims}`, the SDK bundle's, `xcode-select -p`'s) belong to
    the x86sim they run: an installed one, or the checkout they point at. Another checkout's x86sim (a worktree's)
@@ -110,7 +110,7 @@ phone) from the hub's Setup page; see [docs/RELEASE.md](RELEASE.md). From source
    copy needs `DARLING_ROOTLESS=1`:
    ```sh
    cp -a "$X86SIM_PREFIX" ~/scratch/jit/prefix
-   X86SIM_PREFIX=~/scratch/jit/prefix ARM64JIT_BUILD=~/scratch/jit/build linux/arm64jit/install.sh
+   X86SIM_PREFIX=~/scratch/jit/prefix ARM64JIT_BUILD=~/scratch/jit/build cli/x86sim build arm64jit
    X86SIM_PREFIX=~/scratch/jit/prefix DARLING_ROOTLESS=1 A64_DEVICE=var/device-a64-<test phone> A64_KEEP=1 x86sim ctl boot
    ```
    Stop it with `x86sim ctl boot --stop` (same environment) and remove the copy afterwards.

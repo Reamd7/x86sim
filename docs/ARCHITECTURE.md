@@ -28,7 +28,7 @@ arm64 code is translated to x86-64 by **libarm64jit** (`linux/arm64jit`, built o
 pre-translated (AOT) image. Everything CoreSimulator and the Mac host would provide around the runtime (the launchd
 handshake, the display, touch input, GPU, cross-process surfaces, DNS, network state, host file services) is replaced by
 small programs in this repo: some run **inside Darling** as simulator binaries (`host/`, arm64 builds under
-`host/<name>/arm64`), some run **natively on Linux** (`linux/`, `cli/libexec`). Phones are started by the hub
+`host/<name>/arm64`), some run **natively on Linux** (`linux/`). Phones are started by the hub
 (`tools/launcher`, x86sim serve) through `x86sim ctl boot` (core `src/boot/`).
 
 ```
@@ -617,7 +617,8 @@ through `kill` at Ctrl-C), as `simctl spawn booted log` does on a Mac. `io recor
 `cli/x86sim` is a link to the `x86sim` binary (`tools/launcher/core/src/bin/x86sim.rs`; `x86sim help` lists the
 commands). It picks the device (`--phone`, a leading device name, `$X86SIM_DEVICE`, else the configured one) and runs
 each command in its own process: the ctl tools, the agent commands, `pool`, `dev`, `account`, `devapp`, the test
-engine (`test`, `xcresulttool`: core `xctest/`), the hub (`open`, `serve`); it execs only `make` and repos.sh.
+engine (`test`, `xcresulttool`: core `xctest/`), the hub (`open`, `serve`); `repos` (core `repos.rs`) works across the submodules, `build arm64jit` (core
+`arm64jit.rs`) builds and installs the translator; it execs only `make` (`build`).
 The configuration has one implementation, `cli/lib/config.sh` (`x86sim.env`, `~/.config/x86sim/limits.env`, the
 defaults): the Makefile and the build scripts source it before any Rust is built, and the Rust core
 (`core/src/config.rs`) reads what it settles. Defaults are the arm64 runtime

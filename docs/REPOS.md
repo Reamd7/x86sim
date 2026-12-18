@@ -200,7 +200,7 @@ come in with relative URLs and must be made absolute, to the upstream: `https://
 and our submodule pointers.
 
 Merge, don't rebase, once `x86sim` is pushed: this repo's history pins submodule commits by SHA, and a rebased
-`x86sim` leaves them unreachable (`repos.sh upstream-sync --apply` rebases; use its dry run for the report only).
+`x86sim` leaves them unreachable (`x86sim repos upstream-sync --apply` rebases; use its dry run for the report only).
 After a merge, check our own lines survived (`git diff -U0 <base> <ours>`: every `+` line still in the tree) and
 the lines upstream deleted in files we changed: git drops a base line upstream removed without a conflict even when
 our code relies on it (libkqueue's `kqueue_closed_fd` lost its four deletes that way). Picked upstream commits can

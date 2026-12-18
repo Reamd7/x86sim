@@ -400,6 +400,7 @@ Tools
 
 Build
   build [target]       make [target] in the repo root (mtlvk, darling, ...; see `make help`)
+  build arm64jit       build the arm64 translator (libarm64jit, a64hugecopy, arm64host) and install it into Darling
 
 Repos (the submodules we change are forks in the x86sim GitHub org)
   repos [status]       dirty / unpushed submodules
