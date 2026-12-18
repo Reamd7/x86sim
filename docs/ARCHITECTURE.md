@@ -552,7 +552,8 @@ port is [WEB-HUB-PARITY.md](WEB-HUB-PARITY.md)).
 The hub is `x86sim serve` (`core/src/share`): an HTTP and WebSocket server, one thread a connection, that streams
 each device's frame ring as H.264 (or JPEG) and its audio from simaudio's tap, takes input, and serves the page.
 `server.rs` has the device routes and the access rules (tokens, the owner, this machine's browser), `device.rs` the
-device page's panels, `hub/` what the page manages on the machine (devices, versions, pre-translation with its
+device page's panels, `devicehub.rs` Expo's device hub's routes for the phones (tools made for Apple's simulators,
+such as T3 Code's Device panel: [protocols/DEVICE-HUB.md](protocols/DEVICE-HUB.md)), `hub/` what the page manages on the machine (devices, versions, pre-translation with its
 automatic runs, settings and self-update, setup, the toolchain, pools, the Apple Account sign-in), `app.rs` the app
 window (`x86sim open`). The page is `tools/launcher/web`: Rust (Dioxus 0.7) compiled to WebAssembly, with the API's
 types shared with the server through `tools/launcher/web/hubapi`, DioxusLabs' headless components where the CSP allows
