@@ -3237,9 +3237,42 @@ pub fn software_return_key(s: &Snapshot) -> Option<&El> {
     s.elements.iter().filter(|e| e.role == "key" && !e.offscreen).find(|e| e.label.as_deref().is_some_and(|l| NAMES.contains(&l.to_lowercase().as_str())))
 }
 
-/// The software keyboard is on screen: its keys are in the snapshot (role "key", UIKit's keyboard-key trait)
+/// What part of the software keyboard is currently visible on screen:
+/// - `Full`: the full on-screen keyboard (`>= 10` visible `key` elements)
+/// - `ShortcutBar`: iPadOS's compact shortcut/accessory bar (`com.apple.InputUI` / `Keyboard` window visible with fewer
+///   than 10 keys, shown while a field is focused with a hardware keyboard connected)
+/// - `Hidden`: neither is visible
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoftwareKeyboard {
+    Full,
+    ShortcutBar,
+    Hidden,
+}
+
+impl SoftwareKeyboard {
+    fn label(self) -> &'static str {
+        match self {
+            SoftwareKeyboard::Full => "shown",
+            SoftwareKeyboard::ShortcutBar => "shortcut bar only",
+            SoftwareKeyboard::Hidden => "hidden",
+        }
+    }
+}
+
+/// Which software keyboard surface is visible in `s`
+pub fn software_keyboard_state(s: &Snapshot) -> SoftwareKeyboard {
+    if s.elements.iter().filter(|e| e.role == "key" && !e.offscreen).count() >= 10 {
+        SoftwareKeyboard::Full
+    } else if s.elements.iter().any(|e| !e.offscreen && (e.app == "com.apple.InputUI" || e.window.contains("Keyboard"))) {
+        SoftwareKeyboard::ShortcutBar
+    } else {
+        SoftwareKeyboard::Hidden
+    }
+}
+
+/// The full software keyboard is on screen: its keys are in the snapshot (role "key", UIKit's keyboard-key trait)
 pub fn software_keyboard_up(s: &Snapshot) -> bool {
-    s.elements.iter().filter(|e| e.role == "key" && !e.offscreen).count() >= 10
+    software_keyboard_state(s) == SoftwareKeyboard::Full
 }
 
 /// `keyboard software on|off|toggle` / `keyboard hardware connect|disconnect|toggle` / `keyboard status`, as Apple's
@@ -3249,8 +3282,8 @@ pub fn keyboard(inst: &Instance, what: &str, how: &str, after: After) -> Result<
     let hw = hw_keyboard_connected(inst);
     let did = match (what, how) {
         ("status", _) | ("", _) => {
-            let up = snapshot(inst, SnapOpts::default()).map(|s| software_keyboard_up(&s)).unwrap_or(false);
-            format!("hardware keyboard {}; software keyboard {}", if hw { "connected" } else { "disconnected" }, if up { "shown" } else { "hidden" })
+            let st = snapshot(inst, SnapOpts::default()).map(|s| software_keyboard_state(&s)).unwrap_or(SoftwareKeyboard::Hidden);
+            format!("hardware keyboard {}; software keyboard {}", if hw { "connected" } else { "disconnected" }, st.label())
         }
         ("hardware" | "hw", "connect" | "on" | "disconnect" | "off" | "toggle") => {
             let on = match how {
@@ -3286,20 +3319,29 @@ pub fn keyboard(inst: &Instance, what: &str, how: &str, after: After) -> Result<
                 "off" | "hide" => Some(false),
                 _ => None,
             };
-            let up = || snapshot(inst, SnapOpts::default()).map(|s| software_keyboard_up(&s)).unwrap_or(false);
-            if want.is_some_and(|w| w == up()) {
-                format!("software keyboard already {}", if want == Some(true) { "shown" } else { "hidden" })
+            let state = || snapshot(inst, SnapOpts::default()).map(|s| software_keyboard_state(&s)).unwrap_or(SoftwareKeyboard::Hidden);
+            let was = state();
+            if (want == Some(true) && was == SoftwareKeyboard::Full) || (want == Some(false) && was == SoftwareKeyboard::Hidden) {
+                format!("software keyboard already {}", was.label())
             } else {
                 Hid::new(&inst.sock).soft_keyboard_toggle();
                 std::thread::sleep(Duration::from_millis(600));
-                let now = up();
-                let mut d = format!("toggled the software keyboard: {}", if now { "shown" } else { "hidden" });
-                if want.is_some_and(|w| w != now) {
-                    d += if want == Some(true) {
-                        " (it shows while a text field is focused: tap one first)"
-                    } else {
-                        " (still up: with the hardware keyboard disconnected it stays up while a field is focused)"
-                    };
+                let mut now = state();
+                // On iPadOS with a hardware keyboard connected, Cmd-K toggles between the shortcut bar and the full
+                // keyboard. If `off` expanded the shortcut bar into the full keyboard, toggle back so we never leave
+                // the full keyboard up unexpectedly.
+                if want == Some(false) && was == SoftwareKeyboard::ShortcutBar && now == SoftwareKeyboard::Full {
+                    Hid::new(&inst.sock).soft_keyboard_toggle();
+                    std::thread::sleep(Duration::from_millis(600));
+                    now = state();
+                }
+                let mut d = format!("toggled the software keyboard: {}", now.label());
+                if want == Some(true) && now != SoftwareKeyboard::Full {
+                    d += " (it shows while a text field is focused: tap one first)";
+                } else if want == Some(false) && now == SoftwareKeyboard::ShortcutBar {
+                    d += " (iPadOS keeps the shortcut bar while a field is focused with a hardware keyboard connected; unfocus the field to hide it)";
+                } else if want == Some(false) && now == SoftwareKeyboard::Full {
+                    d += " (still up: with the hardware keyboard disconnected it stays up while a field is focused)";
                 }
                 d
             }
@@ -3822,6 +3864,23 @@ mod tests {
         assert!(!should_wait_app_launch(&icon, &["com.apple.mobilesafari".into()]));
         assert!(!should_wait_app_launch(&icon, &["com.apple.mobilesafari".into(), SPRINGBOARD.into()]));
         assert!(!should_wait_app_launch(&btn, &[SPRINGBOARD.into()]));
+    }
+
+    #[test]
+    fn software_keyboard_distinguishes_shortcut_bar() {
+        let mut snap = Snapshot::default();
+        assert_eq!(software_keyboard_state(&snap), SoftwareKeyboard::Hidden);
+        assert!(!software_keyboard_up(&snap));
+        // iPadOS InputUI shortcut bar with fewer than 10 keys
+        snap.elements.push(El { role: "button".into(), app: "com.apple.InputUI".into(), label: Some("Emoji".into()), frame: [10.0, 780.0, 40.0, 40.0], ..Default::default() });
+        assert_eq!(software_keyboard_state(&snap), SoftwareKeyboard::ShortcutBar);
+        assert!(!software_keyboard_up(&snap));
+        // Full keyboard (>= 10 visible keys)
+        for i in 0..10 {
+            snap.elements.push(El { role: "key".into(), app: "com.apple.InputUI".into(), label: Some(format!("{i}")), ..Default::default() });
+        }
+        assert_eq!(software_keyboard_state(&snap), SoftwareKeyboard::Full);
+        assert!(software_keyboard_up(&snap));
     }
 
     #[test]
