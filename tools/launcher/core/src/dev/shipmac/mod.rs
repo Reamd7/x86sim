@@ -614,14 +614,7 @@ fn notarize_app(app: &Path) -> Result<()> {
 
 /// The soft open-files limit up to 65536 (large packages open many files in one swift build)
 fn raise_nofile() {
-    let mut r = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-    // SAFETY: plain libc calls on a local struct
-    unsafe {
-        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) == 0 && r.rlim_cur < r.rlim_max.min(65536) {
-            r.rlim_cur = r.rlim_max.min(65536);
-            libc::setrlimit(libc::RLIMIT_NOFILE, &r);
-        }
-    }
+    crate::boot::proc::raise_nofile(65536);
 }
 
 /// `x86sim dev ship-mac [DIR] ARGS`

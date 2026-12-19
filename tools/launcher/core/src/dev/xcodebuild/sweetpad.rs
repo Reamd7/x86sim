@@ -322,6 +322,9 @@ pub fn run(x: &mut Ctx, cmd: &[&str], extra: &[String], stream: bool) -> Result<
     if keep.is_none() {
         x.temp_events.push(events.clone());
     }
+    // Swift Build keeps many files open at once: with the usual soft limit of 1024 a large project fails with "Too
+    // many open files"
+    crate::boot::proc::raise_nofile(65536);
     let (r, w) = std::io::pipe()?;
     // the namespace's wrappers: this build's own, removed with the events
     let ns_dir = tmpdir(&env).join(format!("xcodebuild-{}-namespace", std::process::id()));

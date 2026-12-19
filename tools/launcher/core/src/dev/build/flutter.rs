@@ -248,8 +248,7 @@ fn build_for(dir: &Path, defines: &[String], sim: bool, install: bool, kernel: O
         platforms: sdkb.join("Developer/Platforms"),
     };
     // flutter assemble and Swift Build open many files
-    let lim = libc::rlimit { rlim_cur: 65536, rlim_max: 65536 };
-    unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &lim) };
+    crate::boot::proc::raise_nofile(65536);
 
     say(if sim { "== 1. Flutter (debug, simulator): kernel snapshot, assets, the JIT engine framework, native assets" } else { "== 1. Flutter: Dart AOT, assets, engine framework, native assets" });
     let alog = out.join("assemble.log");
