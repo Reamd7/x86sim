@@ -394,7 +394,11 @@ when xtool's build needs system packages, `dev status` prints the command for yo
 of host programs as Setup's check, core `hosttools.rs`).
 xtool needs libimobiledevice 1.4.0 or newer (its `idevice_events_subscribe`). Ubuntu 24.04 and Debian 12 ship 1.3.0:
 `dev status` and `dev setup toolchain` say so before the build starts. There, build libplist, libimobiledevice-glue,
-libusbmuxd and libimobiledevice (their 2.6.0 / 1.3.0 / 2.1.0 / 1.4.0 releases, github.com/libimobiledevice) into
-`/usr/local` with `./autogen.sh --prefix=/usr/local && make && sudo make install`, in that order, then `sudo ldconfig`.
+libusbmuxd, libtatsu and libimobiledevice from github.com/libimobiledevice into `/usr/local`, in that order, each with
+`./autogen.sh --prefix=/usr/local --without-cython && make && sudo make install`, then `sudo ldconfig`. libimobiledevice
+1.4.0 needs libtatsu, which those distributions don't package. Their 2.8.1 / 1.3.3 / 2.1.1 / 1.1.1 / 1.4.0 releases
+build together on Ubuntu 24.04, with `autoconf automake libtool libtool-bin libusb-1.0-0-dev libcurl4-openssl-dev` for
+the build and `PKG_CONFIG_PATH=/usr/local/lib/pkgconfig` so each finds the one before it. xtool also links liblzma
+(`liblzma-dev`: its unxip reads Xcode.xip); `dev status` lists it with the other development files.
 `tools/dev/UPSTREAM.toml` records the omarchy-apple-dev commit the toolchain matches and where each of its files lives
 here, for comparing with upstream by hand.

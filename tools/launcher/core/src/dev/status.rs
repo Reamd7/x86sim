@@ -50,21 +50,38 @@ impl Piece {
 pub fn packages_command() -> String {
     use crate::hosttools::{all_packages, Distro, Need};
     let Some(d) = crate::hosttools::distro() else {
-        return "install: a C compiler, git, zip, pkg-config, python3 with venv, rsvg-convert, pdftocairo, heif-dec, libimobiledevice (development files), openssl (development files), usbmuxd (docs/BUILDING-APPS.md)".into();
+        return "install: a C compiler, git, zip, pkg-config, python3 with venv, rsvg-convert, pdftocairo, heif-dec, libimobiledevice, openssl and liblzma (development files), usbmuxd (docs/BUILDING-APPS.md)".into();
     };
-    let libs = match d {
-        Distro::Apt => "libimobiledevice-dev libssl-dev libcurl4-openssl-dev libxml2-dev libncurses6 libedit2 usbmuxd ninja-build rsync",
-        Distro::Dnf => "libimobiledevice-devel openssl-devel libcurl-devel libxml2-devel ncurses-libs libedit usbmuxd ninja-build rsync",
-        Distro::Pacman => "libimobiledevice openssl libedit usbmuxd ninja rsync",
-    };
-    let pkgs = [all_packages(&[Need::Toolchain, Need::Build], d), libs.split_whitespace().collect()].concat();
+    let pkgs = [all_packages(&[Need::Toolchain, Need::Build], d), library_packages(d).split_whitespace().collect()].concat();
     let note = if d == Distro::Apt { " (Ubuntu 24.04's libimobiledevice is too old for xtool: docs/BUILDING-APPS.md)" } else { "" };
     format!("sudo {}{note}", d.install(&pkgs).join(" "))
 }
 
+/// The libraries xtool's build links, as pkg-config modules: libimobiledevice (devices), openssl, and liblzma (unxip
+/// reads Xcode.xip's XZ streams; without lzma.h the build stops minutes in)
+pub const XTOOL_LIBRARIES: &[&str] = &["libimobiledevice-1.0", "openssl", "liblzma"];
+
+/// The modules of XTOOL_LIBRARIES pkg-config can't find (all of them when there is no pkg-config)
+pub fn missing_xtool_libraries() -> Vec<&'static str> {
+    XTOOL_LIBRARIES
+        .iter()
+        .copied()
+        .filter(|m| !Command::new("pkg-config").args(["--exists", m]).stdin(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()))
+        .collect()
+}
+
+/// The packages of the libraries xtool's build and the toolchain link (XTOOL_LIBRARIES among them) on distribution D
+fn library_packages(d: crate::hosttools::Distro) -> &'static str {
+    use crate::hosttools::Distro;
+    match d {
+        Distro::Apt => "libimobiledevice-dev libssl-dev liblzma-dev libcurl4-openssl-dev libxml2-dev libncurses6 libedit2 usbmuxd ninja-build rsync",
+        Distro::Dnf => "libimobiledevice-devel openssl-devel xz-devel libcurl-devel libxml2-devel ncurses-libs libedit usbmuxd ninja-build rsync",
+        Distro::Pacman => "libimobiledevice openssl xz libedit usbmuxd ninja rsync",
+    }
+}
+
 fn pkg_config_ok() -> bool {
-    Command::new("pkg-config").args(["--exists", "libimobiledevice-1.0", "openssl"]).stdin(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
-        && imobiledevice_too_old().is_none()
+    missing_xtool_libraries().is_empty() && imobiledevice_too_old().is_none()
 }
 
 /// Why the installed libimobiledevice can't build xtool, when it can't: xtool subscribes to device events with
@@ -147,11 +164,11 @@ pub fn status() -> Status {
             "System packages",
             if ok { "ok" } else { "missing" },
             if ok {
-                "compiler, git, libimobiledevice, openssl".to_string()
+                "compiler, git, libimobiledevice, openssl, liblzma".to_string()
             } else if let Some(why) = miss.is_empty().then(imobiledevice_too_old).flatten() {
                 why
             } else if miss.is_empty() {
-                "libimobiledevice or openssl development files missing".to_string()
+                format!("development files missing: {}", missing_xtool_libraries().join(", "))
             } else {
                 format!("missing: {}", miss.join(", "))
             },
@@ -281,4 +298,26 @@ fn swift_lldb_status() -> Piece {
 fn xcrt_status() -> Piece {
     let (ok, detail) = crate::xctest::xcrt::check(true);
     Piece::new("xcresulttool", "Apple's xcresulttool (from Xcode.xip, in a phone)", if ok { "ok" } else { "missing" }, detail, if ok { "" } else { "x86sim dev setup sdk --xip Xcode.xip" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hosttools::Distro;
+
+    #[test]
+    fn library_packages_cover_xtools_libraries() {
+        // pkg-config module -> its development package on apt, dnf, pacman
+        let packages = [
+            ("libimobiledevice-1.0", ["libimobiledevice-dev", "libimobiledevice-devel", "libimobiledevice"]),
+            ("openssl", ["libssl-dev", "openssl-devel", "openssl"]),
+            ("liblzma", ["liblzma-dev", "xz-devel", "xz"]),
+        ];
+        assert_eq!(packages.map(|(m, _)| m), XTOOL_LIBRARIES);
+        for (_, [apt, dnf, pacman]) in packages {
+            for (d, p) in [(Distro::Apt, apt), (Distro::Dnf, dnf), (Distro::Pacman, pacman)] {
+                assert!(library_packages(d).split_whitespace().any(|x| x == p), "{p} for {d:?}");
+            }
+        }
+    }
 }
