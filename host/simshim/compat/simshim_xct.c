@@ -5,6 +5,7 @@
 // <dir>/planned.txt (relaunching after a crash), XCTest's debug log goes to <dir>/session.log; X86SIM_XCTEST_ENUMERATE
 // lists the bundle's test classes. Also: the output of the app a UI test launches, and the iPhone Duo's button sender.
 #include "simshim_real.h"
+#include "simshim_log.h"
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
@@ -231,7 +232,7 @@ static void xct_added(const struct mach_header* mh, intptr_t slide)
 		said = true;
 		char b[200];
 		int k = snprintf(b, sizeof b, "simshim: XCTest records to %s\n", xct_dir);
-		write(2, b, k);
+		shim_log(b, k);
 	}
 }
 
@@ -264,7 +265,7 @@ static int tm_multi_display(void)
 	char b[120];
 	int k = snprintf(b, sizeof b, "simshim: %d always-connected displays: XCTest buttons from the %s sender\n", n,
 	                 tm_multi ? "phone button" : "default");
-	write(2, b, k);
+	shim_log(b, k);
 	return tm_multi;
 }
 
