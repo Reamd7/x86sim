@@ -186,9 +186,9 @@ fn warn_user_tools(say: Say) {
     for t in crate::hosttools::absent(&[crate::hosttools::Need::Toolchain, crate::hosttools::Need::Build]) {
         say(&format!("WARNING: missing {}, for {}; {}", t.label(d), t.what(), crate::hosttools::HOW));
     }
-    let pc = Command::new("pkg-config").args(["--exists", "libimobiledevice-1.0", "openssl"]).stdin(Stdio::null()).stderr(Stdio::null()).status();
-    if !pc.is_ok_and(|s| s.success()) {
-        say("WARNING: libimobiledevice or openssl headers are missing (xtool build); ask an admin for them");
+    let missing = super::status::missing_xtool_libraries();
+    if !missing.is_empty() {
+        say(&format!("WARNING: development files missing for xtool's build: {}; {}", missing.join(", "), super::status::packages_command()));
     } else if let Some(why) = super::status::imobiledevice_too_old() {
         say(&format!("WARNING: {why}"));
     }
