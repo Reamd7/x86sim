@@ -200,8 +200,9 @@ the relay builds its Mac end into `~/Library/Caches/x86sim-fmrelay/` and runs it
 model. The Mac's `modelmanagerd` must offer `com.apple.modelmanager.simulator` (where Xcode's simulators get the model:
 `launchctl print system/com.apple.modelmanagerd` lists it under endpoints); no SIP or security change is involved.
 
-The device then runs `modelmanagerd`, `modelcatalogd`, `generativeexperiencesd` and `dasd` as Apple's simulator does,
-and `host/mmhost` in place of the Mac's service, which hands each connection to `x86sim ctl fmrelay`; that one
+The device then runs `modelmanagerd`, `modelcatalogd` and `dasd` (alongside `generativeexperiencesd`, which is loaded
+on demand in standard boots so Settings → Siri's `ExternalProviderService` lookup does not spin) as Apple's simulator
+does, and `host/mmhost` in place of the Mac's service, which hands each connection to `x86sim ctl fmrelay`; that one
 replays it to the Mac's `modelmanagerd` message for message (`host/mmhost/xpcwire.h`). The model reads available about
 a minute after boot (on Apple's simulator too: `generativeexperiencesd`'s boot task decides it). If the Mac can't be
 reached the model stays `modelNotReady`, as on a Mac without the service. Off (the default), none of this runs.

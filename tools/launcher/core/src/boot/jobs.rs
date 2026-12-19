@@ -211,6 +211,10 @@ const MIN: &str = "com.apple.cfprefsd.xpc.daemon com.apple.cfprefsd.xpc.daemon.s
 // ClockAngel (iOS; angel, on demand, as in Apple's simulator): the alarm and timer alert UI, which liveactivitiesd names
 // as an alarm's content source. Without it an AlarmKit alarm reached "alerting" and its notification was delivered, but
 // no alert appeared.
+// generativeexperiencesd (iOS, visionOS; on demand, pressured exit, no RunAtLoad/KeepAlive; issue #725): owns
+// com.apple.generativeexperiences.ExternalProviderService. Without it, opening Settings -> Siri caused Preferences'
+// GenerativePartnerService to busy-retry the lookup ~1000/s with no backoff (~115% CPU in Preferences, flooding logd).
+// modelmanagerd, modelcatalogd and dasd stay gated behind X86SIM_FM_RELAY below.
 const UI: &str = "com.apple.installcoordinationd com.apple.mobiletimerd com.apple.backboardd com.apple.SpringBoard
     com.apple.sleepd com.apple.TextInput.kbd com.apple.FileCoordination com.apple.usernotificationsd
     com.apple.InputUI com.apple.assistantd com.apple.assetsd com.apple.geod com.apple.navd com.apple.Maps.mapssyncd
@@ -233,7 +237,7 @@ const UI: &str = "com.apple.installcoordinationd com.apple.mobiletimerd com.appl
     com.apple.shazamd com.apple.backgroundassets.user com.apple.merchantd com.apple.itunescloudd
     com.apple.sensorkitd com.apple.biomed com.apple.WebBookmarks.webbookmarksd com.apple.intelligencecontextd
     com.apple.akd com.apple.appstored com.apple.eligibilityd com.apple.ShortcutsUI com.apple.ClockAngel
-    com.apple.audio.systemsoundserver-simd";
+    com.apple.audio.systemsoundserver-simd com.apple.generativeexperiencesd";
 // eligibilityd (iOS since xctest-parity, as visionOS below): runs at boot until it has written
 // /var/db/eligibilityd/eligibility.plist (KeepAlive PathState), then exits, as in Apple's simulators. Without the file
 // every app's (and hosted test's) os_eligibility read logged "[library] load_eligibility_plist: Failed to open
@@ -273,7 +277,7 @@ fn ours(platform: &str, hostdir: &str, fm: bool, hid: bool) -> Vec<String> {
     let h = |n: &str| format!("host/{n}/{hostdir}/{n}");
     let mut v = vec![];
     if fm && matches!(platform, "ios" | "xros") {
-        v.extend(["com.apple.modelmanagerd", "com.apple.modelcatalogd", "com.apple.generativeexperiencesd", "com.apple.dasd"].map(String::from));
+        v.extend(["com.apple.modelmanagerd", "com.apple.modelcatalogd", "com.apple.dasd"].map(String::from));
         v.push(format!("com.x86sim.mmhost={}|mach:com.apple.modelmanager.simulator|env:X86SIM_FMRELAY_SOCK=/var/run/x86sim-fmrelay.sock", h("mmhost")));
     }
     v.push(format!("com.x86sim.openurl={}", h("openurl")));
@@ -424,7 +428,7 @@ const XR_UI: &str = "com.apple.togetherd com.apple.installcoordinationd com.appl
     com.apple.eligibilityd com.apple.telephonyutilities.callservicesd com.apple.videosubscriptionsd
     com.apple.shazamd com.apple.WebBookmarks.webbookmarksd com.apple.medialibraryd com.apple.backgroundassets.user
     com.apple.itunescloudd com.apple.biomed com.apple.akd com.apple.intelligencecontextd com.apple.ShortcutsUI
-    com.apple.audio.systemsoundserver-simd";
+    com.apple.audio.systemsoundserver-simd com.apple.generativeexperiencesd";
 const XR_UI_SLIM: &str = "com.apple.backboardd com.apple.SurfBoard com.apple.vhmdd com.apple.wakeboardd com.apple.RealityEnvironment
     com.apple.TextInput.kbd com.apple.FileCoordination";
 // No fpsim2host on tvOS / watchOS: their FileProvider has no FPSimulatorSupportInterface (no Files app), so it exited 1
@@ -554,6 +558,11 @@ mod tests {
             assert!(list(p, "arm64", "std", false, false).contains(&"com.apple.ShortcutsUI".into()), "{p}");
         }
         assert!(!list("tvos", "arm64-tvos", "std", false, false).contains(&"com.apple.ShortcutsUI".into()));
+        // #725: Settings -> Siri busy-retries com.apple.generativeexperiences.ExternalProviderService without it
+        for p in ["ios", "xros"] {
+            assert!(list(p, "arm64", "std", false, false).contains(&"com.apple.generativeexperiencesd".into()), "{p}");
+            assert_eq!(list(p, "arm64", "std", true, false).iter().filter(|x| x.as_str() == "com.apple.generativeexperiencesd").count(), 1, "{p}");
+        }
         // system sounds, notification sounds: AudioToolbox's system sound server, on every platform
         for p in ["ios", "tvos", "watchos", "xros"] {
             assert!(list(p, "arm64", "std", false, false).contains(&"com.apple.audio.systemsoundserver-simd".into()), "{p}");
