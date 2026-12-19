@@ -2098,6 +2098,13 @@ impl Outcome {
     }
 }
 
+/// Whether tapping `e` with `front` in front should wait for a front-app change and retry if nothing opened: only an
+/// app icon tapped from the home screen (not an iPad dock icon while an app is already in front, where `front` never
+/// changes when tapping the already-front app)
+fn should_wait_app_launch(e: &El, front: &[String]) -> bool {
+    e.role == "icon" && e.layer == "home" && front.iter().all(|b| is_shell(b))
+}
+
 /// Tap an element (ref, id:, text) or a point ("x y"). On an Apple TV (no touchscreen: the Siri Remote moves a focus)
 /// the focus is moved onto the element with the remote's arrows and select is pressed, as XCUIRemote does.
 pub fn tap(inst: &Instance, target: &str, hold_ms: u64, after: After) -> Result<Outcome> {
@@ -2107,8 +2114,6 @@ pub fn tap(inst: &Instance, target: &str, hold_ms: u64, after: After) -> Result<
     if inst.platform == "xros" {
         return xr_activate(inst, target, hold_ms, after);
     }
-    // an app's icon on the home screen or in the dock (not an icon in an app, nor the status bar's): it opens an app
-    let app_icon = |e: &El| e.role == "icon" && e.layer == "home";
     let (x, y, what, before, sp, opens_app) = match parse_target(target) {
         Target::Point(x, y) => (x, y, format!("({x:.0},{y:.0})"), last(inst), front_space(inst), false),
         _ => {
@@ -2131,7 +2136,8 @@ pub fn tap(inst: &Instance, target: &str, hold_ms: u64, after: After) -> Result<
             }
             let sp = snap.space_of(&e);
             let (x, y) = e.tap_point(sp.size);
-            (x, y, e.brief(), Some(snap), sp, app_icon(&e))
+            let wait_launch = should_wait_app_launch(&e, &snap.front);
+            (x, y, e.brief(), Some(snap), sp, wait_launch)
         }
     };
     anyhow::ensure!(simhid_up(inst), "{}: its touch input (simhid.sock) does not answer (is the device still starting?)", inst.name);
@@ -2152,7 +2158,7 @@ pub fn tap(inst: &Instance, target: &str, hold_ms: u64, after: After) -> Result<
                     v
                 };
                 let same = before.as_ref().is_some_and(|b| items(b) == items(&snap));
-                if app_icon(&e) && snap.front == front0 && same {
+                if should_wait_app_launch(&e, &snap.front) && snap.front == front0 && same {
                     let sp = snap.space_of(&e);
                     let (x2, y2) = e.center(sp.size);
                     touch_at(inst, sp, x2, y2, hold_ms);
@@ -3805,6 +3811,17 @@ mod tests {
         assert_eq!(base64(b"hello"), "aGVsbG8=");
         assert_eq!(base64(b"hi!"), "aGkh");
         assert_eq!(base64(b"h"), "aA==");
+    }
+
+    #[test]
+    fn app_icon_retry_only_from_home_screen() {
+        let icon = El { role: "icon".into(), layer: "home".into(), label: Some("Safari".into()), ..Default::default() };
+        let btn = El { role: "button".into(), layer: "home".into(), label: Some("Search".into()), ..Default::default() };
+        assert!(should_wait_app_launch(&icon, &[]));
+        assert!(should_wait_app_launch(&icon, &[SPRINGBOARD.into()]));
+        assert!(!should_wait_app_launch(&icon, &["com.apple.mobilesafari".into()]));
+        assert!(!should_wait_app_launch(&icon, &["com.apple.mobilesafari".into(), SPRINGBOARD.into()]));
+        assert!(!should_wait_app_launch(&btn, &[SPRINGBOARD.into()]));
     }
 
     #[test]
