@@ -319,12 +319,23 @@ pub fn wait_launched(inst: &Instance, pid: u32, secs: u64) -> Result<()> {
             if crate::devlife::running(&inst.dir) {
                 return Ok(());
             }
-            let why = crate::boot::failure(&inst.state_dir, since).unwrap_or_else(|| {
-                let log = std::fs::read_to_string(boot_log(inst)).unwrap_or_default();
-                let tail: Vec<&str> = log.lines().filter(|l| !l.trim().is_empty()).collect();
-                tail[tail.len().saturating_sub(3)..].join(" / ")
-            });
-            return Err(crate::exit::fail(1, format!("{} did not start: {}", inst.name, if why.is_empty() { format!("its boot ended (see {})", boot_log(inst).display()) } else { why })));
+            let blog = boot_log(inst);
+            let lsim = inst.state_dir.join("lsim.out");
+            let why = crate::boot::failure_summary(&inst.state_dir, &blog, since);
+            let mut logs: Vec<String> = Vec::new();
+            if blog.is_file() {
+                logs.push(blog.display().to_string());
+            }
+            if lsim.is_file() {
+                logs.push(lsim.display().to_string());
+            }
+            let log_hint = if logs.is_empty() { String::new() } else { format!(" (logs: {})", logs.join(", ")) };
+            let msg = if why.is_empty() {
+                format!("{} did not start: its boot ended{log_hint}", inst.name)
+            } else {
+                format!("{} did not start: {why}{log_hint}", inst.name)
+            };
+            return Err(crate::exit::fail(1, msg));
         }
         if t0.elapsed().as_secs() >= secs {
             return Ok(());
@@ -1505,7 +1516,9 @@ pub fn start_as(inst: &Instance, others: &[Status], wait_s: u64, who: &crate::qu
 
 fn start_one(inst: &Instance, others: &[Status], mtlvk_wait: Option<&Path>) -> Result<u32> {
     let s = load_settings(&inst.dir);
-    let log = std::fs::File::create(boot_log(inst))?;
+    let log_path = boot_log(inst);
+    crate::boot::rotate_log(&log_path);
+    let log = std::fs::File::create(&log_path)?;
     let mut cmd = Command::new("setsid");
     cmd.arg(crate::aot::bin())
         .args(["ctl", "boot"])

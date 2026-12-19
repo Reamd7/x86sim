@@ -82,6 +82,61 @@ pub fn failure(st: &Path, since: f64) -> Option<String> {
     (at.trim().parse::<f64>().ok()? >= since).then(|| why.trim().to_string()).filter(|w| !w.is_empty())
 }
 
+/// Keeps one previous copy of a boot log (`<path>.prev`) before truncating it on the next start, so a retry does not
+/// erase the failure output of the start before it.
+pub fn rotate_log(path: &Path) {
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > 0) {
+        let mut prev = path.as_os_str().to_os_string();
+        prev.push(".prev");
+        let _ = std::fs::rename(path, prev);
+    }
+}
+
+/// Lines in a boot / container log that look like an error rather than informational startup chatter.
+fn error_lines(text: &str) -> Vec<&str> {
+    let is_err = |l: &str| {
+        if l.starts_with("==") {
+            return false;
+        }
+        let low = l.to_ascii_lowercase();
+        if low.contains("not in this ") || low.contains("is not set up") {
+            return false;
+        }
+        ["error", "fatal", "failed", "timed out", "abort", "permission denied", "no such file", "not found", "cannot ", "can't ", "panic", "refused", "killed", "oom", "exited with"]
+            .iter()
+            .any(|k| low.contains(k))
+    };
+    let hits: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty() && is_err(l)).collect();
+    hits[hits.len().saturating_sub(3)..].to_vec()
+}
+
+/// Best-effort summary of why a boot ended without starting the phone: `<state>/boot-failed` (at or after `since`),
+/// else an OOM note, else error lines from `<state>/lsim.out` or `boot_log`, else the last few lines of `lsim.out`
+/// then `boot_log`.
+pub fn failure_summary(st: &Path, boot_log: &Path, since: f64) -> String {
+    if let Some(why) = failure(st, since) {
+        return why;
+    }
+    if let Some(oom) = crate::oom::note(st, false) {
+        return oom;
+    }
+    let lsim = std::fs::read_to_string(st.join("lsim.out")).unwrap_or_default();
+    let blog = std::fs::read_to_string(boot_log).unwrap_or_default();
+    for src in [&lsim, &blog] {
+        let errs = error_lines(src);
+        if !errs.is_empty() {
+            return errs.join(" / ");
+        }
+    }
+    for src in [&lsim, &blog] {
+        let lines: Vec<&str> = src.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        if !lines.is_empty() {
+            return lines[lines.len().saturating_sub(3)..].join(" / ");
+        }
+    }
+    String::new()
+}
+
 /// What the container's launcher said last (lsim.out: Darling's own messages, such as "Timed out waiting for
 /// shellspawn in container"), its last few lines
 fn launcher_said(st: &Path) -> String {
@@ -461,8 +516,17 @@ pub fn start(extra: &[String]) -> Result<i32> {
     }
     let cfg = Cfg::load(&pre)?;
     let d = dirs(&root, &dev, &cfg);
+    let st_dir = d.st.clone();
+    let started_at = crate::services::now() - 1.0;
     debug!(runtime = %runtime.display(), state = %d.st.display(), prefix = %d.prefix.display(), "booting {}", dev.display());
-    Boot { cfg, d, runtime, platform, build, hostdir, secs: env("SECS").parse().unwrap_or(90), keep: env("A64_KEEP") == "1" }.run(extra)
+    let r = Boot { cfg, d, runtime, platform, build, hostdir, secs: env("SECS").parse().unwrap_or(90), keep: env("A64_KEEP") == "1" }.run(extra);
+    if let Err(ref e) = r {
+        if failure(&st_dir, started_at).is_none() {
+            let _ = std::fs::create_dir_all(&st_dir);
+            let _ = std::fs::write(failure_file(&st_dir), format!("{:.0}\n{e:#}\n", crate::services::now()));
+        }
+    }
+    r
 }
 
 struct Boot {
@@ -1066,7 +1130,9 @@ impl Boot {
         // the boot's disk cap is lifted until its home screen only when the boot watch (which sees home) runs
         let mut c = container::scope(&|k| self.cfg.var(k), &unit, &argv, self.cfg.or("A64_BOOTWATCH", "1") == "1");
         crate::oom::record_scope(st, &unit);
-        let log = std::fs::File::create(st.join("lsim.out"))?;
+        let lsim_path = st.join("lsim.out");
+        rotate_log(&lsim_path);
+        let log = std::fs::File::create(&lsim_path)?;
         c.env_clear().envs(&self.cfg.env).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
         if let Some(owner) = ProcId::of(std::process::id()) {
             c.env("A64_SCOPE_OWNER", owner.to_string());
@@ -1536,6 +1602,14 @@ mod tests {
         assert_eq!(failure(&d, 1001.0), None);
         std::fs::write(d.join("lsim.out"), "a\n\nSetting up\nTimed out waiting for shellspawn in container\n").unwrap();
         assert_eq!(launcher_said(&d), "a / Setting up / Timed out waiting for shellspawn in container");
+        // failure_summary prefers container errors over informational boot_log lines
+        let bl = d.join("boot.log");
+        std::fs::write(&bl, "09:25:05 [p] boot: input: x86Sim's own (Apple's is not set up: x)\n09:25:05 [p] boot: accessibility off\n").unwrap();
+        let sum = failure_summary(&d, &bl, 1001.0);
+        assert!(sum.contains("Timed out waiting for shellspawn"), "{sum}");
+        // rotate_log keeps one .prev copy
+        rotate_log(&bl);
+        assert!(!bl.exists() && d.join("boot.log.prev").is_file());
         std::fs::remove_dir_all(&d).unwrap();
     }
 
