@@ -280,20 +280,8 @@ fn device_of_env(root: &Path) -> PathBuf {
 /// (launchd_sim aborted). darlingserver passes it on to every phone process. A hard limit of 1024 can't be helped here:
 /// launchd_sim aborts ~1 s into the boot.
 fn raise_nofile() {
-    let mut r = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-    // SAFETY: plain libc calls on a local struct
-    unsafe {
-        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) != 0 {
-            return;
-        }
-        let want = r.rlim_max.min(65536);
-        if r.rlim_cur < want {
-            r.rlim_cur = want;
-            libc::setrlimit(libc::RLIMIT_NOFILE, &r);
-        }
-    }
-    if r.rlim_max <= 1024 {
-        warn!("the open files limit is {} (hard): phones abort at 1024 (raise it: ulimit -Hn / LimitNOFILE)", r.rlim_max);
+    if let Some(hard) = proc::raise_nofile(65536).filter(|&h| h <= 1024) {
+        warn!("the open files limit is {hard} (hard): phones abort at 1024 (raise it: ulimit -Hn / LimitNOFILE)");
     }
 }
 

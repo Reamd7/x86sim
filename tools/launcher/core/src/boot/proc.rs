@@ -141,6 +141,27 @@ pub fn pidfile(path: &Path) -> Option<u32> {
     std::fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
+/// Raises this process's soft open-files limit to its hard one, at most CAP, and returns the hard limit (None when
+/// getrlimit fails). Children inherit it: Darling's processes, Swift Build's tasks and SwiftPM's compiles open more
+/// than the usual 1024. Only root could raise the hard limit; callers say what to do when it is too low.
+pub fn raise_nofile(cap: u64) -> Option<u64> {
+    let (soft, hard) = nofile_limits()?;
+    let want = hard.min(cap);
+    if soft < want {
+        let r = libc::rlimit { rlim_cur: want as libc::rlim_t, rlim_max: hard as libc::rlim_t };
+        // SAFETY: a plain libc call on a local struct
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &r) };
+    }
+    Some(hard)
+}
+
+/// This process's open-files limits: (soft, hard)
+pub fn nofile_limits() -> Option<(u64, u64)> {
+    let mut r = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: a plain libc call on a local struct
+    (unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) } == 0).then_some((r.rlim_cur as u64, r.rlim_max as u64))
+}
+
 pub fn kill(pid: u32, sig: i32) {
     // SAFETY: plain libc call
     unsafe { libc::kill(pid as i32, sig) };

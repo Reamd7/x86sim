@@ -221,6 +221,12 @@ Notes per toolchain:
   model no code generation, so `swbuild-events` gives each model in a Sources phase Xcode's default (`project`: an
   internal class) before Swift Build reads it. Needs an installed iOS runtime. Not done: encrypted models
   (`--encrypt`).
+- **Host limits.** Swift Build runs sandboxed script phases (`ENABLE_USER_SCRIPT_SANDBOXING`, on in new Xcode
+  projects) in bubblewrap, which needs unprivileged user namespaces: Ubuntu 23.10 and later restrict them with AppArmor
+  (`kernel.apparmor_restrict_unprivileged_userns=1`), and such a phase then fails with "setting up uid map: Permission
+  denied". A large project also keeps more files open than the usual soft limit of 1024: x86Sim raises the soft limit to
+  the hard one for the builds it runs, so only a hard limit below 65536 still ends in "Too many open files". `x86sim dev
+  status` warns about both on the Swift Build line, with the fix.
 - **macOS programs in script phases** (core `dev/macos.rs`): on a Mac a phase may run a macOS tool it downloaded
   (Firefox's `nimbus-fml`, a SwiftLint binary from a package's artifact bundle) or build one with `swift run`
   (SwiftGen, which uses AppKit and CoreText and builds for no Linux). Every Xcode build runs Swift Build in a

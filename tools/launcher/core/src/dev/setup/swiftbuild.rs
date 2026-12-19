@@ -28,10 +28,36 @@ pub fn universal_platform() -> PathBuf {
 pub fn piece() -> Piece {
     let v = sweetpad().and_then(|p| Command::new(p).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()).filter(|o| o.status.success());
     match v {
-        Some(o) => Piece::new("swiftbuild", "Swift Build", "ok", format!("{} (Swift Build) in {}", String::from_utf8_lossy(&o.stdout).trim(), swiftbuild_dir().display()), ""),
+        Some(o) => {
+            let what = format!("{} (Swift Build) in {}", String::from_utf8_lossy(&o.stdout).trim(), swiftbuild_dir().display());
+            let hard = crate::boot::proc::nofile_limits().map_or(u64::MAX, |(_, hard)| hard);
+            match host_limits(crate::setup::apparmor_userns_restricted(), hard) {
+                None => Piece::new("swiftbuild", "Swift Build", "ok", what, ""),
+                Some((why, fix)) => Piece::new("swiftbuild", "Swift Build", "warn", format!("{what}; {why}"), fix),
+            }
+        }
         // optional: only Xcode projects need it (xtool packages, Flutter, React Native / Expo build without it)
         None => Piece::new("swiftbuild", "Swift Build", "warn", "not installed (Xcode projects and workspaces need it; about 220 MB, no root)", "x86sim dev setup swiftbuild"),
     }
+}
+
+/// What on this host stops Swift Build's builds, and its fix: AppArmor's restriction on unprivileged user namespaces
+/// (Ubuntu 23.10 and later), under which Swift Build's sandboxed script phases (ENABLE_USER_SCRIPT_SANDBOXING, on in
+/// new Xcode projects) fail in bubblewrap with "setting up uid map: Permission denied"; and a hard open-files limit
+/// below what a large project's build keeps open ("Too many open files"; x86sim raises the soft limit to the hard one
+/// for the builds it runs). HARD is the hard limit. None when neither applies.
+fn host_limits(apparmor: bool, hard: u64) -> Option<(String, String)> {
+    let mut why = vec![];
+    let mut fix = vec![];
+    if apparmor {
+        why.push("AppArmor restricts unprivileged user namespaces, so sandboxed script phases fail (\"setting up uid map: Permission denied\")".to_string());
+        fix.push("sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 (and the same line in /etc/sysctl.d/ to keep it)".to_string());
+    }
+    if hard < 65536 {
+        why.push(format!("the hard open-files limit is {hard}; large projects need more (\"Too many open files\")"));
+        fix.push("raise the hard nofile limit (/etc/security/limits.d/, or LimitNOFILE= for a systemd unit) to 65536 or more".to_string());
+    }
+    (!why.is_empty()).then(|| (why.join("; "), fix.join("; ")))
 }
 
 /// `x86sim dev setup swiftbuild`
@@ -120,4 +146,20 @@ pub fn complete_bundle(bundle: &Path, say: &mut dyn FnMut(&str)) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod host_limits_tests {
+    use super::host_limits;
+
+    #[test]
+    fn names_each_blocker_and_its_fix() {
+        assert_eq!(host_limits(false, 1048576), None);
+        let (why, fix) = host_limits(true, 1048576).unwrap();
+        assert!(why.contains("setting up uid map") && fix.contains("kernel.apparmor_restrict_unprivileged_userns=0"), "{why} / {fix}");
+        let (why, fix) = host_limits(false, 4096).unwrap();
+        assert!(why.contains("4096") && fix.contains("nofile") && !fix.contains("apparmor"), "{why} / {fix}");
+        let (why, _) = host_limits(true, 1024).unwrap();
+        assert!(why.contains("uid map") && why.contains("1024"), "{why}");
+    }
 }
