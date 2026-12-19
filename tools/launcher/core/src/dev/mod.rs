@@ -18,7 +18,7 @@
 //! external tools' versions in tools/dev/pins.toml (pins.rs).
 //!
 //!   - project.rs: what kind of project a directory is; build/: building it (every kind);
-//!   - the SDK tools Swift Build runs: ib/ (ibtool), momc.rs, coremlc/, xcstrings.rs (with py.rs, pyplist.rs, xmltree.rs);
+//!   - the SDK tools Swift Build runs: ib/ (ibtool), momc.rs, coremlc/, exutil.rs, xcstrings.rs (with py.rs, pyplist.rs, xmltree.rs);
 //!   - pbxproj.rs, xcproj.rs (Xcode 27's project.xcproj as a project.pbxproj), xcbuild/ (the CocoaPods workspace builder), shims.rs (the PATH shims), xcodebuild/, xcrun.rs.
 use crate::aot::{repo_root, scratch};
 use crate::instance::Instance;
@@ -35,6 +35,7 @@ pub mod build;
 pub mod convert;
 pub mod coremlc;
 pub mod device;
+pub mod exutil;
 pub mod flutter;
 pub mod glob;
 pub mod ib;
