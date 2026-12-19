@@ -262,9 +262,8 @@ fn run(mut args: Vec<String>) -> Result<()> {
             print(ax::scroll(&inst, &d, amount, at.as_deref(), after)?)
         }
         "swipe" => {
-            let n: Vec<f64> = args.iter().filter_map(|a| a.parse().ok()).collect();
-            if n.len() >= 4 {
-                print(ax::swipe(&inst, (n[0], n[1]), (n[2], n[3]), n.get(4).map(|m| *m as u64).unwrap_or(250), after)?)
+            if let Some((from, to, dur)) = parse_swipe_points(&args) {
+                print(ax::swipe(&inst, from, to, dur, after)?)
             } else {
                 print(ax::swipe_dir(&inst, args.first().map(|s| s.as_str()).unwrap_or("up"), after)?)
             }
@@ -369,4 +368,31 @@ fn run(mut args: Vec<String>) -> Result<()> {
         o => bail!("unknown command {o} (x86sim help)"),
     }
     Ok(())
+}
+
+/// Parses point-based `swipe` arguments: either `"X1,Y1" "X2,Y2" [MS]` (upright points, matching `tap "X,Y"` and
+/// `drag`) or 4 numbers `X1 Y1 X2 Y2 [MS]`.
+fn parse_swipe_points(args: &[String]) -> Option<((f64, f64), (f64, f64), u64)> {
+    if args.len() >= 2 {
+        if let (ax::Target::Point(x1, y1), ax::Target::Point(x2, y2)) = (ax::parse_target(&args[0]), ax::parse_target(&args[1])) {
+            let dur = args.get(2).and_then(|m| m.parse().ok()).unwrap_or(250);
+            return Some(((x1, y1), (x2, y2), dur));
+        }
+    }
+    let n: Vec<f64> = args.iter().filter_map(|a| a.parse().ok()).collect();
+    (n.len() >= 4).then(|| ((n[0], n[1]), (n[2], n[3]), n.get(4).map(|m| *m as u64).unwrap_or(250)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_swipe_points;
+
+    #[test]
+    fn swipe_points_pairs_and_numbers() {
+        let s = |a: &[&str]| a.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
+        assert_eq!(parse_swipe_points(&s(&["100,200", "300,400"])), Some(((100.0, 200.0), (300.0, 400.0), 250)));
+        assert_eq!(parse_swipe_points(&s(&["100 200", "300 400", "500"])), Some(((100.0, 200.0), (300.0, 400.0), 500)));
+        assert_eq!(parse_swipe_points(&s(&["10", "20", "30", "40"])), Some(((10.0, 20.0), (30.0, 40.0), 250)));
+        assert_eq!(parse_swipe_points(&s(&["up"])), None);
+    }
 }

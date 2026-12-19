@@ -372,8 +372,10 @@ up only if the app sets `isInspectable = true` (as on Apple's simulator); Safari
 - **Destructive commands need an explicit phone, which must be off**: `x86sim erase qa`, `x86sim clone qa qa2`
   (positional name; `--phone` is not enough). `keychain reset` deletes every item. Never erase a phone you did not
   create or take.
-- **Coordinates**: `x86sim tap X Y` and `swipe X1 Y1 X2 Y2` with plain numbers are *device pixels* (the old input
-  path). Snapshot points go through refs, text or `id:`; the MCP `tap` takes `x`/`y` in points.
+- **Coordinates**: `x86sim tap "X,Y"` and `swipe "X1,Y1" "X2,Y2"` (quoted pairs, matching `drag`) take **upright
+  screen points** in the same orientation as `snapshot` (as do MCP `tap` / `swipe`). Plain-number `x86sim tap X Y` and
+  `swipe X1 Y1 X2 Y2` are *unrotated portrait framebuffer device pixels* (the old `simtouch` path; they do not rotate
+  in landscape). Prefer refs, text, `id:`, or quoted `"X,Y"` points.
 - A phone's **first snapshot** turns on accessibility automation (as XCUITest does) and waits for SpringBoard to load
   its accessibility bundles, so it is slower than later ones (docs/AGENT-TOOLS.md "First snapshot"); the setting
   stays on in that phone.

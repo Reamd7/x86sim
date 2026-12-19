@@ -1,6 +1,6 @@
 Send touches/keys/buttons to the simulator (host/indigohid, backboardd's virtual HID services).
-x86sim ctl simtouch tap <x> <y>                    device pixels (size from the frame ring / device env)
-x86sim ctl simtouch swipe <x1> <y1> <x2> <y2> [ms] [hold_ms]   a swipe that starts at a screen edge is an edge
+x86sim ctl simtouch tap <x> <y>                    unrotated portrait framebuffer device pixels (for upright snapshot points use x86sim tap "X,Y")
+x86sim ctl simtouch swipe <x1> <y1> <x2> <y2> [ms] [hold_ms]   unrotated framebuffer device pixels (upright points: x86sim swipe "X1,Y1" "X2,Y2"); a swipe that starts at a screen edge is an edge
                                               touch, as in Apple's Simulator (bottom: home indicator; top
                                               left/right: Notification/Control Center); hold_ms: stay at
                                               (x2,y2) before lifting (swipe up + hold = app switcher)
