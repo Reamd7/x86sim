@@ -146,6 +146,13 @@ When the translator itself ends a process (a full code cache, an internal assert
 translator log has `translator fatal: <message>`, which `app_state`, `app_launch` and `x86sim logs BUNDLEID` give as
 the abort reason (`reason: translator: ...`).
 
+The translator's lines and libsimshim's (`simshim: ...`) go to that translator log only
+(`<prefix>/private/var/tmp/x86sim-a64/<program>.<pid>.log`, the last boot's in `x86sim-a64.prev`), never to the
+process's stderr: an app's console (`x86sim launch --console` / `--console-pty` / `--stdout` / `--stderr`, a test's
+output) and a daemon's job log hold only what the program writes, as on Apple's simulator. A process with no
+translator log (`X86SIM_A64_LOG` unset, as in `tests/arm64/run.sh` by default) gets them on stderr, each line starting
+`arm64host: `.
+
 ### An app's own system calls (svc #0x80)
 
 Some apps make XNU system calls themselves (`svc #0x80`) instead of calling libSystem: integrity and jailbreak checks
@@ -181,7 +188,7 @@ simulator (os_log: `x86sim logs BUNDLEID --relaunch`; stderr: `x86sim launch --c
   (WORKAROUNDS.md, `X86SIM_A64_RB_TIMEOUT_MS`), so here the patch is off or the GPU work took longer still.
 - `building pipeline <name> took N seconds` (os_log): RenderBox built a pipeline with a cold Metal cache (an app's
   first launch after an install); the first frames wait for it.
-- `simshim: Metal render pipeline refused …` (stderr): the Metal compiler or the translator refused a pipeline, and its
+- `simshim: Metal render pipeline refused …` (the app's translator log): the Metal compiler or the translator refused a pipeline, and its
   draws are missing; [METAL.md](METAL.md) tells how to replay one from `var/metal/failed/`.
 
 Without them, look at the app first: run it on Apple's simulator, and if it comes out blank there too, the cause is
@@ -263,5 +270,5 @@ More detail for one part, on stderr of the program that reads it (unset: off):
 - `X86SIM_AOT_DEBUG`: the pre-translate planner's size budget and the chunks an image leaves out, and why;
   `X86SIM_AOT_DEBUG_PLAN=<file>` appends each plan (one line per chunk wanted).
 - At boot, into the phone: `X86SIM_LAUNCHD_LOGIPC=1` (launchd_sim logs its IPC and every bootstrap error),
-  `X86SIM_SIMSHIM_XPC_LOG` (each process names, on its stderr, the first 32 connections that ask for sim-to-host
+  `X86SIM_SIMSHIM_XPC_LOG` (each process names, in its translator log, the first 32 connections that ask for sim-to-host
   framing, `xpc_connection_enable_sim2host_4sim`).

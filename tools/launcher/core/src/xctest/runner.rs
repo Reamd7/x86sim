@@ -1024,6 +1024,17 @@ impl<'c> Runner<'c> {
         None
     }
 
+    /// Where a crashed test process's translator dump is: its output, then the translator's log of that process (the
+    /// dump is there, not in the output: the last one counts)
+    fn crash_text(&self, log: &Path, exe: Option<&str>, pid: Option<i64>) -> String {
+        let mut t = super::writer::read_text(log).unwrap_or_default();
+        if let (Some(e), Some(p)) = (exe, pid) {
+            t.push('\n');
+            t.push_str(&crate::appstate::translator_log(&crate::instance::load(&self.dev), &file_name(e), p));
+        }
+        t
+    }
+
     /// What Xcode's spindump of a test past its allowance holds, as near as x86Sim has it: the translator's sampler for
     /// 2 s (a test asleep has no samples: "No samples", as Xcode's)
     fn spindump(&self, pid: i64, out: &Path) {
@@ -1369,7 +1380,7 @@ impl<'c> Runner<'c> {
                     // the ones left (run_relaunching)
                     let cur = parser.tests.iter().find(|x| x.result == "running").map(|c| format!("{}.{}", c.short_class(), c.swift_name()));
                     let hung = parser.hung.clone();
-                    let site = if hung.is_some() { None } else { symbols::crash_site(&log, main_exe.as_deref(), &self.sym) };
+                    let site = if hung.is_some() { None } else { symbols::crash_site(&self.crash_text(&log, main_exe.as_deref(), pid), main_exe.as_deref(), &self.sym) };
                     let why = match (&hung, &cur) {
                         (Some(h), Some(_)) => format!("Test exceeded execution time allowance of {h}"),
                         (_, Some(w)) => format!("Crash: {} at {}", res.process.as_deref().unwrap_or("xctest"), site.unwrap_or(w.clone())),
@@ -1540,7 +1551,7 @@ impl<'c> Runner<'c> {
             let di = self.device_info();
             let proc_ = res.process.clone().unwrap_or("xctest".into());
             let os = symbols::ips_os(&self.plat, &di.version, &di.build);
-            if let Some(ips) = symbols::crash_ips(&log, &proc_, pid, main_exe.as_deref(), &self.rtroot, &os, &di.code, &self.sym) {
+            if let Some(ips) = symbols::crash_ips(&self.crash_text(&log, main_exe.as_deref(), pid), &proc_, pid, main_exe.as_deref(), &self.rtroot, &os, &di.code, &self.sym) {
                 let x = &mut tests[k];
                 let d = self.out.join("attachments").join(format!("{}.{}", x.short_class(), x.name));
                 let _ = std::fs::create_dir_all(&d);

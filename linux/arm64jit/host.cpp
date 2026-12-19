@@ -1315,7 +1315,6 @@ static void start_memlog() {
     sem_init(&g_memlog_sem, 0, 0);
     std::thread([] {
         g_non_darling_thread = true;
-        g_log_linux_path = true;  // logf: to the log file by its Linux path (no Darling calls on this thread)
         for (;;) {
             if (sem_wait(&g_memlog_sem) != 0) continue;  // EINTR
             while (sem_trywait(&g_memlog_sem) == 0) {}    // signals sent while this one waited: one dump for all

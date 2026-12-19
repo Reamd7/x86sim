@@ -271,11 +271,12 @@ pub fn throw_location(frames: &[Value], products: Option<&Path>, sym: &dyn Sym) 
     syms.iter().flatten().find(|s| !s.0.is_empty()).map(|s| (absolute(&s.0, products), 0))
 }
 
-// ---- crashes: the translator's stack dump in the test process's output
+// ---- crashes: the translator's stack dump, in its log of the test process (lines as written there; "arm64host: "
+// before each where it went to the process's stderr, as it did before 2026-12)
 
-static R_DUMP_SIGNAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^arm64host: signal \d+").unwrap());
-static R_DUMP_FRAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^arm64host:\s+#\d+\s+0x[0-9a-f]+\s+(/.+?)\+0x([0-9a-f]+)(?:\s|$)").unwrap());
-static R_DUMP_ANY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^arm64host:\s+#-?\d+\s+0x([0-9a-f]+)\s+(?:(/.+?)\+0x([0-9a-f]+)(?:\s|$)|(cache)\s*$)").unwrap());
+static R_DUMP_SIGNAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:arm64host: )?signal \d+").unwrap());
+static R_DUMP_FRAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:arm64host:)?\s+#\d+\s+0x[0-9a-f]+\s+(/.+?)\+0x([0-9a-f]+)(?:\s|$)").unwrap());
+static R_DUMP_ANY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:arm64host:)?\s+#-?\d+\s+0x([0-9a-f]+)\s+(?:(/.+?)\+0x([0-9a-f]+)(?:\s|$)|(cache)\s*$)").unwrap());
 static R_INSN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(insn ([0-9a-f]{8})\)").unwrap());
 static R_PC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" at pc 0x([0-9a-f]+) (?:(/.+?)\+0x([0-9a-f]+)|(cache))").unwrap());
 
@@ -350,8 +351,7 @@ fn plain_symbol(name: &str, sym: &dyn Sym) -> String {
 /// The frame Xcode 27.2 names in a crashed test's failure ("Crash: <process> at <frame>"): the first frame in the
 /// process's main executable, else the first outside the runtime, the test bundle and the app (the xctest tool's
 /// stripped entry is "static xctest.main()")
-pub fn crash_site(log: &Path, main_exe: Option<&str>, sym: &dyn Sym) -> Option<String> {
-    let text = super::writer::read_text(log)?;
+pub fn crash_site(text: &str, main_exe: Option<&str>, sym: &dyn Sym) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
     let (_, body) = crash_dump(&lines)?;
     let frames: Vec<(String, u64)> = body.iter().filter_map(|l| R_DUMP_FRAME.captures(l)).map(|m| (m[1].to_string(), u64::from_str_radix(&m[2], 16).unwrap_or(0))).collect();
@@ -464,8 +464,7 @@ fn cache_image_symbols(cache: &crate::dyldcache::Cache, mh: u64) -> CacheSyms {
 /// The crash report Xcode attaches to a crashed test's failure (an .ips: its header line, then its JSON body: process,
 /// exception, the crashing thread's frames by image, offset and symbol, the images), from the translator's dump
 #[allow(clippy::too_many_arguments)]
-pub fn crash_ips(log: &Path, proc_: &str, pid: Option<i64>, proc_path: Option<&str>, runtime_root: &Path, os_version: &str, model_code: &str, sym: &dyn Sym) -> Option<String> {
-    let text = super::writer::read_text(log)?;
+pub fn crash_ips(text: &str, proc_: &str, pid: Option<i64>, proc_path: Option<&str>, runtime_root: &Path, os_version: &str, model_code: &str, sym: &dyn Sym) -> Option<String> {
     let lines: Vec<&str> = text.lines().collect();
     let (head, body) = crash_dump(&lines)?;
     let brk = R_INSN.captures(&head).is_some_and(|m| m[1].starts_with("d42")); // (brk: Swift's traps)
@@ -553,6 +552,23 @@ mod tests {
         }
         fn demangle(&self, names: &[String]) -> HashMap<String, String> {
             names.iter().map(|n| (n.clone(), format!("dm({n})"))).collect()
+        }
+    }
+
+    /// the translator's crash dump as its log of the process has it (no "arm64host: " before each line), and as the
+    /// process's stderr had it before: the same signal line and frames
+    #[test]
+    fn crash_dump_log_and_stderr() {
+        let log = "jitcache: loaded\nsignal 11 code 2 addr 0x8 rip 0x1\n  pc in /a/App+0x10\n  #0 0x100 /a/App+0x10\n  #1 0x200 cache\nguest fault at pc 0x100 /a/App+0x10 (signal 11): no guest handler, killing pid 7";
+        let err = log.lines().map(|l| format!("arm64host: {l}")).collect::<Vec<_>>().join("\n");
+        for text in [log.to_string(), format!("HELLO\n{err}")] {
+            let lines: Vec<&str> = text.lines().collect();
+            let (head, body) = crash_dump(&lines).unwrap();
+            assert!(head.contains("no guest handler"), "{head}");
+            assert!(R_DUMP_SIGNAL.is_match(&body[0]), "{body:?}");
+            let frames: Vec<String> = body.iter().filter_map(|l| R_DUMP_ANY.captures(l)).map(|m| m[1].to_string()).collect();
+            assert_eq!(frames, ["100", "200"]);
+            assert_eq!(body.iter().filter_map(|l| R_DUMP_FRAME.captures(l)).map(|m| m[1].to_string()).collect::<Vec<_>>(), ["/a/App"]);
         }
     }
 
