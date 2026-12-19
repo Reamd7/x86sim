@@ -82,6 +82,9 @@ Real devices and publishing (run in DIR)
                        a Flutter app for a real iPhone: build/ios-linux/Runner.ipa (unsigned) and dSYMs, --install
                        with xtool; ship: signed for the App Store (as x86sim dev ship), validated, --upload (env:
                        x86sim dev flutter build --help; x86sim dev setup flutter first)
+  flutter devices [--remove]
+                       every iPhone and iPad as a Flutter custom device: `flutter run -d <name>` with hot reload and
+                       the VM service, `flutter devices`, `flutter test integration_test -d <name>`
   ship-mac [DIR] [--notarize] | ship-mac [DIR] provision [ENTITLEMENTS] [--force]
                        the SwiftPM package's macOS .app (extensions, nibs, icon) signed with Developer ID (else ad
                        hoc) and zipped, --notarize: notarized and stapled; provision: its Developer ID profiles
@@ -388,7 +391,13 @@ fn run(cmd: Cmd, raw: &[String]) -> anyhow::Result<i32> {
                 // in this process, on the terminal
                 "ship" => dev::ship::main(&take_dir(&mut a), &a)?,
                 "ship-mac" => dev::shipmac::main(&take_dir(&mut a), &a)?,
-                "flutter" => dev::flutter::main(&a)?,
+                "flutter" => {
+                    // a custom device's run hook follows the app until Flutter stops it (SIGTERM) or Ctrl-C, then ends it
+                    if a.starts_with(&["hook".into(), "run".into()]) {
+                        crate::ctl::catch(&[libc::SIGINT, libc::SIGTERM]);
+                    }
+                    dev::flutter::main(&a, &crate::ctl::stopped)?
+                }
                 "convert" => dev::convert::cli(&a),
                 "auth" | "xtool" => {
                     let mut c = dev::command(dev::which("xtool").unwrap_or_else(|| PathBuf::from("xtool")));

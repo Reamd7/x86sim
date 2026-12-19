@@ -74,7 +74,7 @@ pub fn build(p: &Project, platform: &str, device: bool, release: bool, settings:
             anyhow::ensure!(platform == "ios", "{}: Flutter apps build for iPhone and iPad here (not {platform})", d.display());
             // as on a Mac: the simulator runs Flutter's JIT engine, in debug mode only
             anyhow::ensure!(!release, "{}: Flutter runs on simulators in debug mode only (as on a Mac); a release build is a device build: x86sim dev flutter build", d.display());
-            return flutter::build_sim(d, &[], say);
+            return flutter::build_sim(d, &[], None, say);
         }
         Kind::Swiftpm => bail!("{}: a SwiftPM package without xtool.yml (add one: `version: 1` and `bundleID: com.you.App`)", d.display()),
         Kind::Bazel => bail!("{}: {}", d.display(), gen::bazel_blocker()),
