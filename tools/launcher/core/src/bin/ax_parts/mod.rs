@@ -205,13 +205,9 @@ fn run(mut args: Vec<String>) -> Result<()> {
         }
         "find" => {
             need("a target")?;
-            let s = ax::snapshot(&inst, SnapOpts { all, ..Default::default() })?;
-            let hits = ax::find_all(&s, &ax::parse_target(&rest));
-            if hits.is_empty() {
-                bail!("nothing matches {rest:?}");
-            }
+            let (hits, s) = ax::find_elements(&inst, &rest, all, ocr)?;
             if json {
-                x86sim_core::json::print(&ax::Found { phone: inst.name.clone(), elements: hits.into_iter().cloned().collect(), ..Default::default() })?;
+                x86sim_core::json::print(&ax::Found { phone: inst.name.clone(), elements: hits, ..Default::default() })?;
             } else {
                 for e in hits {
                     println!("{}  [{} {}]", e.line(s.screen), e.layer, e.app);

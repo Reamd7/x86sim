@@ -87,8 +87,9 @@ Agents (read the screen as text, act on elements; same core as the MCP server's 
                        --ocr: the whole screen's text that no element says too. --compact: the JSON in one line, the
                        most common app / pid / window / layer once at the top (kept only on elements with another),
                        no oid / key / more, frames in whole points
-  find TARGET          what a target matches. TARGET: @e3 | id:IDENTIFIER | "label text" | ROLE:text (icon:Siri,
-                       button:Save, control:Siri: anything that acts) | X Y (points)
+  find TARGET [--all] [--ocr] [--json]
+                       what a target matches (with OCR fallback when no element matches). TARGET: @e3 | id:IDENTIFIER |
+                       "label text" | ROLE:text (icon:Siri, button:Save, control:Siri: anything that acts)
   tap TARGET | long-press TARGET [--ms N]
                        touch an element (scrolled into view first if needed); answers with the screen after it settled
                        (--after diff|none). tap X Y with two numbers stays device pixels (below)

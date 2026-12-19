@@ -1874,6 +1874,25 @@ pub fn resolve(inst: &Instance, target: &str) -> Result<(El, Snapshot)> {
     Err(err)
 }
 
+/// Every element matching `target`, falling back to whole-screen OCR when no element matches (the same lookup `tap`
+/// and `wait_for` use)
+pub fn find_elements(inst: &Instance, target: &str, all: bool, ocr: bool) -> Result<(Vec<El>, Snapshot)> {
+    let t = parse_target(target);
+    let snap = snapshot(inst, SnapOpts { all, ocr, ..Default::default() })?;
+    let hits = find_all(&snap, &t);
+    if !hits.is_empty() {
+        return Ok((hits.into_iter().cloned().collect(), snap));
+    }
+    if !ocr && crate::ocr::worth_a_look(inst, &t) {
+        let s2 = snapshot(inst, SnapOpts { all, ocr: true, ..Default::default() })?;
+        let hits2 = find_all(&s2, &t);
+        if !hits2.is_empty() {
+            return Ok((hits2.into_iter().cloned().collect(), s2));
+        }
+    }
+    bail!("nothing matches {target:?}")
+}
+
 /// resolve, waiting a moment for a target not on screen yet (a navigation bar's Back button comes at the end of the
 /// push animation): up to 2 s while the screen is still changing
 fn resolve_soon(inst: &Instance, target: &str) -> Result<(El, Snapshot)> {
