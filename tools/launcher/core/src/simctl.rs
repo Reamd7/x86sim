@@ -864,9 +864,14 @@ pub fn device_ring(dev: &Dev) -> PathBuf {
 
 /// The newest frame as an RGB PNG at `out` (simctl io screenshot)
 pub fn screenshot(ring: &Path, out: &Path) -> Result<()> {
+    std::fs::write(out, screenshot_png(ring)?).with_context(|| format!("x86sim io screenshot: {}", out.display()))
+}
+
+/// The newest frame of the ring as a PNG
+pub fn screenshot_png(ring: &Path) -> Result<Vec<u8>> {
     let f = crate::ring::Ring::new(ring).latest().with_context(|| format!("x86sim io screenshot: no frames in {} (is the device booted?)", ring.display()))?;
     anyhow::ensure!(f.stride as usize >= f.w as usize * 4, "x86sim io screenshot: stride {} < width*4 {}", f.stride, f.w * 4);
-    std::fs::write(out, f.png(0)?).with_context(|| format!("x86sim io screenshot: {}", out.display()))
+    f.png(0)
 }
 
 /// io recordVideo's settings

@@ -45,7 +45,7 @@ pub fn fvm_pin(app: &Path) -> Option<(String, PathBuf)> {
 }
 
 /// The flutter that builds APP (see the module comment) and, when the project pins one FVM lacks, a note
-fn flutter_for(app: &Path) -> Result<(PathBuf, Option<String>)> {
+pub(crate) fn flutter_for(app: &Path) -> Result<(PathBuf, Option<String>)> {
     if let Some(f) = env("FLUTTER") {
         return Ok((PathBuf::from(f), None));
     }
@@ -113,13 +113,14 @@ fn cp(args: &[&OsStr]) -> Result<()> {
 /// Builds the Flutter app in DIR for a real iPhone (KEY=VALUE DEFINES become --dart-defines); INSTALL: then `xtool
 /// install --usb`. Returns build/ios-linux/Payload/Runner.app.
 pub fn build(dir: &Path, defines: &[String], install: bool, say: Say) -> Result<PathBuf> {
-    build_for(dir, defines, false, install, say)
+    build_for(dir, defines, false, install, None, say)
 }
 
 /// Builds the Flutter app in DIR for the simulator (debug, JIT; KEY=VALUE DEFINES become --dart-defines). Returns
-/// build/ios-linux-sim/Runner.app.
-pub fn build_sim(dir: &Path, defines: &[String], say: Say) -> Result<PathBuf> {
-    build_for(dir, defines, true, false, say)
+/// build/ios-linux-sim/Runner.app. `kernel`: a kernel snapshot to ship in place of the one `flutter assemble` made (the
+/// one `flutter run` compiled for a custom device, with its entry point and --dart-defines: dev/flutter/devices.rs).
+pub fn build_sim(dir: &Path, defines: &[String], kernel: Option<&Path>, say: Say) -> Result<PathBuf> {
+    build_for(dir, defines, true, false, kernel, say)
 }
 
 /// Where a build's bundle lands: build/ios-linux/Payload/Runner.app (device), build/ios-linux-sim/Runner.app (simulator)
@@ -131,7 +132,7 @@ pub fn app_path(dir: &Path, sim: bool) -> PathBuf {
     }
 }
 
-fn build_for(dir: &Path, defines: &[String], sim: bool, install: bool, say: Say) -> Result<PathBuf> {
+fn build_for(dir: &Path, defines: &[String], sim: bool, install: bool, kernel: Option<&Path>, say: Say) -> Result<PathBuf> {
     let app = std::fs::canonicalize(dir).with_context(|| dir.display().to_string())?;
     let ios = app.join("ios");
     let (flutter, note) = flutter_for(&app)?;
@@ -270,6 +271,9 @@ fn build_for(dir: &Path, defines: &[String], sim: bool, install: bool, say: Say)
     }
     a.arg(format!("{m}_ios_bundle_flutter_assets"));
     e.run(&mut a, &alog, true, || tail(&alog, 40, false))?;
+    if let Some(k) = kernel {
+        std::fs::copy(k, asm.join("App.framework/flutter_assets/kernel_blob.bin")).with_context(|| k.display().to_string())?;
+    }
 
     say("== 2. Native: Runner and plugins as one Swift package");
     // the extensions first: the app's Podfile may give them pods

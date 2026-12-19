@@ -13,12 +13,17 @@ a reflink copy of the user's install, and xcbuild). The app is Flutter's stock i
            with no Swift (skipped)
   sim      the simulator build (`--simulator`: debug, the fake's simulator frameworks): build/ios-linux-sim/Runner.app,
            every Mach-O for the simulator platform, the simulator's Info.plist keys, signed
+  devices  `x86sim dev flutter devices` (Flutter custom devices): a custom_devices.json with an entry of the user's
+           gets x86Sim's beside it, the fake is asked to turn custom devices on and fetch the iOS engine; --remove
+           leaves the user's alone
+  kernel   the custom devices' postBuild (`x86sim dev flutter hook build ASSETS`): the simulator build ships the
+           kernel snapshot of Flutter's asset bundle
 
 Each must give the exit code, the Payload tree, the load commands of every Mach-O (dylibs, weak, rpaths, platform and
 minimum OS), the Info.plist keys (without the SDK's DT* stamps) and the fake flutter's argv recorded in
 tests/dev/fixtures/flutter/expect.json. --record rewrites it (review the diff).
 
-Usage: tests/dev/flutter_e2e.py [--only stock,options,ext,sim] [--record] [--keep] [--x86sim PATH]
+Usage: tests/dev/flutter_e2e.py [--only stock,options,ext,sim,devices,kernel] [--record] [--keep] [--x86sim PATH]
 Needs the Darwin SDK and Swift Build (`x86sim dev setup sdk`, `swiftbuild`); CocoaPods for hello_pod (else skipped).
 Exit status: failed checks.
 """
@@ -46,6 +51,48 @@ SWIFTBUILD = os.path.join(devrig.REAL["XDG_DATA_HOME"], "omarchy-apple-dev/swift
 CASES = {"stock": ("app", {}, []), "options": ("app", {"BUILD_NUMBER": "46", "SPLIT_DEBUG_INFO": "SYMS", "DART_OBFUSCATION": "true"}, ["A=1", "B=two words"]),
          "ext": ("app-ext", {}, []), "sim": ("app", {}, [])}
 SIM = {"sim"}
+
+
+def path(w):
+    """the fake flutter first, then the swift the build compiles the shell with (devrig.SWIFT_BIN: also x86sim dev's)"""
+    return ":".join([f"{w}/flutter/bin", *([devrig.SWIFT_BIN] if devrig.SWIFT_BIN else []), "/usr/local/bin", "/usr/bin", "/bin"])
+
+
+# checks of their own (not builds compared with expect.json)
+OWN = ("devices", "kernel")
+
+
+def devices(x86sim, w, h, c):
+    """x86sim dev flutter devices: the user's entry kept, x86Sim's added (one per iPhone/iPad of this checkout), the
+    fake flutter asked to turn custom devices on and to fetch the iOS engine; --remove takes x86Sim's out only"""
+    cfg = f"{h}/.config/custom_devices.json"  # Flutter reads $XDG_CONFIG_HOME/custom_devices.json
+    theirs = {"id": "pi", "label": "Raspberry Pi", "sdkNameAndVersion": "Pi 4", "enabled": True, "ping": ["ping", "-c", "1", "pi"],
+              "install": ["true"], "uninstall": ["true"], "runDebug": ["true"]}
+    write(cfg, json.dumps({"$schema": "file:///flutter/schema.json", "custom-devices": [theirs]}))
+    log = f"{w}/devices.flutter.log"
+    env = devrig.private_env(h, path=path(w), FAKE_FLUTTER_LOG=log)
+    rc, out = devrig.run([x86sim, "dev", "flutter", "devices"], env, cwd=w)
+    c.check("devices: exit 0", rc == 0, out[-1500:])
+    d = json.load(open(cfg))
+    c.check("devices: the user's entry and the schema kept", d["custom-devices"][0] == theirs and d["$schema"] == "file:///flutter/schema.json", json.dumps(d)[:1500])
+    ours = d["custom-devices"][1:]
+    c.check("devices: x86Sim's entries call its hooks", all(e["ping"][1:5] == ["dev", "flutter", "hook", "ping"] and e["runDebug"][-1] == "${engineOptions}" and e["platform"] == "linux-arm64" for e in ours), json.dumps(ours)[:1500])
+    calls = open(log).read() if os.path.exists(log) else ""
+    c.check("devices: custom devices on, iOS engine fetched", "flutter config --enable-custom-devices" in calls and "flutter precache --ios" in calls, calls)
+    rc, out = devrig.run([x86sim, "dev", "flutter", "devices", "--remove"], env, cwd=w)
+    c.check("devices --remove: only the user's left", rc == 0 and json.load(open(cfg))["custom-devices"] == [theirs], out[-1500:])
+
+
+def kernel(x86sim, w, h, c):
+    """the postBuild hook: a simulator build of the app in the current dir with the asset bundle's kernel_blob.bin"""
+    d = f"{w}/kernel"
+    shutil.copytree(f"{w}/app", d, symlinks=True)
+    write(f"{d}/build/flutter_assets/kernel_blob.bin", "the kernel flutter run compiled\n")
+    env = devrig.private_env(h, path=path(w))
+    with open(f"{w}/kernel.log", "w") as lf:
+        rc, out = devrig.run([x86sim, "dev", "flutter", "hook", "build", "build/flutter_assets"], env, cwd=d, timeout=900, log=lf)
+    k = f"{d}/build/ios-linux-sim/Runner.app/Frameworks/App.framework/flutter_assets/kernel_blob.bin"
+    c.check("kernel: the asset bundle's kernel in the signed bundle", rc == 0 and os.path.isfile(k) and open(k).read() == "the kernel flutter run compiled\n", out[-1500:])
 
 
 def sdk_frameworks(w):
@@ -171,7 +218,7 @@ def result(w, a, log, sim=False):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--only", default=",".join(CASES))
+    ap.add_argument("--only", default=",".join([*CASES, *OWN]))
     ap.add_argument("--record", action="store_true", help="rewrite expect.json from this run")
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--x86sim", default=devrig.X86SIM)
@@ -204,11 +251,14 @@ def main():
     got = {}
     try:
         for name in a.only.split(","):
+            if name in OWN:
+                {"devices": devices, "kernel": kernel}[name](a.x86sim, w, h, c)
+                continue
             src, extra, defines = CASES[name]
             d = f"{w}/{name}"
             shutil.copytree(f"{w}/{src}", d, symlinks=True)
             log = f"{w}/{name}.flutter.log"
-            env = devrig.private_env(h, path=f"{w}/flutter/bin:/usr/local/bin:/usr/bin:/bin", FAKE_FLUTTER_LOG=log, **{k: v.replace("SYMS", f"{w}/syms") for k, v in extra.items()})
+            env = devrig.private_env(h, path=path(w), FAKE_FLUTTER_LOG=log, **{k: v.replace("SYMS", f"{w}/syms") for k, v in extra.items()})
             with open(f"{w}/{name}.log", "w") as lf:
                 sim = name in SIM
                 rc, out = devrig.run([a.x86sim, "dev", "flutter", "build", *(["--simulator"] if sim else []), d, *defines], env, cwd=w, timeout=900, log=lf)

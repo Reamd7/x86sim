@@ -57,6 +57,12 @@ fn run(c: &mut Command, what: &str, say: Say) -> Result<()> {
     Ok(())
 }
 
+/// Flutter's iOS engine artifacts (`flutter precache --ios`), which a Flutter on Linux does not download by itself
+pub fn precache_ios(flutter: &Path, say: Say) -> Result<()> {
+    let skip = ["--no-android", "--no-web", "--no-linux", "--no-windows", "--no-macos", "--no-fuchsia", "--no-universal"];
+    run(Command::new(flutter).args(["precache", "--ios"]).args(skip), "flutter precache", say)
+}
+
 pub fn install(say: Say) -> Result<i32> {
     let flutter = std::env::var_os("FLUTTER").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| which("flutter"));
     let Some(flutter) = flutter else { bail!("flutter is not on PATH; set FLUTTER=/path/to/flutter/bin/flutter") };
@@ -74,8 +80,7 @@ pub fn install(say: Say) -> Result<i32> {
     say("== 1. Flutter's iOS engine artifacts");
     let cache = root.join("bin/cache/artifacts/engine/ios-release");
     if !cache.join("Flutter.xcframework").is_dir() {
-        let skip = ["--no-android", "--no-web", "--no-linux", "--no-windows", "--no-macos", "--no-fuchsia", "--no-universal"];
-        run(Command::new(&flutter).args(["precache", "--ios"]).args(skip), "flutter precache", say)?;
+        precache_ios(&flutter, say)?;
     }
     let built = work.join(format!("gen_snapshot-{rev}"));
     if !built.is_file() {
