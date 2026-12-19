@@ -303,13 +303,15 @@ fn launch(dev: &Dev, mut l: sc::Launch, console: bool, pty: bool, secs: Option<f
     let mut files = vec![];
     if console {
         // FrontBoard takes file paths (as the Bridge's __StandardOutPath): the app writes files in the device's tmp,
-        // which we follow
+        // which we follow. New ones for each launch: an instance still running (--terminate-running-process ends it
+        // only after the launch answers) keeps writing to its own, not into this launch's console.
         let d = dev.data().join("tmp/x86sim-console");
         std::fs::create_dir_all(&d)?;
+        let name = format!("{}.{}", l.bundle, sc::rand_hex(8));
         for (s, to_out) in [("stdout", true), ("stderr", false)] {
-            let p = d.join(format!("{}.{s}", l.bundle));
+            let p = d.join(format!("{name}.{s}"));
             std::fs::File::create(&p).with_context(|| format!("x86sim launch: {}", p.display()))?;
-            let rel = Some(format!("tmp/x86sim-console/{}.{s}", l.bundle));
+            let rel = Some(format!("tmp/x86sim-console/{name}.{s}"));
             if to_out {
                 l.stdout = rel
             } else {
@@ -318,11 +320,18 @@ fn launch(dev: &Dev, mut l: sc::Launch, console: bool, pty: bool, secs: Option<f
             files.push((p, to_out, 0u64));
         }
     }
-    let pid = announce(&l, sc::launch(dev, &l)?);
-    if console {
-        follow(dev, pid, secs, || copy_new(&mut files));
+    let launched = sc::launch(dev, &l);
+    if let Ok(pid) = &launched {
+        let pid = announce(&l, *pid);
+        if console {
+            follow(dev, pid, secs, || copy_new(&mut files));
+        }
     }
-    Ok(())
+    // (an app still running writes on into its unlinked files)
+    for (p, ..) in &files {
+        let _ = std::fs::remove_file(p);
+    }
+    launched.map(|_| ())
 }
 
 fn announce(l: &sc::Launch, pid: i64) -> i64 {
