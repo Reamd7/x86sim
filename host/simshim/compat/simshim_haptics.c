@@ -10,6 +10,7 @@
 // engine can't make a real player (or start) the app gets a stand-in that reports success, as a phone's would
 // (docs/WORKAROUNDS.md). The log stops growing at 16 MB (x86sim haptics clear empties it).
 #include "simshim_real.h"
+#include "simshim_log.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CGGeometry.h>
 #include <dispatch/dispatch.h>
@@ -374,7 +375,7 @@ __attribute__((constructor)) static void shim_hap_init(void)
 	if (shim_hap_fd < 0) {
 		char b[600];
 		int k = snprintf(b, sizeof b, "simshim: haptics log %s: %s\n", path, strerror(errno));
-		write(2, b, k);
+		shim_log(b, k);
 		return;
 	}
 	_dyld_register_func_for_add_image(shim_hap_added);

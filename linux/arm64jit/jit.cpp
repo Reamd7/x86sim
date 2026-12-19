@@ -1652,7 +1652,6 @@ __attribute__((constructor)) static void fatal_terminate_handler() {
     });
 }
 thread_local bool g_non_darling_thread = false;
-thread_local bool g_log_linux_path = false;
 void logf(const char *fmt, ...) {
     char buf[1024];
     va_list ap; va_start(ap, fmt);
@@ -1661,14 +1660,17 @@ void logf(const char *fmt, ...) {
     if (n < 0) return;
     if (n > (int)sizeof buf - 2) n = sizeof buf - 2;
     buf[n++] = '\n';
-    if (write(2, "arm64host: ", 11) < 0 || write(2, buf, n) < 0) {}
-    // X86SIM_A64_LOG=<Darwin dir>: also append to <dir>/<exe>.<pid>.log (simulator jobs' stderr is often gone)
+    // X86SIM_A64_LOG=<Darwin dir> (every simulator process has it: mksimdevice): append to <dir>/<exe>.<pid>.log, and
+    // only there. The guest's stderr is the app's console (simctl launch --console, --stdout / --stderr, a test's
+    // output), where Apple's simulator shows only what the app writes; a job's stderr is often gone anyway. Standard
+    // error only for a line no log file took (no X86SIM_A64_LOG, as in tests/arm64/run.sh by default).
+    bool logged = false;
     // (opened for every line: daemons close all fds at start, a kept fd would end up in another file)
     // a char array, not std::string: lines logged during exit (after static destructors) went to a file named by
     // the freed string's bytes in the cwd
     static char path[512];
     static bool init;
-    // the log file's Linux path (/proc/self/fd of the first Darling open), for g_log_linux_path threads
+    // the log file's Linux path (/proc/self/fd of the first Darling open), for g_non_darling_thread threads
     static char lpath[512];
     static std::atomic<bool> lpath_set{false};
     if (!init && !g_non_darling_thread) {
@@ -1696,13 +1698,14 @@ void logf(const char *fmt, ...) {
                     if (k > 0 && lpath[0] == '/') { lpath[k] = 0; lpath_set.store(true, std::memory_order_release); }
                 }
             }
-            dwrite(fd, buf, n);
+            logged = dwrite(fd, buf, n) == n;
             dclose(fd);
         }
-    } else if (g_log_linux_path && lpath_set.load(std::memory_order_acquire)) {  // plain Linux calls, no Darling
+    } else if (lpath_set.load(std::memory_order_acquire)) {  // plain Linux calls, no Darling
         int fd = open(lpath, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
-        if (fd >= 0) { if (write(fd, buf, n) < 0) {} close(fd); }
+        if (fd >= 0) { logged = write(fd, buf, n) == n; close(fd); }
     }
+    if (!logged && (write(2, "arm64host: ", 11) < 0 || write(2, buf, n) < 0)) {}
 }
 
 // Native -> guest entry (from a64_tramp_entry). Frame: ints[8], fps[8], result[4].

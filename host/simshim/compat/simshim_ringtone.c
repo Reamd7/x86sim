@@ -8,6 +8,7 @@
 // off in silence (its alert showed, SpringBoard's queue player had nothing to play). A ringtone whose file is missing
 // now resolves to a tone the runtime has, ToneLibrary's own AlertTones/Classic/Alert.m4r, which TLAlert loops as it
 // would the ringtone. Tones that exist (ToneLibrary's alert tones, an app's own sounds) are left alone.
+#include "simshim_log.h"
 #include <dispatch/dispatch.h>
 #include <mach-o/dyld.h>
 #include <objc/message.h>
@@ -56,7 +57,7 @@ static id tl_path(id self, SEL sel, id ident, BOOL* valid)
 			char b[1024];
 			int k = snprintf(b, sizeof b, "simshim: ringtone %s is not in the runtime (%s): playing %s\n", t ? t : "(nil)", p,
 				MSG(const char*, id, SEL)(standin, sel_registerName("UTF8String")));
-			write(2, b, k < (int) sizeof b ? k : (int) sizeof b - 1);
+			shim_log(b, k < (int) sizeof b ? k : (int) sizeof b - 1);
 		}
 		path = standin;
 		ok = YES;

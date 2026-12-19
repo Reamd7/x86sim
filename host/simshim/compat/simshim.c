@@ -6,6 +6,7 @@
 //   (the "machine" never sleeps). Interposition only reaches callers outside the dyld
 //   shared cache (plugins, daemons' own code), which is where these calls come from.
 #include "simshim_real.h"
+#include "simshim_log.h"
 #include <IOKit/IOKitLib.h>
 #include <TargetConditionals.h>
 #include <Block.h>
@@ -37,7 +38,44 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <stdarg.h>
 #include <xpc/xpc.h>
+
+// simshim_log.h: the translator's log of this process (the file libarm64jit names <exe>.<pid>.log), else stderr
+void shim_log(const char* line, size_t n)
+{
+	const char* dir = getenv("X86SIM_A64_LOG");
+	char exe[1024], path[1536];
+	uint32_t len = sizeof(exe);
+	int fd = -1;
+	if (dir && *dir && _NSGetExecutablePath(exe, &len) == 0) {
+		static int made;
+		if (!made) {
+			made = 1;
+			mkdir(dir, 0777);
+		}
+		const char* b = strrchr(exe, '/');
+		snprintf(path, sizeof(path), "%s/%s.%d.log", dir, b ? b + 1 : exe, (int) getpid());
+		fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
+	}
+	if (fd < 0) {
+		write(2, line, n);
+		return;
+	}
+	write(fd, line, n);
+	close(fd);
+}
+
+void shim_logf(const char* fmt, ...)
+{
+	char line[1024];
+	va_list ap;
+	va_start(ap, fmt);
+	int n = vsnprintf(line, sizeof(line), fmt, ap);
+	va_end(ap);
+	if (n > 0)
+		shim_log(line, (size_t) n < sizeof(line) ? (size_t) n : sizeof(line) - 1);
+}
 
 #define DYLD_INTERPOSE(_replacement, _replacee) \
 	__attribute__((used)) static struct { const void* replacement; const void* replacee; } _interpose_##_replacee \
@@ -131,7 +169,7 @@ static int shim_csops_audittoken(pid_t pid, unsigned int ops, void* useraddr, si
 		{
 			char line[128];
 			int n = snprintf(line, sizeof(line), "simshim: csops_audittoken(%d, %u, %zu) -> %d errno %d\n", pid, ops, usersize, r, r ? errno : 0);
-			write(2, line, n);
+			shim_log(line, n);
 		}
 		return r;
 	}
@@ -264,7 +302,7 @@ static bool shim_prefs_is_group_site(uintptr_t ret)
 		if ((uintptr_t) &code[i] + off != shim_prefs_group_lookup)
 			return false;   // the first bl after the call is the lookup, or this is another site
 		__atomic_store_n(&shim_prefs_group_site, ret, __ATOMIC_RELAXED);
-		write(2, "simshim: cfprefsd app group lookup site\n", 40);
+		shim_log("simshim: cfprefsd app group lookup site\n", 40);
 		return true;
 	}
 	return false;
@@ -300,7 +338,7 @@ static void shim_print_cfstring(const char* label, CFStringRef s)
 		CFStringGetCString(s, buf, sizeof(buf), kCFStringEncodingUTF8);
 	char line[1200];
 	int n = snprintf(line, sizeof(line), "simshim: exception %s: %s\n", label, buf);
-	write(2, line, n);
+	shim_log(line, n);
 }
 static void shim_objc_exception_throw(id exception) __attribute__((noreturn));
 static void shim_objc_exception_throw(id exception)
@@ -319,7 +357,7 @@ static void shim_objc_exception_throw(id exception)
 	{
 		char line[256];
 		int n = snprintf(line, sizeof(line), "simshim: exception object of class %s\n", cls ? class_getName(cls) : "nil");
-		write(2, line, n);
+		shim_log(line, n);
 	}
 	void* frames[48];
 	int n = backtrace(frames, 48);
@@ -333,7 +371,7 @@ static void shim_objc_exception_throw(id exception)
 				(unsigned long) ((char*) frames[i] - (char*) info.dli_fbase), info.dli_sname ? info.dli_sname : "?", info.dli_saddr ? (unsigned long) ((char*) frames[i] - (char*) info.dli_saddr) : 0);
 		else
 			len = snprintf(line, sizeof(line), "simshim:   %p\n", frames[i]);
-		write(2, line, len);
+		shim_log(line, len);
 	}
 	SHIM_REAL(objc_exception_throw)(exception);
 	__builtin_unreachable();
@@ -453,7 +491,7 @@ static int shim_sqlite3_open_v2(const char* filename, sqlite3** db, int flags, c
 		char line[1200];
 		int n = snprintf(line, sizeof(line), "simshim: sqlite3_open_v2(%s, flags %#x, vfs %s) -> %d %s errno %d\n",
 			filename, flags, vfs ? vfs : "-", rc, db && *db ? sqlite3_errmsg(*db) : "?", db && *db ? sqlite3_system_errno(*db) : 0);
-		write(2, line, n);
+		shim_log(line, n);
 	}
 	return rc;
 }
@@ -522,7 +560,7 @@ static id shim_ifimage_calayer(id self, SEL sel)
 {
 	id layer = ((id (*)(id, SEL)) shim_ifimage_calayer_orig)(self, sel);
 	static int n;
-	if (n++ < 3) { char b[160]; int k = snprintf(b, sizeof b, "simshim: IFConcreteImage ICRIconLayer -> %p\n", (void*) layer); write(2, b, k); }
+	if (n++ < 3) { char b[160]; int k = snprintf(b, sizeof b, "simshim: IFConcreteImage ICRIconLayer -> %p\n", (void*) layer); shim_log(b, k); }
 	if (layer)
 		return layer;
 	void* image = ((void* (*)(id, SEL)) objc_msgSend)(self, sel_registerName("CGImage"));
@@ -556,7 +594,7 @@ static void shim_ifimage_added(const struct mach_header* mh, intptr_t slide)
 	if (!m)
 		return;
 	shim_ifimage_calayer_orig = method_setImplementation(m, (IMP) shim_ifimage_calayer);
-	write(2, "simshim: hooked IFConcreteImage ICRIconLayer\n", 45);
+	shim_log("simshim: hooked IFConcreteImage ICRIconLayer\n", 45);
 }
 __attribute__((constructor)) static void shim_ifimage_init(void)
 {
@@ -640,7 +678,7 @@ static void shim_pb_sleep(id self, SEL sel, unsigned long reason, void (^complet
 	(void) self; (void) sel;
 	char b[120];
 	int k = snprintf(b, sizeof b, "simshim: PineBoard sleep request (reason %lu) declined: no TV to put in standby\n", reason);
-	write(2, b, k);
+	shim_log(b, k);
 	if (completion)
 		completion(NO, nil);
 }
@@ -655,7 +693,7 @@ static void shim_pb_added(const struct mach_header* mh, intptr_t slide)
 		return;
 	done = true;
 	method_setImplementation(m, (IMP) shim_pb_sleep);
-	write(2, "simshim: hooked PBPowerManager sleepSystemWithReason:completion:\n", 65);
+	shim_log("simshim: hooked PBPowerManager sleepSystemWithReason:completion:\n", 65);
 }
 // x86Sim Platforms 2 (visionOS): wakeboardd (the compositor) opens the named semaphore "wakeboardd.first-boot" and,
 // when it has no count (the first wakeboardd since the device booted), keeps the display "pulsing until system shell
@@ -669,7 +707,7 @@ static id dbg_err(id cls, SEL sel, id domain, long code, id info)
 	if (code == -1000 && info) {
 		id d = ((id (*)(id, SEL))objc_msgSend)(info, sel_registerName("description"));
 		const char* c = d ? ((const char* (*)(id, SEL))objc_msgSend)(d, sel_registerName("UTF8String")) : "?";
-		fprintf(stderr, "simshim: -1000 userInfo: %s\n", c);
+		shim_logf("simshim: -1000 userInfo: %s\n", c);
 	}
 	return orig_err(cls, sel, domain, code, info);
 }
@@ -678,14 +716,14 @@ static id (*orig_nst)(id, SEL, id);
 static id dbg_nst(id self, SEL sel, id desc)
 {
 	id r = orig_nst(self, sel, desc);
-	fprintf(stderr, "simshim: MTLSimDevice newSharedTextureWithDescriptor -> %p\n", (void*)r);
+	shim_logf("simshim: MTLSimDevice newSharedTextureWithDescriptor -> %p\n", (void*)r);
 	return r;
 }
 static id (*orig_tinit)(id, SEL, id, unsigned long, void*, unsigned long, void*, id, id, BOOL);
 static id dbg_tinit(id self, SEL sel, id desc, unsigned long fmt, void* surf, unsigned long plane, void* ref, id heap, id dev, BOOL shareable)
 {
 	id r = orig_tinit(self, sel, desc, fmt, surf, plane, ref, heap, dev, shareable);
-	fprintf(stderr, "simshim: MTLSimTexture init iosurface %p plane %lu ref %p shareable %d -> %p\n", surf, plane, ref, shareable, (void*)r);
+	shim_logf("simshim: MTLSimTexture init iosurface %p plane %lu ref %p shareable %d -> %p\n", surf, plane, ref, shareable, (void*)r);
 	return r;
 }
 static void dbg_add_image(const struct mach_header* mh, intptr_t slide)
@@ -699,7 +737,7 @@ static void dbg_add_image(const struct mach_header* mh, intptr_t slide)
 	if (m) orig_nst = (void*)method_setImplementation(m, (IMP)dbg_nst);
 	m = class_getInstanceMethod(t, sel_registerName("initWithDescriptor:decompressedPixelFormat:iosurface:plane:textureRef:heap:device:shareable:"));
 	if (m) orig_tinit = (void*)method_setImplementation(m, (IMP)dbg_tinit);
-	fprintf(stderr, "simshim: MTLSimDriver debug hooks %p %p\n", (void*)orig_nst, (void*)orig_tinit);
+	shim_logf("simshim: MTLSimDriver debug hooks %p %p\n", (void*)orig_nst, (void*)orig_tinit);
 }
 
 // Platforms 2 debug (X86SIM_XR_EVLOG=1): shared event handles as they cross processes
@@ -710,24 +748,24 @@ static uint32_t ev_port(id h) { return h ? ((uint32_t (*)(id, SEL)) objc_msgSend
 static id ev_initcoder(id self, SEL sel, id coder)
 {
 	id r = ev_initcoder_orig(self, sel, coder);
-	fprintf(stderr, "simshim: event handle decoded: port %#x (%p)\n", ev_port(r), (void*) r);
+	shim_logf("simshim: event handle decoded: port %#x (%p)\n", ev_port(r), (void*) r);
 	return r;
 }
 static id ev_open(id self, SEL sel, id h)
 {
 	id r = ev_open_orig(self, sel, h);
-	fprintf(stderr, "simshim: newSharedEventWithHandle %p port %#x -> %p\n", (void*) h, ev_port(h), (void*) r);
+	shim_logf("simshim: newSharedEventWithHandle %p port %#x -> %p\n", (void*) h, ev_port(h), (void*) r);
 	if (!h) {
 		id st = ((id (*)(id, SEL)) objc_msgSend)((id) objc_getClass("NSThread"), sel_registerName("callStackSymbols"));
 		id d = ((id (*)(id, SEL)) objc_msgSend)(st, sel_registerName("description"));
-		fprintf(stderr, "%s\n", ((const char* (*)(id, SEL)) objc_msgSend)(d, sel_registerName("UTF8String")));
+		shim_logf("%s\n", ((const char* (*)(id, SEL)) objc_msgSend)(d, sel_registerName("UTF8String")));
 	}
 	return r;
 }
 static id ev_newhandle(id self, SEL sel)
 {
 	id r = ev_newhandle_orig(self, sel);
-	fprintf(stderr, "simshim: event %p newSharedEventHandle -> %p port %#x\n", (void*) self, (void*) r, ev_port(r));
+	shim_logf("simshim: event %p newSharedEventHandle -> %p port %#x\n", (void*) self, (void*) r, ev_port(r));
 	return r;
 }
 static void ev_added(const struct mach_header* mh, intptr_t slide)
@@ -831,14 +869,14 @@ static id shim_mtllib_init(id self, SEL sel, void* container, id device)
 	unsigned target;
 	if (!shim_mtllib_triple(self, triple, sizeof triple, &target)) {
 		if (shim_mtllib_log)
-			fprintf(stderr, "simshim: Metal library %p: target %#x, left as it is\n", (void*) self, target);
+			shim_logf("simshim: Metal library %p: target %#x, left as it is\n", (void*) self, target);
 		return self;
 	}
 	id s = ((id (*)(Class, SEL, const char*)) objc_msgSend)(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), triple);
 	((void (*)(id, SEL, id)) objc_msgSend)(self, sel_registerName("setOverrideTriple:"), s);
 	static int n;
 	if (shim_mtllib_log || n++ < 3)
-		fprintf(stderr, "simshim: Metal library %p built for a device (target %#x): override triple %s\n", (void*) self, target, triple);
+		shim_logf("simshim: Metal library %p built for a device (target %#x): override triple %s\n", (void*) self, target, triple);
 	return self;
 }
 // The Metal hooks go in once their class is there: from dyld's add-image callback, or after a dlopen (shim_metal_dlopen).
@@ -904,19 +942,19 @@ static void shim_mtlc_added(const struct mach_header* mh, intptr_t slide)
 			hits++;
 		}
 	if (hits != 1) {
-		fprintf(stderr, "simshim: MTLCompiler render-target read flag: %d matches, not patched\n", hits);
+		shim_logf("simshim: MTLCompiler render-target read flag: %d matches, not patched\n", hits);
 		return;
 	}
 	uintptr_t page = (uintptr_t) hit & ~(uintptr_t) 4095;
 	if (mprotect((void*) page, 4096, PROT_READ | PROT_WRITE) != 0) {
-		fprintf(stderr, "simshim: MTLCompiler render-target read flag: mprotect %d\n", errno);
+		shim_logf("simshim: MTLCompiler render-target read flag: mprotect %d\n", errno);
 		return;
 	}
 	*hit = 0x52800024u;  // mov w4, #1
 	mprotect((void*) page, 4096, PROT_READ | PROT_EXEC);
 	// the translator drops every translated block that runs into these 4 bytes, ahead-of-time ones too (x86sim/dynarmic#7)
 	sys_icache_invalidate(hit, 4);
-	fprintf(stderr, "simshim: MTLCompiler allows colour attachment reads (framebuffer fetch)\n");
+	shim_logf("simshim: MTLCompiler allows colour attachment reads (framebuffer fetch)\n");
 }
 __attribute__((constructor)) static void shim_mtlc_setup(void)
 {
@@ -947,10 +985,10 @@ static void shim_mtlerr_say(const char* kind, id desc, bool render, id err)
 		return;
 	const char* msg = shim_objc_str(((id (*)(id, SEL)) objc_msgSend)(err, sel_registerName("localizedDescription")));
 	if (render)
-		fprintf(stderr, "simshim: Metal %s pipeline refused (vertex %s, fragment %s): %s\n", kind,
+		shim_logf("simshim: Metal %s pipeline refused (vertex %s, fragment %s): %s\n", kind,
 			shim_fn_name(desc, "vertexFunction"), shim_fn_name(desc, "fragmentFunction"), msg ? msg : "?");
 	else
-		fprintf(stderr, "simshim: Metal %s pipeline refused (%s): %s\n", kind, shim_fn_name(desc, "computeFunction"), msg ? msg : "?");
+		shim_logf("simshim: Metal %s pipeline refused (%s): %s\n", kind, shim_fn_name(desc, "computeFunction"), msg ? msg : "?");
 }
 static id (*shim_rps_orig)(id, SEL, id, id*);
 static id shim_rps(id self, SEL sel, id desc, id* err)
@@ -1078,7 +1116,7 @@ static void in_handle(id self, SEL sel, void* ev)
 {
 	if (ev && IOHIDEventGetType) {
 		CFArrayRef ch = IOHIDEventGetChildren(ev);
-		fprintf(stderr, "simshim: RSDigitizerInput event type %u sender %#llx field6 %lld children %ld\n", IOHIDEventGetType(ev),
+		shim_logf("simshim: RSDigitizerInput event type %u sender %#llx field6 %lld children %ld\n", IOHIDEventGetType(ev),
 			(unsigned long long) IOHIDEventGetSenderID(ev), (long long) IOHIDEventGetIntegerValue(ev, 6), ch ? (long) CFArrayGetCount(ch) : -1L);
 	}
 	in_handle_orig(self, sel, ev);
@@ -1092,7 +1130,7 @@ static void in_added(const struct mach_header* mh, intptr_t slide)
 	if (done || !m) return;
 	done = true;
 	in_handle_orig = (void (*)(id, SEL, void*)) method_setImplementation(m, (IMP) in_handle);
-	fprintf(stderr, "simshim: hooked RSDigitizerInput handleEvent:\n");
+	shim_logf("simshim: hooked RSDigitizerInput handleEvent:\n");
 }
 // X86SIM_XR_HOOKS="Class:sel,Class:sel" (debug): log each call of these one-argument methods (first 40 per method)
 #define HK_MAX 8
@@ -1101,9 +1139,9 @@ static int hk_count;
 #define HK_FN(k) static void* hk_fn##k(id self, SEL sel, void* a) { \
 	if (hk[k].n++ < 40) { \
 		uint32_t t = (a && IOHIDEventGetType && strstr(hk[k].sel, "vent")) ? IOHIDEventGetType(a) : 0; \
-		fprintf(stderr, "simshim: hook -[%s %s] arg %p (hid type %u)\n", hk[k].cls, hk[k].sel, a, t); } \
+		shim_logf("simshim: hook -[%s %s] arg %p (hid type %u)\n", hk[k].cls, hk[k].sel, a, t); } \
 	void* r = ((void* (*)(id, SEL, void*)) hk[k].orig)(self, sel, a); \
-	if (hk[k].n < 40) fprintf(stderr, "simshim: hook -[%s %s] -> %p\n", hk[k].cls, hk[k].sel, r); \
+	if (hk[k].n < 40) shim_logf("simshim: hook -[%s %s] -> %p\n", hk[k].cls, hk[k].sel, r); \
 	return r; }
 HK_FN(0) HK_FN(1) HK_FN(2) HK_FN(3) HK_FN(4) HK_FN(5) HK_FN(6) HK_FN(7)
 static IMP hk_fns[HK_MAX] = { (IMP) hk_fn0, (IMP) hk_fn1, (IMP) hk_fn2, (IMP) hk_fn3, (IMP) hk_fn4, (IMP) hk_fn5, (IMP) hk_fn6, (IMP) hk_fn7 };
@@ -1117,7 +1155,7 @@ static void hk_added(const struct mach_header* mh, intptr_t slide)
 		if (!m) continue;
 		hk[k].done = true;
 		hk[k].orig = method_setImplementation(m, hk_fns[k]);
-		fprintf(stderr, "simshim: hooked -[%s %s]\n", hk[k].cls, hk[k].sel);
+		shim_logf("simshim: hooked -[%s %s]\n", hk[k].cls, hk[k].sel);
 	}
 }
 __attribute__((constructor)) static void shim_in_init(void)
@@ -1149,10 +1187,10 @@ __attribute__((constructor)) static void shim_wb_init(void)
 	}
 	sem_unlink("wakeboard.is-running");   // left by a wakeboardd that crashed: its successor got EACCES and aborted
 	sem_t* s = sem_open("wakeboardd.first-boot", O_CREAT, 0644, 1);
-	if (s == SEM_FAILED) { fprintf(stderr, "simshim: wakeboardd.first-boot: %d\n", errno); return; }
+	if (s == SEM_FAILED) { shim_logf("simshim: wakeboardd.first-boot: %d\n", errno); return; }
 	sem_trywait(s);   // take the count if there is one, then give one back: exactly one either way
 	sem_post(s);
-	fprintf(stderr, "simshim: wakeboardd.first-boot given a count (no boot pulse)\n");
+	shim_logf("simshim: wakeboardd.first-boot given a count (no boot pulse)\n");
 	// EXPERIMENT (Platforms 2): the compositor's state machine goes to Run (7) only while its "run requested" byte is
 	// set (a layer asked for the display); otherwise it settles in Idle / DisplayOff and its real-time render context
 	// never starts, so no layer ever gets the frame pacing it waits for. The read of that byte (ldarb w23 at
@@ -1164,18 +1202,18 @@ __attribute__((constructor)) static void shim_wb_init(void)
 		const char* n = _dyld_get_image_name(i);
 		if (n && strlen(n) >= 23 && !strcmp(n + strlen(n) - 23, "/usr/libexec/wakeboardd")) { mh = _dyld_get_image_header(i); break; }
 	}
-	if (!mh) { fprintf(stderr, "simshim: wakeboardd image not found\n"); return; }
+	if (!mh) { shim_logf("simshim: wakeboardd image not found\n"); return; }
 	// and from Idle the target is 4 - display-on (DisplayOff, or Idle): mov w8, #4 at 0x10001a4a0 becomes #7 (Run)
 	uint32_t* insn = (uint32_t*)((uintptr_t)mh + (0x10001a4f4 - 0x100000000));
 	uint32_t* insn2 = (uint32_t*)((uintptr_t)mh + (0x10001a4a0 - 0x100000000));
-	if (*insn != 0x08dffd17u || *insn2 != 0x52800088u) { fprintf(stderr, "simshim: wakeboardd run check not found (%#x %#x)\n", *insn, *insn2); return; }
+	if (*insn != 0x08dffd17u || *insn2 != 0x52800088u) { shim_logf("simshim: wakeboardd run check not found (%#x %#x)\n", *insn, *insn2); return; }
 	uintptr_t page = (uintptr_t)insn2 & ~(uintptr_t)4095;
-	if (mprotect((void*)page, 8192, PROT_READ | PROT_WRITE) != 0) { fprintf(stderr, "simshim: mprotect %d\n", errno); return; }
+	if (mprotect((void*)page, 8192, PROT_READ | PROT_WRITE) != 0) { shim_logf("simshim: mprotect %d\n", errno); return; }
 	*insn = 0x52800037u;    // mov w23, #1
 	*insn2 = 0x528000e8u;   // mov w8, #7
 	mprotect((void*)page, 8192, PROT_READ | PROT_EXEC);
 	sys_icache_invalidate(insn2, 0x60);
-	fprintf(stderr, "simshim: wakeboardd always runs its compositor\n");
+	shim_logf("simshim: wakeboardd always runs its compositor\n");
 }
 
 // x86Sim Platforms 2 (visionOS): RealityKit's spatial audio. When its PHASE engine fails to start (here AudioToolbox's
@@ -1191,7 +1229,7 @@ static bool shim_re_noengine(id self)
 	static bool said;
 	if (!e && !said) {
 		said = true;
-		write(2, "simshim: RealityKit has no audio engine: audio occluders skipped\n", 65);
+		shim_log("simshim: RealityKit has no audio engine: audio occluders skipped\n", 65);
 	}
 	return e == nil;
 }
@@ -1246,22 +1284,22 @@ __attribute__((constructor)) static void shim_sfb_init(void)
 		size_t l = n ? strlen(n) : 0;
 		if (l >= 19 && !strcmp(n + l - 19, "/SurfBoardFramework")) { mh = _dyld_get_image_header(i); break; }
 	}
-	if (!mh) { fprintf(stderr, "simshim: SurfBoardFramework not loaded: headset blank kept\n"); return; }
+	if (!mh) { shim_logf("simshim: SurfBoardFramework not loaded: headset blank kept\n"); return; }
 	// and -[SFBDisplayController _queue_acquireUserPresentDisplayBlankAssertionIfNeeded] (direct too, 0x22ca34: cbz x0),
 	// which obscures the display while no user presence is detected
 	uint32_t* insn = (uint32_t*)((uintptr_t)mh + 0x22d278);
 	uint32_t* insn2 = (uint32_t*)((uintptr_t)mh + 0x22ca34);
 	if (*insn != 0xd10143ffu || *insn2 != 0xb40006c0u) {
-		fprintf(stderr, "simshim: SurfBoard headset blank not found (%#x %#x): kept\n", *insn, *insn2);
+		shim_logf("simshim: SurfBoard headset blank not found (%#x %#x): kept\n", *insn, *insn2);
 		return;
 	}
 	uintptr_t page = (uintptr_t)insn2 & ~(uintptr_t)4095;
-	if (mprotect((void*)page, 8192, PROT_READ | PROT_WRITE) != 0) { fprintf(stderr, "simshim: mprotect %d\n", errno); return; }
+	if (mprotect((void*)page, 8192, PROT_READ | PROT_WRITE) != 0) { shim_logf("simshim: mprotect %d\n", errno); return; }
 	*insn = 0xd65f03c0u;   // ret
 	*insn2 = 0xd65f03c0u;  // ret
 	mprotect((void*)page, 8192, PROT_READ | PROT_EXEC);
 	sys_icache_invalidate(insn2, 0x848);
-	fprintf(stderr, "simshim: SurfBoard never blanks the headset (simulator display stays on)\n");
+	shim_logf("simshim: SurfBoard never blanks the headset (simulator display stays on)\n");
 }
 
 // x86Sim Platforms 2 (visionOS): a worn headset. SurfBoard counts a user as present from the headset's gaze or
@@ -1285,7 +1323,7 @@ static id shim_sfb_upm_init(id self, SEL sel, id headset, id queue)
 		return m;
 	SEL don = sel_registerName("headset:proximityPresenceDidChange:timestamp:");
 	Method dm = class_getInstanceMethod(object_getClass(m), don);
-	if (!dm) { write(2, "simshim: SFBUserPresenceMonitor has no proximity handler\n", 57); return m; }
+	if (!dm) { shim_log("simshim: SFBUserPresenceMonitor has no proximity handler\n", 57); return m; }
 	char t[16] = { 0 };
 	method_getArgumentType(dm, 4, t, sizeof t);
 	bool dbl = t[0] == 'd';
@@ -1294,7 +1332,7 @@ static id shim_sfb_upm_init(id self, SEL sel, id headset, id queue)
 			((void (*)(id, SEL, id, BOOL, double)) objc_msgSend)(m, don, headset, YES, (double) clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9);
 		else
 			((void (*)(id, SEL, id, BOOL, uint64_t)) objc_msgSend)(m, don, headset, YES, mach_absolute_time());
-		write(2, "simshim: simulated headset worn (proximity present)\n", 52);
+		shim_log("simshim: simulated headset worn (proximity present)\n", 52);
 	});
 	return m;
 }
@@ -1309,7 +1347,7 @@ static void shim_sfb_setlsc(id self, SEL sel, id lsc)
 		return;
 	id q = ((id (*)(id, SEL)) objc_msgSend)(self, sel_registerName("queue"));
 	Class rc = objc_getClass("SFBSUnlockRequest");
-	if (!q || !rc) { write(2, "simshim: no queue or SFBSUnlockRequest: no boot unlock\n", 55); return; }
+	if (!q || !rc) { shim_log("simshim: no queue or SFBSUnlockRequest: no boot unlock\n", 55); return; }
 	CFRetain((CFTypeRef) lsc);
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), (dispatch_queue_t) q, ^{
 		id req = ((id (*)(id, SEL, id)) objc_msgSend)(((id (*)(id, SEL)) objc_msgSend)((id) rc, sel_registerName("alloc")),
@@ -1318,7 +1356,7 @@ static void shim_sfb_setlsc(id self, SEL sel, id lsc)
 			^(id a, id b) {
 				char m[200];
 				int k = snprintf(m, sizeof m, "simshim: boot unlock finished (%p %p)\n", (void*) a, (void*) b);
-				write(2, m, k);
+				shim_log(m, k);
 			});
 		// then what a headset's transition to in use tells its observers: -[SFBDisplayController
 		// _observers_displayControllerDidUnblankHeadset:] (objc_direct: self in x0, the headset in x1). The headset
@@ -1332,11 +1370,11 @@ static void shim_sfb_setlsc(id self, SEL sel, id lsc)
 		}
 		Ivar hv = class_getInstanceVariable(object_getClass(self), "_headset");
 		uint32_t* fn = fh ? (uint32_t*)((uintptr_t)fh + 0x22d904) : NULL;
-		if (!fn || !hv || *fn != 0xaa1e03e2u) { write(2, "simshim: headset unblank not found\n", 35); return; }
+		if (!fn || !hv || *fn != 0xaa1e03e2u) { shim_log("simshim: headset unblank not found\n", 35); return; }
 		id hs = object_getIvar(self, hv);
 		((void (*)(id, id)) fn)(self, hs);
-		write(2, "simshim: display on (observers told)\n", 37);
-		write(2, "simshim: boot unlock requested\n", 31);
+		shim_log("simshim: display on (observers told)\n", 37);
+		shim_log("simshim: boot unlock requested\n", 31);
 	});
 }
 static void shim_sfb_presence_added(const struct mach_header* mh, intptr_t slide)
@@ -1357,7 +1395,7 @@ static void shim_sfb_presence_added(const struct mach_header* mh, intptr_t slide
 	Method sl = dc ? class_getInstanceMethod(dc, sel_registerName("setLockScreenController:")) : NULL;
 	if (sl)
 		shim_sfb_setlsc_orig = (void (*)(id, SEL, id)) method_setImplementation(sl, (IMP) shim_sfb_setlsc);
-	write(2, "simshim: hooked SurfBoard headset presence\n", 43);
+	shim_log("simshim: hooked SurfBoard headset presence\n", 43);
 }
 __attribute__((constructor)) static void shim_sfb_presence_init(void)
 {
@@ -1396,7 +1434,7 @@ static void shim_br_ready(id self, SEL sel, dispatch_queue_t q, void (^blk)(void
 	((void (*)(id, SEL, dispatch_queue_t, void (^)(void))) shim_br_ready_orig)(self, sel, q, once);
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), q, ^{
 		if (__sync_bool_compare_and_swap(fired, 0, 1)) {
-			write(2, "simshim: ButtonResolver not ready after 2 s (no button haptics hardware): ready block run\n", 90);
+			shim_log("simshim: ButtonResolver not ready after 2 s (no button haptics hardware): ready block run\n", 90);
 			b();
 		}
 	});
@@ -1446,7 +1484,7 @@ static void shim_owner_added(const struct mach_header* mh, intptr_t slide)
 		for (unsigned i = 0; i < n; i++)
 			if (method_getName(ms[i]) == sel) {
 				shim_owner_orig[k] = method_setImplementation(ms[i], imp[k]);
-				char b[96]; int l = snprintf(b, sizeof b, "simshim: hooked %s fileOwnerAccountName\n", cls[k]); write(2, b, l);
+				char b[96]; int l = snprintf(b, sizeof b, "simshim: hooked %s fileOwnerAccountName\n", cls[k]); shim_log(b, l);
 			}
 		free(ms);
 	}
@@ -1497,7 +1535,7 @@ static BOOL shim_rb_audio(id self, SEL sel, int k, uintptr_t ret)
 		return r;
 	static int n;
 	if (r && n++ < 20)
-		write(2, "simshim: RunningBoard suspends a background-audio app\n", 54);
+		shim_log("simshim: RunningBoard suspends a background-audio app\n", 54);
 	return NO;
 }
 __attribute__((noinline)) static BOOL shim_rb_audio0(id self, SEL sel) { return shim_rb_audio(self, sel, 0, (uintptr_t) __builtin_return_address(0)); }
@@ -1536,7 +1574,7 @@ static void shim_rb_added(const struct mach_header* mh, intptr_t slide)
 		return;
 	shim_rb_site = shim_rb_find_site(mh);
 	if (!shim_rb_site) {
-		write(2, "simshim: RunningBoard suspend site not found\n", 45);
+		shim_log("simshim: RunningBoard suspend site not found\n", 45);
 		return;
 	}
 	static const char* cls[2] = { "RBBundleProperties", "RBLSBundleProperties" };
@@ -1551,7 +1589,7 @@ static void shim_rb_added(const struct mach_header* mh, intptr_t slide)
 				shim_rb_audio_orig[k] = method_setImplementation(ms[i], imp[k]);
 		free(ms);
 	}
-	char b[96]; int l = snprintf(b, sizeof b, "simshim: RunningBoard suspend site +0x%lx\n", (unsigned long) (shim_rb_site - (uintptr_t) mh)); write(2, b, l);
+	char b[96]; int l = snprintf(b, sizeof b, "simshim: RunningBoard suspend site +0x%lx\n", (unsigned long) (shim_rb_site - (uintptr_t) mh)); shim_log(b, l);
 }
 __attribute__((constructor)) static void shim_rb_init(void)
 {
@@ -1576,7 +1614,7 @@ static void shim_xpc_connection_enable_sim2host_4sim(xpc_connection_t c)
 	static int logged;
 	if (getenv("X86SIM_SIMSHIM_XPC_LOG") && logged < 32) {
 		logged++;
-		fprintf(stderr, "simshim: enable_sim2host name=%s\n", name ? name : "(null)");
+		shim_logf("simshim: enable_sim2host name=%s\n", name ? name : "(null)");
 	}
 	if (!name || strncmp(name, "com.apple.metal.simulator", 25) == 0 || strcmp(name, "com.apple.IOSurface.Remote") == 0 ||
 	    strcmp(name, "com.apple.FileProvider.sim2host") == 0 || strcmp(name, "com.apple.CoreSimulator.NearbyInteraction") == 0 ||
@@ -1655,7 +1693,7 @@ __attribute__((constructor)) static void shim_app_stderr_init(void)
 static void shim_ax_load(void* ax)
 {
 	if (!dlopen((const char*) ax, RTLD_NOW | RTLD_LOCAL)) {
-		char b[512]; int k = snprintf(b, sizeof b, "simshim: simax: %s\n", dlerror() ?: "dlopen failed"); write(2, b, k);
+		char b[512]; int k = snprintf(b, sizeof b, "simshim: simax: %s\n", dlerror() ?: "dlopen failed"); shim_log(b, k);
 	}
 }
 
@@ -1745,7 +1783,7 @@ static void shim_applibs_load(void)
 		if (!dlopen(getenv(a->env), RTLD_NOW | RTLD_LOCAL)) {
 			char b[512];
 			int k = snprintf(b, sizeof b, "simshim: %s: %s\n", a->name, dlerror() ?: "dlopen failed");
-			write(2, b, k);
+			shim_log(b, k);
 		}
 	}
 }
@@ -1780,7 +1818,7 @@ static BOOL shim_rwi_listen(id self, SEL sel, const char* name)
 	unlink(path);
 	if (s < 0 || bind(s, (struct sockaddr*) &a, sizeof a) < 0 || listen(s, 16) < 0) {
 		k = snprintf(b, sizeof b, "simshim: webinspectord socket %s: %s\n", path, strerror(errno));
-		write(2, b, k);
+		shim_log(b, k);
 		if (s >= 0)
 			close(s);
 		return NO;
@@ -1789,7 +1827,7 @@ static BOOL shim_rwi_listen(id self, SEL sel, const char* name)
 	fcntl(s, F_SETFD, FD_CLOEXEC);
 	*(int*) ((char*) (void*) self + ivar_getOffset(iv)) = s;
 	k = snprintf(b, sizeof b, "simshim: webinspectord listens on %s (for %s)\n", path, name ? name : "?");
-	write(2, b, k);
+	shim_log(b, k);
 	return ((BOOL (*)(id, SEL)) objc_msgSend)(self, sel_registerName("_createListenDispatchSource"));
 }
 static void shim_rwi_added(const struct mach_header* mh, intptr_t slide)
@@ -1803,7 +1841,7 @@ static void shim_rwi_added(const struct mach_header* mh, intptr_t slide)
 		return;
 	done = true;
 	shim_rwi_listen_orig = (BOOL (*)(id, SEL, const char*)) method_setImplementation(m, (IMP) shim_rwi_listen);
-	write(2, "simshim: hooked _RWITCPServer _listenOnLaunchdProvidedSocket:\n", 62);
+	shim_log("simshim: hooked _RWITCPServer _listenOnLaunchdProvidedSocket:\n", 62);
 }
 __attribute__((constructor)) static void shim_rwi_init(void)
 {

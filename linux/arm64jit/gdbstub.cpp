@@ -796,7 +796,6 @@ void session(int fd) {
 
 void serve(int lfd) {
     g_non_darling_thread = true;
-    g_log_linux_path = true;
     for (;;) {
         int fd = accept4(lfd, nullptr, nullptr, SOCK_CLOEXEC);
         if (fd < 0) { if (errno == EINTR) continue; usleep(100000); continue; }

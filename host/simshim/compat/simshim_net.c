@@ -9,6 +9,7 @@
 //     <X86SIM_NET_DIR>/log/<bundle>-<pid>.conn.jsonl.
 // Every other process: the interposed connect / close / getaddrinfo test one flag and call through.
 #include "simshim_real.h"
+#include "simshim_log.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <arpa/inet.h>
 #include <dlfcn.h>
@@ -222,7 +223,7 @@ __attribute__((constructor)) static void shim_net_init(void) {
 	if (!start) {
 		char m[600];
 		int k = snprintf(m, sizeof m, "simshim: simnet: %s\n", h ? "no simnet_start" : (dlerror() ?: "dlopen failed"));
-		write(2, m, (size_t) k);
+		shim_log(m, (size_t) k);
 		return;
 	}
 	start(g_capfile, logpath, mocks, bundle);
