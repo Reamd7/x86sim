@@ -508,12 +508,12 @@ fn screenshot(a: &[String], ring_given: bool) -> Result<Done> {
     let a: Vec<String> = a.iter().filter(|x| !x.starts_with("--")).cloned().collect();
     let out = a.first().cloned().unwrap_or_else(|| format!("./x86sim-{}.png", stamp()));
     let div = a.get(1).map_or(Ok(1), |d| d.parse().ok().filter(|n| *n >= 1).with_context(|| format!("screenshot: the divisor must be a whole number from 1: {d}")))?;
-    // a two-screen phone open flat shows its inner panel: that one, upright as the hub shows it (unless the caller
-    // chose a ring)
+    // upright as the front app stands (and an open iPhone Duo's inner panel), unless the caller chose a ring
     let dev = instance::load(&devlife::configured_device());
+    let ui_rot = if ring_given { 0 } else { x86sim_core::ax::front_space(&dev).rot };
     let (src, rot) = match dev.inner.as_ref().filter(|_| !ring_given && dev.inner_active()) {
-        Some(d) => (d.ring.clone(), d.rotation),
-        None => ("ring".into(), 0),
+        Some(d) => (d.ring.clone(), (d.rotation + ui_rot) % 360),
+        None => ("ring".into(), ui_rot),
     };
     let shot = ctl::fb2png::shot(&src, std::path::Path::new(&out), div, rot, fresh.map(std::time::Duration::from_millis))?;
     if json {
