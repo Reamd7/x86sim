@@ -350,9 +350,9 @@ fn run(mut args: Vec<String>) -> Result<()> {
             let mut listing = String::new();
             let (png, w, h) = match (&target_opt, marks) {
                 (Some(t), _) => {
-                    let (p, w, h, e) = x86sim_core::marks::element_shot(&inst, t, div)?;
-                    listing = format!("{}\n", e.line((w as f64, h as f64)));
-                    (p, w, h)
+                    let s = x86sim_core::marks::element_shot(&inst, t, div)?;
+                    listing = format!("crop ({:.0},{:.0} {:.0}x{:.0} pt, {:.2}x)\n{}\n", s.crop[0], s.crop[1], s.crop[2], s.crop[3], s.scale, s.el.line(s.screen));
+                    (s.png, s.w, s.h)
                 }
                 (None, Some(m)) => {
                     let (p, w, h, n, snap) = x86sim_core::marks::marked(&inst, m, div, ocr)?;

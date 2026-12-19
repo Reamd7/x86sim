@@ -155,9 +155,34 @@ pub fn marked(inst: &Instance, m: Marks, div: u32, ocr: bool) -> Result<(Vec<u8>
     Ok((ax::png_rgb(&rgb, w, h)?, w as u32, h as u32, n, snap))
 }
 
+/// Result of [`element_shot`]: cropped PNG, pixel dimensions, crop rect in upright screen points `[x, y, w, h]`,
+/// pixels-per-point scale of the crop, full upright screen size in points, and the target element.
+pub struct ElementShot {
+    pub png: Vec<u8>,
+    pub w: u32,
+    pub h: u32,
+    pub crop: [f64; 4],
+    pub scale: f64,
+    pub screen: (f64, f64),
+    pub el: El,
+}
+
+fn crop_rect(frame: [f64; 4], screen: (f64, f64), w: usize, h: usize) -> (usize, usize, usize, usize, [f64; 4], f64) {
+    let f = w as f64 / screen.0.max(1.0);
+    let [x, y, ew, eh] = frame;
+    let mx = (ew / 4.0).clamp(12.0, 60.0);
+    let my = (eh / 4.0).clamp(12.0, 60.0);
+    let x0 = (((x - mx) * f).floor().max(0.0) as usize).min(w.saturating_sub(1));
+    let y0 = (((y - my) * f).floor().max(0.0) as usize).min(h.saturating_sub(1));
+    let x1 = (((x + ew + mx) * f).ceil() as usize).clamp(x0 + 1, w);
+    let y1 = (((y + eh + my) * f).ceil() as usize).clamp(y0 + 1, h);
+    let crop = [x0 as f64 / f, y0 as f64 / f, (x1 - x0) as f64 / f, (y1 - y0) as f64 / f];
+    (x0, y0, x1, y1, crop, f)
+}
+
 /// A screenshot of one element (ref, id:, text: as tap finds it), cropped to its frame and a margin of a quarter of
-/// its size (at least 12 points, at most 60). Answers the PNG, its size and the element.
-pub fn element_shot(inst: &Instance, target: &str, div: u32) -> Result<(Vec<u8>, u32, u32, El)> {
+/// its size (at least 12 points, at most 60). Answers the PNG, its size, crop geometry in points, and the element.
+pub fn element_shot(inst: &Instance, target: &str, div: u32) -> Result<ElementShot> {
     if matches!(ax::parse_target(target), ax::Target::Point(..)) {
         bail!("target: an element (@ref, id:..., or its text), not a point");
     }
@@ -166,20 +191,13 @@ pub fn element_shot(inst: &Instance, target: &str, div: u32) -> Result<(Vec<u8>,
         bail!("@{} is scrolled out of view (scroll_to it first)", e.r);
     }
     let (rgb, w, h, _) = ax::upright_frame(inst, snap.rot, div)?;
-    let f = w as f64 / snap.screen.0.max(1.0);
-    let [x, y, ew, eh] = e.frame;
-    let mx = (ew / 4.0).clamp(12.0, 60.0);
-    let my = (eh / 4.0).clamp(12.0, 60.0);
-    let x0 = (((x - mx) * f).floor().max(0.0) as usize).min(w.saturating_sub(1));
-    let y0 = (((y - my) * f).floor().max(0.0) as usize).min(h.saturating_sub(1));
-    let x1 = (((x + ew + mx) * f).ceil() as usize).clamp(x0 + 1, w);
-    let y1 = (((y + eh + my) * f).ceil() as usize).clamp(y0 + 1, h);
+    let (x0, y0, x1, y1, crop, scale) = crop_rect(e.frame, snap.screen, w, h);
     let (cw, ch) = (x1 - x0, y1 - y0);
     let mut out = Vec::with_capacity(cw * ch * 3);
     for row in y0..y1 {
         out.extend_from_slice(&rgb[(row * w + x0) * 3..(row * w + x1) * 3]);
     }
-    Ok((ax::png_rgb(&out, cw, ch)?, cw as u32, ch as u32, e))
+    Ok(ElementShot { png: ax::png_rgb(&out, cw, ch)?, w: cw as u32, h: ch as u32, crop, scale, screen: snap.screen, el: e })
 }
 
 #[cfg(test)]
@@ -188,6 +206,15 @@ mod tests {
 
     fn el(r: &str, role: &str, frame: [f64; 4]) -> El {
         El { r: r.into(), role: role.into(), frame, layer: "app".into(), enabled: true, ..Default::default() }
+    }
+
+    #[test]
+    fn crop_rect_reports_origin_size_and_scale() {
+        let (x0, y0, x1, y1, crop, scale) = crop_rect([100.0, 200.0, 80.0, 40.0], (400.0, 800.0), 800, 1600);
+        assert_eq!(scale, 2.0);
+        // margins: mx = (80/4).clamp(12,60) = 20, my = (40/4).clamp(12,60) = 12
+        assert_eq!((x0, y0, x1, y1), (160, 376, 400, 504));
+        assert_eq!(crop, [80.0, 188.0, 120.0, 64.0]);
     }
 
     #[test]

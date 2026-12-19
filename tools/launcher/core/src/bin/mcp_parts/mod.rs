@@ -885,8 +885,24 @@ fn call_json(name: &str, a: &Value) -> anyhow::Result<Answer> {
             });
             let note = note.unwrap_or_default();
             if let Some(t) = target {
-                let (png, w, h, e) = x86sim_core::marks::element_shot(&inst, t, div)?;
-                return save(&png, format!("{} @{} {} {}, {w}x{h} px{note}", inst.name, e.r, e.role, e.label.as_deref().unwrap_or("")));
+                let s = x86sim_core::marks::element_shot(&inst, t, div)?;
+                return save(
+                    &s.png,
+                    format!(
+                        "{} @{} {} {}, {}x{} px, crop ({:.0},{:.0} {:.0}x{:.0} pt, {:.2}x){note}",
+                        inst.name,
+                        s.el.r,
+                        s.el.role,
+                        s.el.label.as_deref().unwrap_or(""),
+                        s.w,
+                        s.h,
+                        s.crop[0],
+                        s.crop[1],
+                        s.crop[2],
+                        s.crop[3],
+                        s.scale
+                    ),
+                );
             }
             if let Some(m) = marks {
                 let (png, w, h, n, snap) = x86sim_core::marks::marked(&inst, m, div, a["ocr"].as_bool().unwrap_or(false))?;
