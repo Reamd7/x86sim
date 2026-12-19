@@ -126,6 +126,8 @@ pub const TOOLS: &[Tool] = &[
     // /usr/bin/what for swbuild (bound there by swbuild-events: Swift Build reads coremlc's version with it)
     Tool { name: "what", places: &[], run: super::what::run },
     Tool { name: "xcstringstool", places: &[Place::SdkPlatforms], run: super::xcstrings::run },
+    // Swift Build's "Generate AppExtension plist" for ExtensionKit extensions (Xcode's Developer/usr/bin/exutil)
+    Tool { name: "exutil", places: &[Place::SdkDeveloper], run: super::exutil::run },
 ];
 
 /// sweetpad's `tool` run on `argv` (input ours refuses, `note` said why), when Swift Build is installed: its exit status
