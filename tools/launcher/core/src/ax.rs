@@ -2501,6 +2501,9 @@ fn type_in_app(inst: &Instance, req: &Value) -> Result<Value> {
     }
 }
 
+/// Valid key names accepted by [`key_named`], for error messages
+pub const KEY_NAMES: &str = "return/enter, escape/esc, delete/backspace, forwarddelete, tab, space, left/right/up/down (or arrowleft/arrowright/arrowup/arrowdown), home, end, pageup, pagedown, a single US character, or a HID usage number (e.g. 0x28)";
+
 /// A named key (return, tab, escape, delete, space, up/down/left/right, home/end/pageup/pagedown) or a usage number
 pub fn key_named(name: &str) -> Option<u32> {
     let n = name.to_lowercase();
@@ -2510,15 +2513,15 @@ pub fn key_named(name: &str) -> Option<u32> {
         "delete" | "backspace" => 0x2a,
         "tab" => 0x2b,
         "space" => 0x2c,
-        "right" => 0x4f,
-        "left" => 0x50,
-        "down" => 0x51,
-        "up" => 0x52,
+        "right" | "arrowright" => 0x4f,
+        "left" | "arrowleft" => 0x50,
+        "down" | "arrowdown" => 0x51,
+        "up" | "arrowup" => 0x52,
         "home" => 0x4a,
         "end" => 0x4d,
-        "pageup" => 0x4b,
-        "pagedown" => 0x4e,
-        "forwarddelete" => 0x4c,
+        "pageup" | "page_up" | "page-up" => 0x4b,
+        "pagedown" | "page_down" | "page-down" => 0x4e,
+        "forwarddelete" | "forward_delete" | "forward-delete" => 0x4c,
         _ => {
             if n.chars().count() == 1 {
                 return crate::keymap::us_stroke(n.chars().next()?).map(|k| k.usage);
@@ -2526,6 +2529,23 @@ pub fn key_named(name: &str) -> Option<u32> {
             return n.strip_prefix("0x").map(|h| u32::from_str_radix(h, 16).ok()).unwrap_or_else(|| n.parse().ok());
         }
     })
+}
+
+fn parse_key_combo(combo: &str) -> Result<(Vec<u32>, u32)> {
+    let parts: Vec<&str> = combo.split('+').collect();
+    let (mods, k) = parts.split_at(parts.len() - 1);
+    let mut mu = Vec::new();
+    for m in mods {
+        mu.push(match m.to_lowercase().as_str() {
+            "cmd" | "command" | "meta" => 0xe3,
+            "shift" => 0xe1,
+            "ctrl" | "control" => 0xe0,
+            "alt" | "option" | "opt" => 0xe2,
+            o => bail!("unknown modifier {o} (cmd shift ctrl alt)"),
+        });
+    }
+    let u = key_named(k[0]).ok_or_else(|| anyhow!("unknown key {:?} (valid: {KEY_NAMES})", k[0]))?;
+    Ok((mu, u))
 }
 
 /// What `key` does with its key: press it (held `hold_ms`, then let go), or only hold it down / let it up (a game
@@ -2557,19 +2577,7 @@ impl KeyAction {
 /// A key press with modifiers ("cmd+a", "shift+tab", "return"); held down or let up alone with `KeyAction`
 pub fn key(inst: &Instance, combo: &str, action: KeyAction, after: After) -> Result<Outcome> {
     let before = last(inst);
-    let parts: Vec<&str> = combo.split('+').collect();
-    let (mods, k) = parts.split_at(parts.len() - 1);
-    let mut mu = Vec::new();
-    for m in mods {
-        mu.push(match m.to_lowercase().as_str() {
-            "cmd" | "command" | "meta" => 0xe3,
-            "shift" => 0xe1,
-            "ctrl" | "control" => 0xe0,
-            "alt" | "option" | "opt" => 0xe2,
-            o => bail!("unknown modifier {o} (cmd shift ctrl alt)"),
-        });
-    }
-    let u = key_named(k[0]).ok_or_else(|| anyhow!("unknown key {:?}", k[0]))?;
+    let (mu, u) = parse_key_combo(combo)?;
     let mut h = Hid::new(&inst.sock);
     if action != KeyAction::Up {
         for m in &mu {
@@ -3784,6 +3792,19 @@ mod tests {
     fn keys() {
         assert_eq!(key_named("return"), Some(0x28));
         assert_eq!(key_named("0x2a"), Some(0x2a));
+        assert_eq!(key_named("ArrowLeft"), Some(0x50));
+        assert_eq!(key_named("ArrowRight"), Some(0x4f));
+        assert_eq!(key_named("ArrowUp"), Some(0x52));
+        assert_eq!(key_named("ArrowDown"), Some(0x51));
+        assert_eq!(key_named("PageUp"), Some(0x4b));
+        assert_eq!(key_named("PageDown"), Some(0x4e));
+        assert_eq!(key_named("page-up"), Some(0x4b));
+        assert_eq!(key_named("page_down"), Some(0x4e));
+        assert_eq!(key_named("Delete"), Some(0x2a));
+        assert_eq!(key_named("ForwardDelete"), Some(0x4c));
+        assert_eq!(key_named("forward-delete"), Some(0x4c));
+        let err = parse_key_combo("cmd+NotAKey").unwrap_err().to_string();
+        assert!(err.contains("unknown key \"NotAKey\"") && err.contains("arrowleft") && err.contains("return/enter"), "{err}");
     }
 
     #[test]

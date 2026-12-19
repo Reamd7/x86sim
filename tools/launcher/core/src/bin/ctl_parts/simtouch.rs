@@ -148,7 +148,7 @@ fn run(a: &[String]) -> Result<i32> {
         "key" => {
             // a usage (page 7: 0x28 = return) or a name
             let k = a.get(1).context("key: which one")?;
-            let u = x86sim_core::ax::key_named(k).with_context(|| format!("key: {k:?} is no key name or usage"))?;
+            let u = x86sim_core::ax::key_named(k).with_context(|| format!("key: {k:?} is no key name or usage (valid: {})", x86sim_core::ax::KEY_NAMES))?;
             hd.key(true, u);
             hd.key(false, u);
         }
