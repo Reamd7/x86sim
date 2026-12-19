@@ -374,15 +374,21 @@ pub fn control_el(inst: &Instance, target: &str) -> Result<El> {
     bail!("{target:?} is out of view and scrolling {dir} did not bring it in")
 }
 
-/// The top of the software keyboard on screen (its keys' and suggestion bar's), when it is up
+/// The top of the software keyboard (or iPadOS shortcut bar) on screen, when visible
 fn keyboard_top(s: &Snapshot) -> Option<f64> {
-    if !ax::software_keyboard_up(s) {
+    if ax::software_keyboard_state(s) == ax::SoftwareKeyboard::Hidden {
         return None;
     }
-    let keys = s.elements.iter().filter(|e| e.role == "key").map(|e| e.frame[1]).fold(f64::MAX, f64::min);
-    let win = s.elements.iter().filter(|e| e.window.contains("Keyboard")).map(|e| e.frame[1]).fold(f64::MAX, f64::min);
-    // the suggestion bar above the keys is not always listed: count it in
-    Some(win.min(keys - 50.0))
+    let keys = s.elements.iter().filter(|e| e.role == "key" && !e.offscreen).map(|e| e.frame[1]).fold(f64::MAX, f64::min);
+    let win = s
+        .elements
+        .iter()
+        .filter(|e| !e.offscreen && (e.window.contains("Keyboard") || e.app == "com.apple.InputUI"))
+        .map(|e| e.frame[1])
+        .fold(f64::MAX, f64::min);
+    // the suggestion bar above the keys is not always listed: count it in when keys are present
+    let top = if keys < f64::MAX { win.min(keys - 50.0) } else { win };
+    (top < f64::MAX).then_some(top)
 }
 
 /// An element under the software keyboard (a button below a form, a field low on the page) is scrolled up clear of
