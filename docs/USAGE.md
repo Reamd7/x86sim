@@ -127,7 +127,7 @@ x86sim erase work                             # back to new; clone work work2 co
 x86sim pair my-watch work                     # as simctl pair (prints the pair); unpair, pair_activate, list pairs
 x86sim pair_set PAIR --together off           # start / stop the pair's devices apart (default: together)
 
-x86sim tap 200 400                            # also: swipe, pinch, type, key, home, lock, crown
+x86sim tap "200,400"                          # upright screen points (swipe "X1,Y1" "X2,Y2"); plain numbers = unrotated device pixels
 x86sim --phone work snapshot                  # the screen as text (AGENT-TOOLS.md); --phone on any command
 x86sim --phone work wait still 5              # until the screen stops moving (a caret or spinner aside), at most 5 s
 x86sim biometric match --wait 5               # Face ID: wait for the app's prompt, then a matching face

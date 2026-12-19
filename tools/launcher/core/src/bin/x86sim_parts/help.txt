@@ -90,8 +90,9 @@ Agents (read the screen as text, act on elements; same core as the MCP server's 
   find TARGET          what a target matches. TARGET: @e3 | id:IDENTIFIER | "label text" | ROLE:text (icon:Siri,
                        button:Save, control:Siri: anything that acts) | X Y (points)
   tap TARGET | long-press TARGET [--ms N]
-                       touch an element (scrolled into view first if needed); answers with the screen after it settled
-                       (--after diff|none). tap X Y with two numbers stays device pixels (below)
+                       touch an element or upright screen point ("X,Y" / "X Y", in snapshot points, following
+                       orientation; elements scrolled into view first); answers with the screen after it settled
+                       (--after diff|none). tap X Y with two plain numbers is unrotated framebuffer device pixels (below)
   type TEXT [--into TARGET] [--clear] [--submit] [--keys]
                        into the focused field as the software keyboard does (any characters); --submit and a newline in
                        TEXT press the Return key (submits a field or web form, a new line in a text view); --keys: key presses;
@@ -106,7 +107,10 @@ Agents (read the screen as text, act on elements; same core as the MCP server's 
                        to VALUE as a touch would (the app hears it); no VALUE: the control and the values it takes
   key NAME|COMBO       return tab escape delete up down ... or cmd+a, shift+tab (a number: a HID usage); --ms N
                        holds it N ms, --down holds it until key NAME --up
-  scroll up|down|left|right [SCREENS] [--at TARGET] | scroll-to TARGET [--dir D] | swipe up|down|left|right|home|back
+  scroll up|down|left|right [SCREENS] [--at TARGET] | scroll-to TARGET [--dir D]
+  swipe up|down|left|right|home|back | swipe "X1,Y1" "X2,Y2" [MS]
+                       swipe by direction or between upright screen points (following orientation; plain numbers below
+                       are unrotated framebuffer device pixels)
   wait-for TARGET [--gone] [--timeout S] [--value V ...]
                        until it shows (or goes); wakes on new frames; with expect's conditions: until they hold
   expect TARGET [--gone] [--label L] [--value V] [--contains T] [--enabled|--disabled] [--selected|--unselected]
@@ -145,6 +149,8 @@ Display and input
                        element outlined with its @ref (actionable: controls and [ocr] text only); or one element cropped
                        with a margin
   tap X Y | swipe X1 Y1 X2 Y2 [ms] | pinch CX CY R1 R2 [ms] | pan2 X1 Y1 X2 Y2 [ms]
+                       unrotated portrait framebuffer device pixels (for upright snapshot points use tap "X,Y" or
+                       swipe "X1,Y1" "X2,Y2" above)
   type TEXT | key USAGE | home | lock | openurl URL | app BUNDLEID | dismiss [rounds] | raw LINE...
   crown DELTA [steps]  Apple Watch / Vision Pro: turn the Digital Crown
   button NAME [ms]     a hardware button as Apple's simulator presses it: home lock side volup voldown siri action

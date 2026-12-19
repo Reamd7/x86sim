@@ -118,9 +118,11 @@ x86sim --phone ram2 snapshot --ocr            # also the text no element says, r
 x86sim --phone ram2 screenshot marked.png --marks actionable
 ```
 
-On the command line, `tap X Y` and `swipe X1 Y1 X2 Y2` with plain numbers are device pixels, as before; targets
-(refs, `id:`, text) are the way to use a snapshot's points. `find TARGET` shows what a target would match without
-acting. [skills/x86sim/SKILL.md](../skills/x86sim/SKILL.md) puts it together for coding agents.
+On the command line, `tap "X,Y"` and `swipe "X1,Y1" "X2,Y2" [MS]` (quoted coordinate pairs, like `drag`) take
+**upright screen points** matching `snapshot` and following landscape orientation. Plain-number `tap X Y` and
+`swipe X1 Y1 X2 Y2` are **unrotated portrait framebuffer device pixels** (raw `simtouch` panel coordinates, which do
+not rotate in landscape); prefer refs, `id:`, text, or quoted `"X,Y"` points. `find TARGET` shows what a target would
+match without acting. [skills/x86sim/SKILL.md](../skills/x86sim/SKILL.md) puts it together for coding agents.
 
 Snapshots come from host/simax, a reader loaded into every process that has UIKit
 ([docs/protocols/SIMAX.md](protocols/SIMAX.md)). On an iPhone 17, a snapshot that has settled takes about 10 ms in
