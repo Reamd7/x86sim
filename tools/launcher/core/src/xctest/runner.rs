@@ -2131,6 +2131,19 @@ impl<'c> Runner<'c> {
             s.error = Some(e);
             return Ok(s);
         }
+        // If `x86sim test` runs right after `x86sim start`, wait for the booting phone to reach its home screen instead
+        // of failing immediately in `simctl install` with "Unable to lookup in current state: Shutdown".
+        let inst = crate::instance::load(&self.dev);
+        let mut mon = crate::instance::Monitor::default();
+        if let Some(s) = mon.poll_boot(&inst) {
+            if s.phase == crate::instance::Phase::Starting || (s.phase == crate::instance::Phase::Running && !s.home) || crate::bootwatch::restarted_recently(&self.dev) {
+                let wait_s = std::env::var("X86SIM_BOOT_TIMEOUT").ok().and_then(|v| v.parse::<f64>().ok()).map(|s| s.max(1.0) as u64).unwrap_or(300);
+                self.say(&format!("x86sim test: waiting for {} to finish booting...", self.phone));
+                crate::pool::wait_home(&inst.id, wait_s, &mut |m| self.say(m))?;
+            } else if s.phase == crate::instance::Phase::Off {
+                anyhow::bail!("{} is not booted (start it with `x86sim start {}`)", self.phone, self.phone);
+            }
+        }
         self.captures = self.a.capture_on_failure.as_deref().and_then(|d| Captures::new(d, &self.dev, &self.phone)).map(Mutex::new);
         // (VoiceOver automation is testmanagerd's: UI tests only)
         let ui = targets.iter().any(|t| t.kind() == "ui");

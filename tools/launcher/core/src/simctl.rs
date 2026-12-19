@@ -1048,10 +1048,12 @@ pub fn spawn(dev: &Dev, prog: &str, args: &[String], env: &Map<String, Value>, t
 
 /// simctl's answer for a command that needs the device booted, when it is not: SimError 405, exit 149
 pub fn need_booted(dev: &Dev) -> Result<()> {
-    if crate::devlife::running(&crate::devlife::realpath(&dev.dir)) {
+    let real = crate::devlife::realpath(&dev.dir);
+    if crate::devlife::running(&real) {
         return Ok(());
     }
-    Err(sim_error("com.apple.CoreSimulator.SimError", 405, &["Unable to lookup in current state: Shutdown"], None))
+    let state = if crate::boot::booting(&real) { "Booting" } else { "Shutdown" };
+    Err(sim_error("com.apple.CoreSimulator.SimError", 405, &[&format!("Unable to lookup in current state: {state}")], None))
 }
 
 /// A value as Foundation's -[NSDictionary description] prints it (simctl appinfo / listapps / monitor): old-style
