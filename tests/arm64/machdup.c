@@ -7,14 +7,21 @@
 // _dispatch_mach_msg_send ("Voucher port corruption").
 // Here threads wait on one kqueue for one EV_DISPATCH knote, as libdispatch's mach channels do, read each message
 // after a pause (as a workqueue thread reads it after the manager handed the event over) and enable the knote again;
-// another thread sends numbered messages. Each must be seen exactly once. Each message also carries one of a few
-// vouchers (COPY_SEND), received with MACH_RCV_VOUCHER and deallocated once per message handled, as libdispatch does:
-// a message handled twice takes a reference the test still holds, and its next send with that voucher fails with
-// MACH_SEND_INVALID_VOUCHER (libdispatch's "Voucher port corruption").
-// On a Mac (no buffer: the message stays queued, MACH_RCV_TOO_LARGE) the receiver takes it with mach_msg; also a pass.
+// another thread sends numbered messages, in pairs: the second arrives a random moment after the first, while the
+// thread that got the first returns it (with messages already queued, Darling's server leaves the next one for the
+// thread to ask for, and nothing went wrong). 256 idle knotes on the same kqueue, as a process with many mach channels
+// has, make that moment longer: Darling walks them all as a thread stops waiting. Each message must be seen exactly
+// once. Each also carries one of a few vouchers (COPY_SEND), received with MACH_RCV_VOUCHER and deallocated once per
+// message handled, as libdispatch does: a message handled twice takes a reference the test still holds, and its next
+// send with that voucher fails with MACH_SEND_INVALID_VOUCHER (libdispatch's "Voucher port corruption").
+// Mode "own": the knote has a receive buffer of its own (ext[0], ext[1]), which held one message the same way.
+// Before the fix this failed within the first few dozen messages, on an idle host too; after, 0 of tens of thousands.
+// On a Mac (no buffer: the message stays queued, MACH_RCV_TOO_LARGE; own buffer: received there at delivery) the
+// receiver gets each message once; also a pass.
 // Prints "machdup: ok (...)" and exits 0; a message seen twice or lost, or a lost voucher reference, prints "BAD" and
 // exits 1.
-// Built on Linux like the other probes (build/mac-build-arm64-tests.sh); run: tests/arm64/run.sh machdup.sim [secs]
+// Built on Linux like the other probes (build/mac-build-arm64-tests.sh); run by hand (CI runs no guest Darling tests):
+// tests/arm64/run.sh machdup.sim [secs [readers [knote|own [idle knotes]]]]
 #include <errno.h>
 #include <mach/mach.h>
 #include <pthread.h>
@@ -33,7 +40,7 @@ struct rmsg { struct msg m; mach_msg_max_trailer_t t; };
 static mach_port_t port;
 static int kq;
 static atomic_int stop, bad;
-static atomic_long sent, received, too_large, duplicates, invalid_vouchers;
+static atomic_long too_large, duplicates, invalid_vouchers;
 static _Atomic unsigned char seen[NMSG];
 
 #define BAD(...) do { if (atomic_fetch_add(&bad, 1) < 10) { printf("BAD: " __VA_ARGS__); printf("\n"); fflush(stdout); } } while (0)
@@ -74,16 +81,28 @@ static void drop_voucher(const mach_msg_header_t *h, const char *how)
 		BAD("%s: mach_port_deallocate(voucher 0x%x): %s (0x%x)", how, h->msgh_voucher_port, mach_error_string(kr), kr);
 }
 
-// each round sends this many messages to a new port, while its readers start waiting: the knote's first events come
-// as its readers' waits arm it, when Darling went wrong most often
+// each round sends this many messages to a new port, while its readers start waiting
 #define ROUND_MSGS 200
 static uint32_t round_base;
 
+static atomic_long sent, received;
+
+// Messages come in pairs, each pair when the port is empty and the readers wait: the first is received for a waiting
+// thread, the second arrives a moment later (a random spin), while that thread stops waiting and returns the first.
+// Darling went wrong only then: with messages queued the server leaves the next one for the thread to ask for.
 static void *sender(void *arg)
 {
-	(void)arg;
+	unsigned seed = (unsigned)(uintptr_t)arg;
 	uint32_t seq = round_base;
 	while (!atomic_load(&stop) && seq < round_base + ROUND_MSGS && seq < NMSG) {
+		if ((seq & 1) == 0) {
+			// the previous pair handled (or 100 ms)
+			for (int w = 0; w < 100000 && atomic_load(&received) < atomic_load(&sent) && !atomic_load(&stop); w++)
+				usleep(1);
+		} else {
+			for (volatile unsigned k = rand_r(&seed) % 20000; k > 0; k--)
+				;
+		}
 		struct msg m;
 		memset(&m, 0, sizeof m);
 		mach_voucher_t kv = vouchers[seq % NVOUCHERS];
@@ -132,10 +151,17 @@ static void take(const mach_msg_header_t *h, const char *how)
 	atomic_fetch_add(&received, 1);
 }
 
+// "own" mode: the knote has a receive buffer of its own (ext[0], ext[1]), as a caller may register; the server
+// receives into it, and it holds one message just as the knote's buffer does
+static struct rmsg own_buffer;
+static int own_mode;
+static uint64_t hot_ext0, hot_ext1;
+
 static void enable(void)
 {
 	struct kevent64_s ev;
-	EV_SET64(&ev, port, EVFILT_MACHPORT, EV_ENABLE | EV_DISPATCH, MACH_RCV_MSG | MACH_RCV_VOUCHER, 0, 1, 0, 0);
+	EV_SET64(&ev, port, EVFILT_MACHPORT, EV_ENABLE | EV_DISPATCH, MACH_RCV_MSG | MACH_RCV_VOUCHER, 0, 1, hot_ext0,
+		hot_ext1);
 	if (kevent64(kq, &ev, 1, NULL, 0, 0, NULL) != 0)
 		BAD("kevent64 EV_ENABLE: %s", strerror(errno));
 }
@@ -182,33 +208,54 @@ static void *reader(void *arg)
 int main(int argc, char **argv)
 {
 	int secs = argc > 1 ? atoi(argv[1]) : 10;
-	int nreaders = argc > 2 ? atoi(argv[2]) : 4;
+	int nreaders = argc > 2 ? atoi(argv[2]) : 8;
+	own_mode = argc > 3 && !strcmp(argv[3], "own");
+	int nidle = argc > 4 ? atoi(argv[4]) : 256;
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	for (int i = 0; i < NVOUCHERS; i++)
 		vouchers[i] = make_voucher(0x765000 + i);
 	pthread_t r[16], s;
 	if (nreaders > 16)
 		nreaders = 16;
+	if (own_mode) {
+		hot_ext0 = (uint64_t)(uintptr_t)&own_buffer;
+		hot_ext1 = sizeof own_buffer;
+	}
+
+	// idle knotes on the same kqueue, as a process with many mach channels has: Darling walks them all when a thread
+	// stops waiting, between giving the busy knote to another waiter and copying its own event out (the window)
+	kq = kqueue();
+	for (int i = 0; i < nidle; i++) {
+		mach_port_t idle = MACH_PORT_NULL;
+		mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &idle);
+		struct kevent64_s ev;
+		EV_SET64(&ev, idle, EVFILT_MACHPORT, EV_ADD | EV_ENABLE | EV_DISPATCH, MACH_RCV_MSG | MACH_RCV_VOUCHER, 0, 2, 0, 0);
+		if (kevent64(kq, &ev, 1, NULL, 0, 0, NULL) != 0) {
+			printf("machdup: kevent64 EV_ADD (idle %d): %s\n", i, strerror(errno));
+			return 1;
+		}
+	}
 
 	struct timespec t0, t;
 	clock_gettime(CLOCK_MONOTONIC, &t0);
 	int rounds = 0;
 	do {
-		// a new port and kqueue; the readers start waiting while the messages come
+		// a new port and knote (the newest, so Darling looks at it first); the readers start waiting as the messages
+		// come
 		mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port);
 		mach_port_limits_t l = { .mpl_qlimit = MACH_PORT_QLIMIT_LARGE };
 		mach_port_set_attributes(mach_task_self(), port, MACH_PORT_LIMITS_INFO, (mach_port_info_t)&l,
 			MACH_PORT_LIMITS_INFO_COUNT);
-		kq = kqueue();
 		struct kevent64_s ev;
-		EV_SET64(&ev, port, EVFILT_MACHPORT, EV_ADD | EV_ENABLE | EV_DISPATCH, MACH_RCV_MSG | MACH_RCV_VOUCHER, 0, 1, 0, 0);
+		EV_SET64(&ev, port, EVFILT_MACHPORT, EV_ADD | EV_ENABLE | EV_DISPATCH, MACH_RCV_MSG | MACH_RCV_VOUCHER, 0, 1,
+			hot_ext0, hot_ext1);
 		if (kevent64(kq, &ev, 1, NULL, 0, 0, NULL) != 0) {
 			printf("machdup: kevent64 EV_ADD: %s\n", strerror(errno));
 			return 1;
 		}
 		atomic_store(&stop, 0);
 		long before = atomic_load(&received);
-		pthread_create(&s, NULL, sender, NULL);
+		pthread_create(&s, NULL, sender, (void *)(uintptr_t)(rounds + 1));
 		for (int i = 0; i < nreaders; i++)
 			pthread_create(&r[i], NULL, reader, (void *)(uintptr_t)(rounds * 16 + i + 1));
 		pthread_join(s, NULL);
@@ -224,7 +271,8 @@ int main(int argc, char **argv)
 		while (mach_msg(&rm.m.h, MACH_RCV_MSG | MACH_RCV_VOUCHER | MACH_RCV_TIMEOUT, 0, sizeof rm, port, 0,
 				MACH_PORT_NULL) == MACH_MSG_SUCCESS)
 			take(&rm.m.h, "drain");
-		close(kq);
+		EV_SET64(&ev, port, EVFILT_MACHPORT, EV_DELETE, 0, 0, 1, 0, 0);
+		kevent64(kq, &ev, 1, NULL, 0, 0, NULL);
 		mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_RECEIVE, -1);
 		round_base += (uint32_t)round_sent;
 		rounds++;
@@ -245,8 +293,10 @@ int main(int argc, char **argv)
 			BAD("voucher 0x%x: %u send references (%s), expected 1", vouchers[i], refs, mach_error_string(kr));
 	}
 
-	printf("machdup: %s (%d secs, %d rounds, %d readers: %ld sent, %ld handled, %ld through MACH_RCV_TOO_LARGE, %ld twice, "
-		"%ld lost, %ld sends refused with MACH_SEND_INVALID_VOUCHER)\n", atomic_load(&bad) ? "BAD" : "ok", secs, rounds,
+	close(kq);
+	printf("machdup: %s (%d secs, %s buffer, %d idle knotes, %d rounds, %d readers: %ld sent, %ld handled, %ld through MACH_RCV_TOO_LARGE, %ld twice, "
+		"%ld lost, %ld sends refused with MACH_SEND_INVALID_VOUCHER)\n", atomic_load(&bad) ? "BAD" : "ok", secs,
+		own_mode ? "own" : "no", nidle, rounds,
 		nreaders,
 		atomic_load(&sent), atomic_load(&received), atomic_load(&too_large), atomic_load(&duplicates), lost,
 		atomic_load(&invalid_vouchers));

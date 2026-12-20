@@ -51,7 +51,7 @@ $SIM -Wall -o "$O/memshare.sim" "$S/memshare.c"
 $SIM -Wall -o "$O/ringshare.sim" "$S/ringshare.c"
 # GitHub issue #375: the message of a deleted mach port knote's last event is still readable by its receiver
 $SIM -Wall -o "$O/machlate.sim" "$S/machlate.c"
-# GitHub issue #765: a mach port knote without a buffer of its own, waited on by several threads: each message once, with
+# GitHub issue #765: a mach port knote (without a buffer, or with its own) waited on by several threads: each message once, with
 # its voucher (a message handled twice cost metalhostd a voucher reference: "Voucher port corruption")
 $SIM -Wall -o "$O/machdup.sim" "$S/machdup.c"
 # and a null-dereference handler that edits the context while a GC suspends and reads the faulting threads
