@@ -35,3 +35,14 @@ final class HostTests: XCTestCase {
         throw Oops()
     }
 }
+
+#if os(iOS) || os(visionOS)
+// UIPasteboard read back in the host app (issue #739: a string set was read back as nil)
+final class PasteboardTests: XCTestCase {
+    func testPasteboardRoundTrip() {
+        UIPasteboard.general.string = "x86sim-739-host"
+        XCTAssertEqual(UIPasteboard.general.string, "x86sim-739-host")
+        XCTAssertTrue(UIPasteboard.general.hasStrings)
+    }
+}
+#endif
