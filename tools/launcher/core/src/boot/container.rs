@@ -314,7 +314,8 @@ pub(crate) fn darlingserver_recorded(prefix: &Path) -> bool {
 
 /// `x86sim ctl boot inner` (in the scope): warm the page cache with the last boot's hot ranges (A64_PREFETCH_HOT,
 /// read from inside the scope so they count against its IO cap), join the phone's escapees for 90 s (a child, ending
-/// with the darlingserver), then become `timeout A64_TIMEOUT darling shell sh -c <A64_CMDFILE>`.
+/// with the darlingserver), then become `timeout A64_TIMEOUT darling shell sh -c <A64_CMDFILE>` (A64_TIMEOUT 0: no
+/// limit, `darling shell ...` itself).
 pub fn inner() -> anyhow::Result<i32> {
     use std::os::unix::process::CommandExt;
     let var = |k: &str| std::env::var(k).unwrap_or_default();
@@ -327,8 +328,26 @@ pub fn inner() -> anyhow::Result<i32> {
     let udid = cmd.split("SIMULATOR_UDID=").nth(1).map(|r| r.chars().take_while(|c| c.is_ascii_hexdigit() || *c == '-').collect::<String>()).unwrap_or_default();
     join_scope(Path::new(&var("DPREFIX")), &udid);
     let _ = proc::spawn_detached(Command::new(&me).args(["ctl", "boot", "join"]).env("A64_UDID", &udid).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()), false, false);
-    let err = Command::new("timeout").arg(var("A64_TIMEOUT")).arg(var("X86SIM_DARLING")).args(["shell", "sh", "-c", &cmd]).stdin(Stdio::null()).exec();
+    let err = launcher(&var("A64_TIMEOUT"), &var("X86SIM_DARLING")).args(["shell", "sh", "-c", &cmd]).stdin(Stdio::null()).exec();
     Err(err.into())
+}
+
+/// The container's launcher: `darling` under `timeout SECS`, or with no limit ("0" or none: a kept boot, #763) on its
+/// own in a process group of its own, as `timeout` puts it
+fn launcher(secs: &str, darling: &str) -> Command {
+    use std::os::unix::process::CommandExt;
+    match secs.trim() {
+        "" | "0" => {
+            let mut c = Command::new(darling);
+            c.process_group(0);
+            c
+        }
+        s => {
+            let mut c = Command::new("timeout");
+            c.args([s, darling]);
+            c
+        }
+    }
 }
 
 /// `x86sim ctl boot join`: join_scope every 3 s for 90 s, or until the phone's darlingserver is gone
@@ -351,6 +370,20 @@ pub fn join_loop() -> anyhow::Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #763: a kept boot's container (A64_TIMEOUT 0) runs with no time limit; another boot's under `timeout SECS`
+    #[test]
+    fn container_launcher_limit() {
+        let args = |c: &Command| c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        for none in ["0", "", " 0\n"] {
+            let c = launcher(none, "/p/bin/darling");
+            assert_eq!(c.get_program(), "/p/bin/darling");
+            assert!(args(&c).is_empty());
+        }
+        let c = launcher("95", "/p/bin/darling");
+        assert_eq!(c.get_program(), "timeout");
+        assert_eq!(args(&c), ["95", "/p/bin/darling"]);
+    }
 
     /// A phone's stop ends only its own container's launchers: never the AOT builders running tests/arm64/run.sh in
     /// the shared test prefix (their command line has a64home too), nor another phone's. Stand-ins: sh processes whose
