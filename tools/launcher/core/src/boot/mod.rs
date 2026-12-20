@@ -772,9 +772,8 @@ impl Boot {
             if await_end(&alive, &ours, 3, Duration::from_secs(5)) == End::Handed {
                 return;
             }
-            let who = phone.map_or_else(|| "its launchd_sim".to_string(), |p| format!("its launchd_sim (pid {})", p.pid));
-            let said = launcher_said(&st);
-            let why = if said.is_empty() { format!("{who} ended") } else { format!("{who} ended: {said}") };
+            // (the launcher's log has only the phone's startup lines; what the phone did last is in its launchd.log)
+            let why = phone.map_or_else(|| "its launchd_sim ended".to_string(), |p| format!("its launchd_sim (pid {}) ended", p.pid));
             let _ = std::fs::write(ended_file(&st), format!("{:.0}\n{why}\n", crate::services::now()));
             warn!("{}: {why}; stopping its container", dev.display());
             container::stop(&darling, &dev, &st, &prefix);
