@@ -13,9 +13,9 @@
 //!      scope, <state>/boot-failed says why, and the boot ends (exit 1),
 //!   6. keeps watching the phone: its GPU helper, the AOT image check, the page-cache records, the boot watchdog
 //!      (crate::bootwatch). SECS (default 90) seconds in, it prints a summary; without A64_KEEP=1 it then stops the
-//!      phone, else it lives on until its watches end (the GPU helper's: with the container), with no time limit. A
-//!      phone that ends on its own (its launchd_sim gone with no stop) has its container stopped with its scope and
-//!      <state>/boot-ended says why, so the boot ends and the phone shows off (a pool boots such a member again).
+//!      phone, else it lives on as long as the phone, with no time limit. A phone that ends on its own (its launchd_sim
+//!      gone with no stop) has its container stopped with its scope and <state>/boot-ended says why; the boot ends with
+//!      it, its other watches too, and the phone shows off (a pool boots such a member again).
 //!
 //! The boot outlives whoever started it (the launcher spawns it with setsid); a stop or a new boot of the device ends
 //! it. The container's processes never are its children (proc::spawn_detached).
@@ -90,13 +90,16 @@ fn ended_file(st: &Path) -> PathBuf {
     st.join("boot-ended")
 }
 
-/// Why the last boot of the state dir `st` ended on its own, taken: the record is removed, so one caller acts on it
-/// (crate::pool boots such a free member again). The next boot of the state dir removes it too.
-pub fn take_ended(st: &Path) -> Option<String> {
-    let f = ended_file(st);
-    let t = std::fs::read_to_string(&f).ok()?;
-    std::fs::remove_file(&f).ok()?;
+/// Why the last boot of the state dir `st` ended on its own (crate::pool boots such a free member again, then
+/// `clear_ended`). The next boot of the state dir removes the record too.
+pub fn ended(st: &Path) -> Option<String> {
+    let t = std::fs::read_to_string(ended_file(st)).ok()?;
     Some(t.split_once('\n').map_or(&*t, |(_, why)| why).trim().to_string())
+}
+
+/// The record of `ended` dealt with
+pub fn clear_ended(st: &Path) {
+    let _ = std::fs::remove_file(ended_file(st));
 }
 
 /// Keeps one previous copy of a boot log (`<path>.prev`) before truncating it on the next start, so a retry does not
@@ -264,6 +267,14 @@ fn await_end(alive: &dyn Fn() -> bool, ours: &dyn Fn() -> bool, grace: u32, poll
             return End::Own;
         }
     }
+}
+
+/// A kept boot lives as long as its phone (`end`: Boot::end_watch), not as long as its other watches, which end with the
+/// process: the boot watchdog waited for a home screen a phone that ended before it never showed (the boot, and so the
+/// phone's "starting", lived on), and an AOT upkeep command ran on for a phone that was gone (it has PDEATHSIG).
+fn live_on(end: std::thread::JoinHandle<End>, others: Vec<std::thread::JoinHandle<()>>) -> Option<End> {
+    drop(others);
+    end.join().ok()
 }
 
 /// The widget renderers a boot parks by default (A64_PARK replaces the list; the widgets feature unparks them)
@@ -709,9 +720,7 @@ impl Boot {
             }
         }
         let mut watches = vec![];
-        if self.keep {
-            watches.push(self.end_watch(&dev, &st, &prefix, &darling));
-        }
+        let end = self.keep.then(|| self.end_watch(&dev, &st, &prefix, &darling));
         if let (true, Some(bin)) = (self.metal() && self.cfg.var("A64_MTLVK_WATCH") != "0", mtlvk_bin.filter(|b| is_exec(b))) {
             if let Some(sock) = self.cfg.env.get("X86SIM_MTLVK_SOCKET").cloned() {
                 let (env, p, log) = (self.cfg.pairs(), prefix.clone(), st.join("mtlvk-watch.log"));
@@ -740,7 +749,11 @@ impl Boot {
                 })
             }));
         }
-        std::thread::sleep(Duration::from_secs(self.secs));
+        // SECS in, or sooner when the phone already ended on its own
+        let until = Instant::now() + Duration::from_secs(self.secs);
+        while Instant::now() < until && !end.as_ref().is_some_and(std::thread::JoinHandle::is_finished) {
+            std::thread::sleep(until.saturating_duration_since(Instant::now()).min(Duration::from_secs(1)));
+        }
         copy_launchd_log(&lsim_log, &st.join("launchd.log"));
         summary(&st, &prefix);
         if !self.keep {
@@ -751,7 +764,9 @@ impl Boot {
         }
         // the container runs: it holds its slot itself
         let _ = crate::limits::release(&dev.to_string_lossy(), Some(std::process::id() as i64));
-        watches.into_iter().for_each(|t| drop(t.join()));
+        if let Some(end) = end {
+            live_on(end, watches);
+        }
         Ok(0)
     }
 
@@ -759,8 +774,9 @@ impl Boot {
     /// container is stopped with its scope, its GPU helper and services let go (as `launch_failed`), and
     /// <state>/boot-ended says why (crate::pool boots such a free member again). Darling's darlingserver outlives the
     /// phone: it kept the scope, this boot (its GPU helper watch) and the phone's "starting" for good, and a pool member
-    /// was never booted again (#763). A stop or a new boot of the device does its own cleanup.
-    fn end_watch(&self, dev: &Path, st: &Path, prefix: &Path, darling: &Path) -> std::thread::JoinHandle<()> {
+    /// was never booted again (#763). A stop or a new boot of the device does its own cleanup. Either way the boot ends
+    /// with this watch (`live_on`).
+    fn end_watch(&self, dev: &Path, st: &Path, prefix: &Path, darling: &Path) -> std::thread::JoinHandle<End> {
         // this boot's phone and scope, as the launch left them (a reused pid is not the phone)
         let phone = crate::devlife::launchd_pid(dev).and_then(ProcId::of);
         let unit = crate::oom::unit(st);
@@ -769,8 +785,10 @@ impl Boot {
             let me = std::process::id();
             let alive = || phone.map_or_else(|| crate::devlife::running(&dev), ProcId::alive);
             let ours = || crate::oom::unit(&st) == unit && !boots().iter().any(|b| b.pid != me && same_path(&b.device, &dev));
-            if await_end(&alive, &ours, 3, Duration::from_secs(5)) == End::Handed {
-                return;
+            // once more right before the stop, which ends every other boot of the device: one that started during the
+            // grace is not this boot's to end
+            if await_end(&alive, &ours, 3, Duration::from_secs(5)) == End::Handed || !ours() {
+                return End::Handed;
             }
             // (the launcher's log has only the phone's startup lines; what the phone did last is in its launchd.log)
             let why = phone.map_or_else(|| "its launchd_sim ended".to_string(), |p| format!("its launchd_sim (pid {}) ended", p.pid));
@@ -779,6 +797,7 @@ impl Boot {
             container::stop(&darling, &dev, &st, &prefix);
             mtlvk::stop_all(&st, Some(&prefix));
             stop_services(&st);
+            End::Own
         })
     }
 
@@ -1651,18 +1670,36 @@ mod tests {
         assert_eq!(await_end(&|| false, &ours, 3, ms), End::Handed);
     }
 
-    /// The pool takes a phone's own end once: a second look finds nothing, a boot-failed record is not one
+    /// A phone's own end is read until it is cleared (the pool clears it once its restart is on its way); a boot-failed
+    /// record is not one
     #[test]
-    fn ended_record_taken_once() {
+    fn ended_record_until_cleared() {
         let st = std::env::temp_dir().join(format!("x86sim-ended-{}", std::process::id()));
         std::fs::create_dir_all(&st).unwrap();
-        assert_eq!(take_ended(&st), None);
+        assert_eq!(ended(&st), None);
         std::fs::write(failure_file(&st), "1\nno launcher\n").unwrap();
-        assert_eq!(take_ended(&st), None);
+        assert_eq!(ended(&st), None);
         std::fs::write(ended_file(&st), "1766200000\nits launchd_sim (pid 42) ended\n").unwrap();
-        assert_eq!(take_ended(&st).as_deref(), Some("its launchd_sim (pid 42) ended"));
-        assert_eq!(take_ended(&st), None);
+        assert_eq!(ended(&st).as_deref(), Some("its launchd_sim (pid 42) ended"));
+        assert_eq!(ended(&st).as_deref(), Some("its launchd_sim (pid 42) ended"));
+        clear_ended(&st);
+        assert_eq!(ended(&st), None);
         std::fs::remove_dir_all(&st).unwrap();
+    }
+
+    /// #763 review: a kept boot ends with its phone even while another watch never ends (the boot watchdog of a phone
+    /// that ended before its home screen kept the boot, and the phone's "starting", for good)
+    #[test]
+    fn a_kept_boot_ends_with_its_phone_not_its_watches() {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let stuck = std::thread::spawn(move || {
+            let _ = rx.recv();
+        });
+        let end = std::thread::spawn(|| End::Own);
+        let t0 = Instant::now();
+        assert_eq!(live_on(end, vec![stuck]), Some(End::Own));
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        drop(tx);
     }
 
     #[test]
