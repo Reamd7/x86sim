@@ -55,6 +55,10 @@ want = {  # Apple's simulator: target -> {test: result}
     "XCTestDemoUITests": {"XCTestDemoUITests/testDeliberateUIFailure": "failed", "XCTestDemoUITests/testIncrement": "passed",
                           "XCTestDemoUITests/testTypeName": "passed"},
 }
+# #739: UIPasteboard in the host app and in the UI-test runner (iOS and visionOS: tvOS and watchOS have no UIPasteboard)
+if sys.argv[3] in ("ios", "xros"):
+    want["XCTestDemoTests"]["PasteboardTests/testPasteboardRoundTrip"] = "passed"
+    want["XCTestDemoUITests"]["XCTestDemoPasteboardUITests/testPasteboardRoundTrip"] = "passed"
 # Apple's watchOS and visionOS 27.2 simulators fail testTypeName (watch: "Neither element nor any descendant has
 # keyboard focus"; visionOS: typeText leaves the greeting "Hello!"); tvOS matches iOS (2026-11-24, Xcode 27.2)
 if sys.argv[3] in ("watchos", "xros"):
