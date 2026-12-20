@@ -368,6 +368,10 @@ does the same).
   `pool status` and `"hung": true` in MCP `phones_list`; it is not handed out. A free one, and one an `apps` reset
   finds hung, is recovered as `x86sim recover` does (the stuck service restarted through the device's launchd, about
   20 s); only when that fails is the device restarted.
+- **Devices that end on their own**: a booted device runs until it is stopped, with no time limit (up to 0.18.0 it
+  stopped after a day). One whose launchd_sim ends without a stop (a crash, a shutdown inside it) has its container
+  stopped and shows `off`. A free member that ended that way is booted again with a `restart` reset, and its note
+  says why. Before, it stayed `starting` and was never booted again.
 - **Input**: a device counts as booted only once its input answers too (host/indigohid's socket with backboardd's
   SimulatorHID registered, Apple's or x86Sim's own; `x86sim wait home` waits for it as well) and its app list
   (host/openurl's listapps) answers once: `x86sim wait home|app` and the pool's waits return only then. At the home

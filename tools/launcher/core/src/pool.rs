@@ -23,6 +23,8 @@
 //!   "resetting" until the worker is done, and a take never gets it before): none | apps (uninstall every app its
 //!   template does not have: their data goes with them, app_state's last exits start over; then Home) | restart (a
 //!   fresh boot) | erase (stop, re-clone from the template, boot).
+//! - A free member whose phone or watch ended on its own (a crash or a shutdown, not a stop: crate::boot's
+//!   <state>/boot-ended) is booted again with a `restart` reset, as one whose SpringBoard hangs is reset.
 //! - Frozen while free (State::freeze_idle, `up --freeze on|off`, on by default): a free member at its home screen is
 //!   frozen with its watch (crate::pause, the scope's cgroup freezer) once `up` booted it or its reset is done, so a
 //!   phone nobody holds takes no CPU; a take thaws it under the lock before handing it out, a reset and `up`'s waits
@@ -396,6 +398,28 @@ fn recycle_hung(st: &mut State, lv: &BTreeMap<String, instance::Summary>) {
     for id in hung {
         let why = format!("SpringBoard does not answer ({})", lv[&id].hung_reason);
         if let Err(e) = spawn_reset(st, &id, "apps", &why) {
+            st.members.get_mut(&id).unwrap().note = format!("{why}; restart failed to start: {e:#}");
+        }
+    }
+}
+
+/// Free members whose phone or paired watch ended on its own (crate::boot::take_ended: a shutdown or a crash, not a
+/// stop; its boot stopped the container and is gone, so the phone shows off) are booted again: a `restart` reset, as
+/// for a hung one. Before #763 such a member stayed free and "starting" for good. Under the lock.
+fn recycle_ended(st: &mut State, lv: &BTreeMap<String, instance::Summary>) {
+    let off = |d: &&str| lv.get(*d).is_some_and(|s| s.state == "off");
+    let ended: Vec<(String, String)> = st
+        .members
+        .values()
+        .filter(|m| m.state == "free")
+        .filter_map(|m| {
+            let why = std::iter::once(m.id.as_str()).chain(m.watch.as_deref()).filter(off).filter_map(instance::by_id).find_map(|i| crate::boot::take_ended(&i.state_dir))?;
+            Some((m.id.clone(), why))
+        })
+        .collect();
+    for (id, why) in ended {
+        let why = format!("ended on its own ({why})");
+        if let Err(e) = spawn_reset(st, &id, "restart", &why) {
             st.members.get_mut(&id).unwrap().note = format!("{why}; restart failed to start: {e:#}");
         }
     }
@@ -1356,6 +1380,7 @@ pub fn take(pool: &str, o: &TakeOpts) -> Result<Taken> {
         let got = with_state(pool, |st| {
             reap(st);
             recycle_hung(st, &lv);
+            recycle_ended(st, &lv);
             if !st.members.keys().any(|id| lv.contains_key(id)) {
                 empty = true;
                 return Ok(None);
@@ -2020,6 +2045,7 @@ fn status_now(pool: &str) -> Result<PoolStatus> {
     let st = with_state(pool, |st| {
         reap(st);
         recycle_hung(st, &lv);
+        recycle_ended(st, &lv);
         remeasure(st, &lv);
         Ok(st.clone())
     })?;

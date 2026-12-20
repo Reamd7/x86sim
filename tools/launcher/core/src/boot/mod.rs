@@ -13,7 +13,9 @@
 //!      scope, <state>/boot-failed says why, and the boot ends (exit 1),
 //!   6. keeps watching the phone: its GPU helper, the AOT image check, the page-cache records, the boot watchdog
 //!      (crate::bootwatch). SECS (default 90) seconds in, it prints a summary; without A64_KEEP=1 it then stops the
-//!      phone, else it lives on until its watches end (the GPU helper's: with the container).
+//!      phone, else it lives on until its watches end (the GPU helper's: with the container), with no time limit. A
+//!      phone that ends on its own (its launchd_sim gone with no stop) has its container stopped with its scope and
+//!      <state>/boot-ended says why, so the boot ends and the phone shows off (a pool boots such a member again).
 //!
 //! The boot outlives whoever started it (the launcher spawns it with setsid); a stop or a new boot of the device ends
 //! it. The container's processes never are its children (proc::spawn_detached).
@@ -80,6 +82,21 @@ pub fn failure(st: &Path, since: f64) -> Option<String> {
     let t = std::fs::read_to_string(failure_file(st)).ok()?;
     let (at, why) = t.split_once('\n')?;
     (at.trim().parse::<f64>().ok()? >= since).then(|| why.trim().to_string()).filter(|w| !w.is_empty())
+}
+
+/// <state>/boot-ended: a kept boot whose phone ended on its own (its launchd_sim gone, no stop) writes its time and
+/// why, then stops the container and ends (`Boot::end_watch`)
+fn ended_file(st: &Path) -> PathBuf {
+    st.join("boot-ended")
+}
+
+/// Why the last boot of the state dir `st` ended on its own, taken: the record is removed, so one caller acts on it
+/// (crate::pool boots such a free member again). The next boot of the state dir removes it too.
+pub fn take_ended(st: &Path) -> Option<String> {
+    let f = ended_file(st);
+    let t = std::fs::read_to_string(&f).ok()?;
+    std::fs::remove_file(&f).ok()?;
+    Some(t.split_once('\n').map_or(&*t, |(_, why)| why).trim().to_string())
 }
 
 /// Keeps one previous copy of a boot log (`<path>.prev`) before truncating it on the next start, so a retry does not
@@ -215,6 +232,37 @@ fn await_launch(up: &dyn Fn() -> bool, launcher: &dyn Fn() -> bool, first_s: f64
             return if up() { Ok(()) } else { Err(why) };
         }
         std::thread::sleep(poll);
+    }
+}
+
+/// How a kept boot's watch of its phone ended (`await_end`)
+#[derive(Debug, PartialEq, Eq)]
+enum End {
+    /// its launchd_sim is gone and the device is still this boot's: the phone ended on its own
+    Own,
+    /// a stop or another boot of the device took it over, and cleans up after it
+    Handed,
+}
+
+/// Watches a kept boot's phone until it ends: its launchd_sim (`alive`) gone for `grace` polls in a row while the device
+/// is still this boot's (`ours`: the state dir names this boot's scope, which a stop removes and a new boot replaces,
+/// and no other boot of the device runs) is End::Own; gone while it is not, End::Handed. The grace lets a stop or a
+/// new boot, which kills the container before it ends this boot, get there first.
+fn await_end(alive: &dyn Fn() -> bool, ours: &dyn Fn() -> bool, grace: u32, poll: Duration) -> End {
+    let mut gone = 0;
+    loop {
+        std::thread::sleep(poll);
+        if alive() {
+            gone = 0;
+            continue;
+        }
+        if !ours() {
+            return End::Handed;
+        }
+        gone += 1;
+        if gone >= grace {
+            return End::Own;
+        }
     }
 }
 
@@ -575,7 +623,7 @@ impl Boot {
         std::fs::create_dir_all(crate::rundir::sockets(&st))?;
         std::fs::create_dir_all(&dev)?;
         // the last boot's records: what is there afterwards is this boot's (its post-boot upkeep: #502)
-        for f in [failure_file(&st), crate::bootwatch::stall_file(&st), st.join("aot-maintain.log"), st.join("aot-status.txt"), st.join("aot-update.log")] {
+        for f in [failure_file(&st), ended_file(&st), crate::bootwatch::stall_file(&st), st.join("aot-maintain.log"), st.join("aot-status.txt"), st.join("aot-update.log")] {
             let _ = std::fs::remove_file(f);
         }
         // Speed 22: the booted device, for the CLI (input socket, logs) and the launcher
@@ -661,6 +709,9 @@ impl Boot {
             }
         }
         let mut watches = vec![];
+        if self.keep {
+            watches.push(self.end_watch(&dev, &st, &prefix, &darling));
+        }
         if let (true, Some(bin)) = (self.metal() && self.cfg.var("A64_MTLVK_WATCH") != "0", mtlvk_bin.filter(|b| is_exec(b))) {
             if let Some(sock) = self.cfg.env.get("X86SIM_MTLVK_SOCKET").cloned() {
                 let (env, p, log) = (self.cfg.pairs(), prefix.clone(), st.join("mtlvk-watch.log"));
@@ -702,6 +753,34 @@ impl Boot {
         let _ = crate::limits::release(&dev.to_string_lossy(), Some(std::process::id() as i64));
         watches.into_iter().for_each(|t| drop(t.join()));
         Ok(0)
+    }
+
+    /// A kept phone that ends on its own (a shutdown, a crash: its launchd_sim gone, `await_end`) ends its boot: its
+    /// container is stopped with its scope, its GPU helper and services let go (as `launch_failed`), and
+    /// <state>/boot-ended says why (crate::pool boots such a free member again). Darling's darlingserver outlives the
+    /// phone: it kept the scope, this boot (its GPU helper watch) and the phone's "starting" for good, and a pool member
+    /// was never booted again (#763). A stop or a new boot of the device does its own cleanup.
+    fn end_watch(&self, dev: &Path, st: &Path, prefix: &Path, darling: &Path) -> std::thread::JoinHandle<()> {
+        // this boot's phone and scope, as the launch left them (a reused pid is not the phone)
+        let phone = crate::devlife::launchd_pid(dev).and_then(ProcId::of);
+        let unit = crate::oom::unit(st);
+        let (dev, st, prefix, darling) = (dev.to_path_buf(), st.to_path_buf(), prefix.to_path_buf(), darling.to_path_buf());
+        std::thread::spawn(move || {
+            let me = std::process::id();
+            let alive = || phone.map_or_else(|| crate::devlife::running(&dev), ProcId::alive);
+            let ours = || crate::oom::unit(&st) == unit && !boots().iter().any(|b| b.pid != me && same_path(&b.device, &dev));
+            if await_end(&alive, &ours, 3, Duration::from_secs(5)) == End::Handed {
+                return;
+            }
+            let who = phone.map_or_else(|| "its launchd_sim".to_string(), |p| format!("its launchd_sim (pid {})", p.pid));
+            let said = launcher_said(&st);
+            let why = if said.is_empty() { format!("{who} ended") } else { format!("{who} ended: {said}") };
+            let _ = std::fs::write(ended_file(&st), format!("{:.0}\n{why}\n", crate::services::now()));
+            warn!("{}: {why}; stopping its container", dev.display());
+            container::stop(&darling, &dev, &st, &prefix);
+            mtlvk::stop_all(&st, Some(&prefix));
+            stop_services(&st);
+        })
     }
 
     /// A container that did not start the phone (`await_launch`): its reason recorded (<state>/boot-failed, which `x86sim
@@ -1121,9 +1200,10 @@ impl Boot {
     /// The container, in the scope (container::scope), at the highest OOM score (inherited by darlingserver and every
     /// guest): in a host-wide OOM the kernel takes a guest process (one its launchd restarts), not the shared mtlvk
     /// (2026-11-15: an OOM during parallel boots killed the iphone-duo's mtlvk and every phone rendering through it lost
-    /// Metal until rebooted). A64_KEEP=1: it runs up to a day, else SECS + 5 s.
+    /// Metal until rebooted). A64_KEEP=1: it runs until it is stopped or ends on its own (no time limit, as Apple's
+    /// simulator; it was a day, #763), else SECS + 5 s.
     fn start_container(&self, st: &Path, prefix: &Path, cmdfile: &Path, hot: &str) -> Result<()> {
-        let timeout = if self.keep { 86400 } else { self.secs + 5 };
+        let timeout = if self.keep { 0 } else { self.secs + 5 };
         let me = crate::aot::bin();
         let argv = [me.as_os_str(), "ctl".as_ref(), "boot".as_ref(), "inner".as_ref()];
         let unit = format!("x86sim-{}", std::process::id());
@@ -1537,6 +1617,53 @@ mod tests {
             m.get() > 1
         };
         assert_eq!(await_launch(&late, &|| false, 0.0, 60.0, ms), Ok(()));
+    }
+
+    /// #763: a kept phone whose launchd_sim ended on its own ends its boot (End::Own) once it has been gone for the
+    /// grace polls; one a stop or a new boot took over (End::Handed) is left to them; a phone that runs is watched on
+    #[test]
+    fn kept_phone_end() {
+        use std::cell::Cell;
+        let ms = Duration::from_millis(1);
+        // up for 5 polls, then gone while the device is still this boot's: its own end, after the grace
+        let n = Cell::new(0);
+        let alive = || {
+            n.set(n.get() + 1);
+            n.get() <= 5
+        };
+        assert_eq!(await_end(&alive, &|| true, 3, ms), End::Own);
+        assert_eq!(n.get(), 8);
+        // a stop removed the scope record (or a new boot wrote its own): not this boot's to clean up
+        assert_eq!(await_end(&|| false, &|| false, 3, ms), End::Handed);
+        // the grace starts over when the phone is back (a pid seen gone for one poll)
+        let k = Cell::new(0);
+        let flaky = || {
+            k.set(k.get() + 1);
+            matches!(k.get(), 3 | 6)
+        };
+        assert_eq!(await_end(&flaky, &|| true, 3, ms), End::Own);
+        assert_eq!(k.get(), 9);
+        // taken over during the grace
+        let g = Cell::new(0);
+        let ours = || {
+            g.set(g.get() + 1);
+            g.get() < 2
+        };
+        assert_eq!(await_end(&|| false, &ours, 3, ms), End::Handed);
+    }
+
+    /// The pool takes a phone's own end once: a second look finds nothing, a boot-failed record is not one
+    #[test]
+    fn ended_record_taken_once() {
+        let st = std::env::temp_dir().join(format!("x86sim-ended-{}", std::process::id()));
+        std::fs::create_dir_all(&st).unwrap();
+        assert_eq!(take_ended(&st), None);
+        std::fs::write(failure_file(&st), "1\nno launcher\n").unwrap();
+        assert_eq!(take_ended(&st), None);
+        std::fs::write(ended_file(&st), "1766200000\nits launchd_sim (pid 42) ended\n").unwrap();
+        assert_eq!(take_ended(&st).as_deref(), Some("its launchd_sim (pid 42) ended"));
+        assert_eq!(take_ended(&st), None);
+        std::fs::remove_dir_all(&st).unwrap();
     }
 
     #[test]
