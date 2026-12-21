@@ -724,13 +724,13 @@ fn route(srv: &Arc<Server>, req: &mut Req, g: &Grant, seg: &[&str]) -> Answer {
                     }
                 }
                 "aot" => {
-                    // the setup's pre-translate step: the first present version, its first device
+                    // the setup's pre-translate step: the first present version, the device saved for it (x86sim aot
+                    // config device) or its first device, else none: the step comes before the first phone (#766).
+                    // Selected again each time: config.json and the devices may have changed since (Try again)
                     let mut a = hub.aot();
                     if !a.building() {
                         if let Some(r) = host::runtimes().into_iter().find(|r| r.present) {
-                            if a.runtime_root.as_ref() != Some(&r.root) {
-                                a.select(r.root, None);
-                            }
+                            a.select(r.root, None);
                             a.start_build(false);
                         }
                     }

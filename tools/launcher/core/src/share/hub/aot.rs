@@ -64,9 +64,12 @@ impl Aot {
         let paths = aot::Paths::new(&jc);
         let cfg = paths.load_config();
         let max_cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+        // the saved device only while it exists and runs this version: a fresh install's config.json is the default
+        // one, naming var/device-a64, which no install has (#766)
+        let device = rt.as_deref().and_then(|r| device_for(r, &cfg));
         let a = Aot {
             runtime_root: rt,
-            device: cfg.device.clone(),
+            device,
             jc,
             paths,
             cfg,
@@ -265,6 +268,12 @@ impl Aot {
     }
 
     pub fn start_build(&mut self, full: bool) {
+        // a device picked earlier that is gone now (deleted, or the default var/device-a64 of a fresh install, #766):
+        // the one saved for this version or its first device, else none (the system part of the image only); a run
+        // given a missing --device only fails
+        if self.device.as_deref().is_some_and(|d| !is_device(d)) {
+            self.device = self.runtime_root.as_deref().and_then(|r| device_for(r, &self.paths.load_config()));
+        }
         self.save_cfg();
         // background work: niced, so devices and the desktop stay responsive while it runs
         let mut cmd = Command::new("nice");
@@ -380,7 +389,57 @@ fn read_progress(p: &aot::Paths) -> Option<aot::Progress> {
     std::fs::read(p.progress()).ok().and_then(|b| serde_json::from_slice(&b).ok())
 }
 
-/// The device whose apps and feature choices a version's image follows: the one saved for it, else its first device.
+/// The device whose apps and feature choices a version's image follows: the one saved for it, else its first device,
+/// else none (before the first phone: the setup's Pre-translate step comes before it, docs/RELEASE.md §4).
 fn device_for(rt: &Path, cfg: &aot::Config) -> Option<PathBuf> {
-    cfg.device.clone().filter(|d| sim::device_runtime(d) == rt).or_else(|| sim::devices().into_iter().map(|d| d.1).find(|d| sim::device_runtime(d) == rt))
+    pick_device(rt, cfg.device.as_deref(), sim::devices().into_iter().map(|d| d.1))
+}
+
+/// A device folder that exists (its sim.env). A missing one reads as being on the default version
+/// (sim::device_runtime), so the default config's var/device-a64 passed for an iOS 27.2 install's device (#766).
+fn is_device(d: &Path) -> bool {
+    d.join("sim.env").is_file()
+}
+
+fn pick_device(rt: &Path, saved: Option<&Path>, devices: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    let on_rt = |d: &Path| is_device(d) && sim::device_runtime(d) == rt;
+    saved.filter(|d| on_rt(d)).map(Path::to_path_buf).or_else(|| devices.into_iter().find(|d| on_rt(d)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device(root: &Path, name: &str, runtime: &str) -> PathBuf {
+        let d = root.join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("sim.env"), "").unwrap();
+        std::fs::write(d.join("runtime"), runtime).unwrap();
+        d
+    }
+
+    /// #766: a fresh install has no device, and its config.json is the default one naming var/device-a64. The
+    /// setup's Pre-translate step ran x86sim aot --device <data>/var/device-a64 and failed (no such device).
+    #[test]
+    fn pre_translate_never_names_a_missing_device() {
+        let t = std::env::temp_dir().join(format!("x86sim-hub-aot-dev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(&t).unwrap();
+        let rt272 = sim::device_runtime(&t.join("none"));
+        let missing = t.join("device-a64");
+        // the default config's device reads as being on the default version, but isn't there
+        assert_eq!(sim::device_runtime(&missing), rt272);
+        assert_eq!(pick_device(&rt272, Some(&missing), vec![]), None);
+        assert_eq!(pick_device(&rt272, None, vec![]), None);
+        // a phone made since (x86sim device create, or step 5): it, not the missing one
+        let pro = device(&t, "device-a64-iphone-17-pro", "ios-27.2-24B8117-arm64");
+        assert_eq!(pick_device(&rt272, Some(&missing), vec![pro.clone()]), Some(pro.clone()));
+        // the one set with x86sim aot config device wins over the first one
+        let qa = device(&t, "device-a64-qa", "ios-27.2-24B8117-arm64");
+        assert_eq!(pick_device(&rt272, Some(&qa), vec![pro.clone(), qa.clone()]), Some(qa.clone()));
+        // a device on another version is never picked for this one
+        let tv = device(&t, "device-a64-tv", "tvos-27.2-24K150-arm64");
+        assert_eq!(pick_device(&rt272, Some(&tv), vec![tv.clone()]), None);
+        let _ = std::fs::remove_dir_all(&t);
+    }
 }
