@@ -23,6 +23,8 @@
 //!   "resetting" until the worker is done, and a take never gets it before): none | apps (uninstall every app its
 //!   template does not have: their data goes with them, app_state's last exits start over; then Home) | restart (a
 //!   fresh boot) | erase (stop, re-clone from the template, boot).
+//! - A free member whose phone or watch ended on its own (a crash or a shutdown, not a stop: crate::boot's
+//!   <state>/boot-ended) is booted again with a `restart` reset, as one whose SpringBoard hangs is reset.
 //! - Frozen while free (State::freeze_idle, `up --freeze on|off`, on by default): a free member at its home screen is
 //!   frozen with its watch (crate::pause, the scope's cgroup freezer) once `up` booted it or its reset is done, so a
 //!   phone nobody holds takes no CPU; a take thaws it under the lock before handing it out, a reset and `up`'s waits
@@ -397,6 +399,48 @@ fn recycle_hung(st: &mut State, lv: &BTreeMap<String, instance::Summary>) {
         let why = format!("SpringBoard does not answer ({})", lv[&id].hung_reason);
         if let Err(e) = spawn_reset(st, &id, "apps", &why) {
             st.members.get_mut(&id).unwrap().note = format!("{why}; restart failed to start: {e:#}");
+        }
+    }
+}
+
+/// Free members whose phone or paired watch ended on its own (crate::boot::ended: a shutdown or a crash, not a stop;
+/// its boot stopped the container and is gone, so the phone shows off) are booted again: a `restart` reset, as for a
+/// hung one. Before #763 such a member stayed free and "starting" for good. Under the lock.
+fn recycle_ended(st: &mut State, lv: &BTreeMap<String, instance::Summary>) {
+    let state_dir = |d: &str| instance::by_id(d).map(|i| i.state_dir);
+    recycle_ended_with(
+        st,
+        &|d| lv.get(d).is_some_and(|s| s.state == "off"),
+        &|d| state_dir(d).and_then(|s| crate::boot::ended(&s)),
+        &|d| state_dir(d).iter().for_each(|s| crate::boot::clear_ended(s)),
+        &mut |st, id, why| spawn_reset(st, id, "restart", why),
+    );
+}
+
+/// `recycle_ended` with its reads and its reset given: a member's records (its phone's and its watch's) are cleared only
+/// once its restart is on its way; one that failed to start is tried again at the next look
+fn recycle_ended_with(
+    st: &mut State,
+    off: &dyn Fn(&str) -> bool,
+    ended: &dyn Fn(&str) -> Option<String>,
+    clear: &dyn Fn(&str),
+    restart: &mut dyn FnMut(&mut State, &str, &str) -> Result<()>,
+) {
+    let found: Vec<(String, Vec<String>, String)> = st
+        .members
+        .values()
+        .filter(|m| m.state == "free")
+        .filter_map(|m| {
+            let devs: Vec<String> = std::iter::once(m.id.clone()).chain(m.watch.clone()).collect();
+            let why = devs.iter().filter(|d| off(d)).find_map(|d| ended(d))?;
+            Some((m.id.clone(), devs, why))
+        })
+        .collect();
+    for (id, devs, why) in found {
+        let why = format!("ended on its own ({why})");
+        match restart(st, &id, &why) {
+            Ok(()) => devs.iter().for_each(|d| clear(d)),
+            Err(e) => st.members.get_mut(&id).unwrap().note = format!("{why}; restart failed to start: {e:#}"),
         }
     }
 }
@@ -1356,6 +1400,7 @@ pub fn take(pool: &str, o: &TakeOpts) -> Result<Taken> {
         let got = with_state(pool, |st| {
             reap(st);
             recycle_hung(st, &lv);
+            recycle_ended(st, &lv);
             if !st.members.keys().any(|id| lv.contains_key(id)) {
                 empty = true;
                 return Ok(None);
@@ -2020,6 +2065,7 @@ fn status_now(pool: &str) -> Result<PoolStatus> {
     let st = with_state(pool, |st| {
         reap(st);
         recycle_hung(st, &lv);
+        recycle_ended(st, &lv);
         remeasure(st, &lv);
         Ok(st.clone())
     })?;
@@ -2498,6 +2544,58 @@ mod tests {
         assert!(!lost(&m(&id, "free")));
         assert!(lost(&m(&id, "broken")));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #763: a free member whose phone or paired watch ended on its own (off, with its boot's record) is restarted once:
+    /// not a taken one, not one that is up (an old record), not one off with no record (stopped, or a waiter's room).
+    /// Its records are cleared only once the restart is on its way: one that failed to start is tried again.
+    #[test]
+    fn members_that_ended_are_restarted_once() {
+        use std::cell::RefCell;
+        use std::collections::BTreeSet;
+        let m = |id: &str, state: &str, watch: Option<&str>| (id.to_string(), Member { id: id.into(), state: state.into(), watch: watch.map(String::from), ..Default::default() });
+        let mut st = State {
+            members: BTreeMap::from([
+                m("p1", "free", None),
+                m("p2", "free", Some("w2")),
+                m("p3", "leased", None),
+                m("p4", "free", None),
+                m("p5", "free", None),
+                m("p6", "free", None),
+            ]),
+            ..Default::default()
+        };
+        // up: p2 (its watch is off), p5 (an old record); everything else is off
+        let off = |d: &str| !["p2", "p5"].contains(&d);
+        let records = RefCell::new(BTreeSet::from(["p1", "w2", "p3", "p5", "p6"]));
+        let ended = |d: &str| records.borrow().contains(d).then(|| format!("{d} ended"));
+        let clear = |d: &str| {
+            records.borrow_mut().remove(d);
+        };
+        let restarted = RefCell::new(vec![]);
+        let mut restart = |st: &mut State, id: &str, why: &str| -> Result<()> {
+            if id == "p6" {
+                anyhow::bail!("no log file");
+            }
+            restarted.borrow_mut().push(format!("{id}: {why}"));
+            st.members.get_mut(id).unwrap().state = "resetting".into();
+            Ok(())
+        };
+        recycle_ended_with(&mut st, &off, &ended, &clear, &mut restart);
+        assert_eq!(*restarted.borrow(), ["p1: ended on its own (p1 ended)", "p2: ended on its own (w2 ended)"]);
+        assert_eq!(st.members["p6"].note, "ended on its own (p6 ended); restart failed to start: no log file");
+        assert_eq!(*records.borrow(), BTreeSet::from(["p3", "p5", "p6"]));
+        // the restarted ones are not restarted again; the one that failed is, once it can be
+        st.members.values_mut().filter(|m| m.state == "resetting").for_each(|m| m.state = "free".into());
+        let mut ok = |st: &mut State, id: &str, _: &str| -> Result<()> {
+            restarted.borrow_mut().push(id.to_string());
+            st.members.get_mut(id).unwrap().state = "resetting".into();
+            Ok(())
+        };
+        recycle_ended_with(&mut st, &off, &ended, &clear, &mut ok);
+        assert_eq!(restarted.borrow().last().map(String::as_str), Some("p6"));
+        assert_eq!(restarted.borrow().len(), 3);
+        assert_eq!(*records.borrow(), BTreeSet::from(["p3", "p5"]));
     }
 
     #[test]

@@ -245,7 +245,10 @@ holding-tank child). launchd_sim's log is in the prefix at
 
 The launcher (`tools/launcher`, `core/src/sim.rs` and `instance.rs`) runs `x86sim ctl boot` with `A64_KEEP=1`, the phone's
 `A64_DPREFIX` and `X86SIM_METAL`, finds a phone's processes by exact checks (its prefix's darlingserver and its
-descendants) and stops it in its own process (`boot::stop`). Its window is the hub page (`x86sim open`).
+descendants) and stops it in its own process (`boot::stop`). Its window is the hub page (`x86sim open`). A kept boot
+has no time limit and lives as long as its phone. When the phone's launchd_sim ends with no stop, Darling's
+darlingserver still holds the container and its scope, so the boot stops them itself and records why in
+`<state>/boot-ended` (the pool boots such a free member again).
 
 ## Apple TV, Apple Watch and Apple Vision Pro (tvOS / watchOS / visionOS)
 

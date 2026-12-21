@@ -52,3 +52,13 @@ final class XCTestDemoUITests: XCTestCase {
         XCTAssertTrue(app.buttons["noSuchButton"].waitForExistence(timeout: 2), "deliberate UI failure")
     }
 }
+
+#if os(iOS) || os(visionOS)
+// UIPasteboard in the UI-test runner (issue #739: a string set was read back as nil)
+final class XCTestDemoPasteboardUITests: XCTestCase {
+    func testPasteboardRoundTrip() {
+        UIPasteboard.general.string = "x86sim-739-runner"
+        XCTAssertEqual(UIPasteboard.general.string, "x86sim-739-runner")
+    }
+}
+#endif

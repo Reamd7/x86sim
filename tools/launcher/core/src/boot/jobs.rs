@@ -248,8 +248,11 @@ const UI: &str = "com.apple.installcoordinationd com.apple.mobiletimerd com.appl
 // failed at its lookup (kAFAssistantErrorDomain 221) and the Siri button's overlay closed itself ~0.5 s after it came up,
 // often while the button was still held, so presses looked lost until one came up slowly enough to be seen. With it
 // Siri listens (simaudio's input) until its end-of-speech timeout, as on a standard boot. ~30 MB (jetsam keeps it).
+// pasted too (#739; on demand, no idle cost until something uses a pasteboard), as on a standard boot and in Apple's
+// simulators: without it every UIPasteboard read on a slim phone (the hub's "Slim") was nil, a string set read back as
+// nil at once, and `x86sim pbpaste` printed nothing after a `pbcopy`.
 const UI_SLIM: &str = "com.apple.backboardd com.apple.SpringBoard com.apple.TextInput.kbd com.apple.FileCoordination com.apple.InputUI
-    com.apple.assistantd com.apple.campo com.apple.corespeechd com.apple.sleepd com.apple.eligibilityd";
+    com.apple.assistantd com.apple.campo com.apple.corespeechd com.apple.sleepd com.apple.eligibilityd com.apple.pasteboard.pasted";
 const FULL_UI: &str = "com.apple.chronod";
 // FileProvider (Speed 16, on demand: started when Files opens): fileproviderd + the sim2host stand-in (host/fpsim2host) give Files its Browse locations (iCloud Drive, On My iPhone, Recently Deleted). Without them Files only
 // showed Recents. DesktopServicesHelper (Speed 17, on demand): Files lists On My iPhone (the LocalStorage domain, no
@@ -429,8 +432,9 @@ const XR_UI: &str = "com.apple.togetherd com.apple.installcoordinationd com.appl
     com.apple.shazamd com.apple.WebBookmarks.webbookmarksd com.apple.medialibraryd com.apple.backgroundassets.user
     com.apple.itunescloudd com.apple.biomed com.apple.akd com.apple.intelligencecontextd com.apple.ShortcutsUI
     com.apple.audio.systemsoundserver-simd com.apple.generativeexperiencesd";
+// slim: pasted as on iOS (#739, UI_SLIM).
 const XR_UI_SLIM: &str = "com.apple.backboardd com.apple.SurfBoard com.apple.vhmdd com.apple.wakeboardd com.apple.RealityEnvironment
-    com.apple.TextInput.kbd com.apple.FileCoordination";
+    com.apple.TextInput.kbd com.apple.FileCoordination com.apple.pasteboard.pasted";
 // No fpsim2host on tvOS / watchOS: their FileProvider has no FPSimulatorSupportInterface (no Files app), so it exited 1
 // at every boot. visionOS's has it, and fileproviderd needs the sim2host service there too: without it every sim2host
 // call failed and an app's replicated FileProvider domain could not even be added ("cannotSetXattr" for its
@@ -562,6 +566,13 @@ mod tests {
         for p in ["ios", "xros"] {
             assert!(list(p, "arm64", "std", false, false).contains(&"com.apple.generativeexperiencesd".into()), "{p}");
             assert_eq!(list(p, "arm64", "std", true, false).iter().filter(|x| x.as_str() == "com.apple.generativeexperiencesd").count(), 1, "{p}");
+        }
+        // #739: the pasteboard (pasted, on demand) in every profile that runs apps on iOS and visionOS, slim too
+        for p in ["ios", "xros"] {
+            for prof in ["slim", "std", "full"] {
+                let l = list(p, "arm64", prof, false, false);
+                assert_eq!(l.iter().filter(|x| x.as_str() == "com.apple.pasteboard.pasted").count(), 1, "{p} {prof}");
+            }
         }
         // system sounds, notification sounds: AudioToolbox's system sound server, on every platform
         for p in ["ios", "tvos", "watchos", "xros"] {
