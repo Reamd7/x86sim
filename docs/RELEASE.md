@@ -165,10 +165,12 @@ it stays in the sidebar afterwards. The same steps from a terminal: `x86sim.AppI
 2. **Darling**: ready (userns) or Install/Update (system, one password).
 3. **Get iOS**: Download iOS 27.2 (the existing fetch with progress, Cancel, Resume — curl `-C -`, tested), or
    "use this folder" to link a runtime already on disk (a checkout's `runtimes/ios-27.2-24B8117-arm64`; relative link).
-4. **Pre-translate**: starts by itself as soon as iOS and Darling are ready. Afterwards the hub keeps every
-   installed version's image up to date on its own (at start, after a device stops, when versions change, every
-   30 min, while a hub page is open), niced and while devices run; stopping a run pauses it until the hub restarts
-   (Pre-translate > Options > Automatic off, or `X86SIM_NO_AUTO_AOT=1`: no automatic pass).
+4. **Pre-translate**: starts by itself as soon as iOS and Darling are ready. It needs no phone: before the first
+   one it builds the image's system part; once there is one, the device set with `x86sim aot config device`, else the
+   version's first device, adds its apps and feature choices (a saved device that is gone is never passed, #766).
+   Afterwards the hub keeps every installed version's image up to date on its own (at start, after a device stops,
+   when versions change, every 30 min, while a hub page is open), niced and while devices run; stopping a run pauses
+   it until the hub restarts (Pre-translate > Options > Automatic off, or `X86SIM_NO_AUTO_AOT=1`: no automatic pass).
 5. **First phone**: the Add device dialog; then Done.
 
 ## 5. Updates and versioning
