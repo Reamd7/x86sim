@@ -26,7 +26,10 @@ let package = Package(
         // A JPEG under a .png name is drawn as a bitmap (Productivity Pro), as actool 27.2.
         // Icon Composer layers named by image-name-specializations (Delta's alternate icon), as actool 27.2.
         // A symbol template's layer scale (`translate(x y) scale(4.6)`) applied, as actool 27.3 (x86sim/AssetKit#2).
-        .package(url: "https://github.com/x86sim/AssetKit", revision: "8fcaa5ca0bf47844cb8349e8b988edc3553d1aa2"),
+        // Icon Composer as actool 27.3: the icon stack sized by its groups, a dark layer that keeps its color on a dark
+        // background, with the icon's own dark fill or with a fill of its own that is not light, and extended-srgb /
+        // extended-gray colors (x86sim/AssetKit#3-#7).
+        .package(url: "https://github.com/x86sim/AssetKit", revision: "80daa17511a49b610b3c54cc3ad77d5021d4d10c"),
         .package(url: "https://github.com/tayloraswift/swift-png", from: "4.5.0"),
     ],
     targets: [
